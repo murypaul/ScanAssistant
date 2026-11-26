@@ -8,10 +8,8 @@ Help ▸ Check for updates.
 
 from __future__ import annotations
 
-import json
 import sys
 from collections.abc import Callable
-from dataclasses import asdict
 from pathlib import Path
 
 from PySide6.QtCore import Signal
@@ -37,7 +35,7 @@ from PySide6.QtWidgets import (
 
 from scanassistant.app_context import AppContext
 from scanassistant.camera.backend import is_available as is_camera_available
-from scanassistant.config import load_config, save_config
+from scanassistant.config import dumps_config, load_config, save_config
 from scanassistant.gui.shortcuts import (
     CONTEXTS,
     DEFAULT_SHORTCUTS,
@@ -520,10 +518,7 @@ class PreferencesDialog(QDialog):
         )
         if not path:
             return
-        Path(path).write_text(
-            json.dumps(asdict(self.context.config), indent=2, ensure_ascii=False) + "\n",
-            encoding="utf-8",
-        )
+        Path(path).write_text(dumps_config(self.context.config), encoding="utf-8")
 
     def _on_import_settings(self) -> None:
         path, _ = QFileDialog.getOpenFileName(

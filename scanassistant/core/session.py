@@ -47,7 +47,7 @@ from scanassistant.core.events import (
     Warning as WarningEvent,
 )
 from scanassistant.core.fs import FileSystem
-from scanassistant.core.ingest import find_conflicting_path, ingest_file
+from scanassistant.core.ingest import ImageFile, find_conflicting_path, image_files, ingest_file
 from scanassistant.core.positive_review import reconstruct_content_framing_state
 from scanassistant.core.queue import (
     EXPORT_TASK_KINDS,
@@ -91,7 +91,6 @@ from scanassistant.project.state import (
 from scanassistant.watcher.monitor import Detected, FolderMonitor, Stabilized, is_candidate_file
 from scanassistant.watcher.monitor import StabilizationTimedOut as MonitorStabilizationTimedOut
 
-_DERIVATIVE_DIRS = ("tiff_dir", "jpeg_master_dir", "jpeg_positive_dir")
 _AUTOSURVEILLANCE_INTERVAL_S = 10.0  # folder accessibility + free disk space check interval
 _EXPORT_QUEUE_WARN_THRESHOLD = 20  # queue size that triggers "the processing queue is growing"
 _PUMP_TIME_BUDGET_S = 0.08  # never block the UI thread for more than ~100 ms
@@ -393,7 +392,7 @@ class CaptureSession:
             name = self.inventory.current_name()
             assert name is not None  # guaranteed by is_exhausted() above
 
-            conflict_path = find_conflicting_path(name, self.paths, self.fs)
+            conflict_path = self._find_conflicting_path(name)
             if conflict_path is not None:
                 self._pending_ingest.popleft()
                 self._conflict = _PendingConflict(
@@ -1317,15 +1316,32 @@ class CaptureSession:
         self._persist_state()
         return events
 
+    def _image_files(self, name: str, *, include_raw: bool) -> list[ImageFile]:
+        return image_files(
+            name,
+            self.paths,
+            self.fs,
+            positive_suffix=self.campaign.exports.jpeg_positive.suffix,
+            include_raw=include_raw,
+        )
+
+    def _find_conflicting_path(self, name: str) -> Path | None:
+        return find_conflicting_path(
+            name,
+            self.paths,
+            self.fs,
+            positive_suffix=self.campaign.exports.jpeg_positive.suffix,
+        )
+
     def _delete_derivatives(self, name: str) -> list[str]:
-        """Deletes already-produced (regenerable) derivatives for `name`."""
+        """Deletes already-produced (regenerable) derivatives for `name`.
+
+        Never looks in `RAW/`: a RAW is only ever moved, not deleted.
+        """
         deleted: list[str] = []
-        for attr in _DERIVATIVE_DIRS:
-            directory: Path = getattr(self.paths, attr)
-            for entry in self.fs.list_dir(directory):
-                if entry.stem == name:
-                    self.fs.remove(entry)
-                    deleted.append(str(entry))
+        for image_file in self._image_files(name, include_raw=False):
+            self.fs.remove(image_file.path)
+            deleted.append(str(image_file.path))
         return deleted
 
     # --- rename (menu-only in full mode; primary interaction in simple mode) ---
@@ -1359,17 +1375,13 @@ class CaptureSession:
         gives the backup an explicit name (`<name>_OLD`, operator-chosen);
         without it, a timestamp prefix keeps it unique instead."""
         stamp = self._now_wall.now().strftime("%Y%m%dT%H%M%S")
-        for attr in ("raw_dir", *_DERIVATIVE_DIRS):
-            directory: Path = getattr(self.paths, attr)
-            for entry in self.fs.list_dir(directory):
-                if entry.stem != name:
-                    continue
-                destination = (
-                    self.paths.backup_dir / f"{destination_name}{entry.suffix}"
-                    if destination_name is not None
-                    else self.paths.backup_dir / f"{stamp}__{entry.name}"
-                )
-                self.fs.rename(entry, destination)
+        for image_file in self._image_files(name, include_raw=True):
+            destination = (
+                self.paths.backup_dir / image_file.renamed(destination_name)
+                if destination_name is not None
+                else self.paths.backup_dir / f"{stamp}__{image_file.path.name}"
+            )
+            self.fs.rename(image_file.path, destination)
 
     def rename_current(
         self,
@@ -1406,13 +1418,13 @@ class CaptureSession:
         if new_name == old_name:
             raise ValueError("new name is identical to the current name")
         validate_name(new_name, max_name_length=self._max_name_length)
-        conflict_path = find_conflicting_path(new_name, self.paths, self.fs)
+        conflict_path = self._find_conflicting_path(new_name)
         if conflict_path is not None:
             if replace_existing:
                 self._backup_matching_files(new_name)
             elif backup_existing_as is not None:
                 validate_name(backup_existing_as, max_name_length=self._max_name_length)
-                if find_conflicting_path(backup_existing_as, self.paths, self.fs) is not None:
+                if self._find_conflicting_path(backup_existing_as) is not None:
                     raise ValueError(f"Name already in use: {backup_existing_as!r}")
                 self._backup_matching_files(new_name, destination_name=backup_existing_as)
             else:
@@ -1519,23 +1531,12 @@ class CaptureSession:
 
     def _rename_derivatives(self, old_name: str, new_name: str) -> list[str]:
         """Moves already-produced (never regenerated) derivatives for
-        `old_name` to `new_name` — not `_delete_derivatives`'s simpler
-        `entry.stem == name` match: `JPEG_POSITIVE/<name><suffix>.jpg`'s stem
-        is `<name><suffix>`, never `== name`, so that directory needs the
-        suffix-aware form too."""
-        suffix = self.campaign.exports.jpeg_positive.suffix
+        `old_name` to `new_name`, positive JPEG suffix included."""
         renamed: list[str] = []
-        for attr in _DERIVATIVE_DIRS:
-            directory: Path = getattr(self.paths, attr)
-            for entry in self.fs.list_dir(directory):
-                if entry.stem == old_name:
-                    destination = directory / f"{new_name}{entry.suffix}"
-                elif attr == "jpeg_positive_dir" and entry.stem == f"{old_name}{suffix}":
-                    destination = directory / f"{new_name}{suffix}{entry.suffix}"
-                else:
-                    continue
-                self.fs.rename(entry, destination)
-                renamed.append(str(destination))
+        for image_file in self._image_files(old_name, include_raw=False):
+            destination = image_file.directory / image_file.renamed(new_name)
+            self.fs.rename(image_file.path, destination)
+            renamed.append(str(destination))
         return renamed
 
     def resolve_rename_conflict(
@@ -1713,7 +1714,7 @@ class CaptureSession:
         """
         target = new_name or f"{conflict.name}_BIS"
         validate_name(target, max_name_length=self._max_name_length)
-        if find_conflicting_path(target, self.paths, self.fs) is not None:
+        if self._find_conflicting_path(target) is not None:
             raise ValueError(f"Name already in use: {target!r}")
 
         self.journal.log(
@@ -1750,7 +1751,7 @@ class CaptureSession:
         if not self._pending_ingest:
             raise ValueError("no image waiting for a name")
         validate_name(new_name, max_name_length=self._max_name_length)
-        if find_conflicting_path(new_name, self.paths, self.fs) is not None:
+        if self._find_conflicting_path(new_name) is not None:
             raise ValueError(f"Name already in use: {new_name!r}")
         source_path = self._pending_ingest.popleft()
         self.journal.log(
@@ -1760,12 +1761,10 @@ class CaptureSession:
 
     def _resolve_conflict_replace_existing(self, conflict: _PendingConflict) -> list[SessionEvent]:
         stamp = self._now_wall.now().strftime("%Y%m%dT%H%M%S")
-        for attr in ("raw_dir", *_DERIVATIVE_DIRS):
-            directory: Path = getattr(self.paths, attr)
-            for entry in self.fs.list_dir(directory):
-                if entry.stem == conflict.name:
-                    destination = self.paths.backup_dir / f"{stamp}__{entry.name}"
-                    self.fs.rename(entry, destination)
+        for image_file in self._image_files(conflict.name, include_raw=True):
+            self.fs.rename(
+                image_file.path, self.paths.backup_dir / f"{stamp}__{image_file.path.name}"
+            )
 
         self.journal.log(
             "NAMING",
@@ -1789,15 +1788,11 @@ class CaptureSession:
         """
         target = new_name or f"{conflict.name}_OLD"
         validate_name(target, max_name_length=self._max_name_length)
-        if find_conflicting_path(target, self.paths, self.fs) is not None:
+        if self._find_conflicting_path(target) is not None:
             raise ValueError(f"Name already in use: {target!r}")
 
-        for attr in ("raw_dir", *_DERIVATIVE_DIRS):
-            directory: Path = getattr(self.paths, attr)
-            for entry in self.fs.list_dir(directory):
-                if entry.stem == conflict.name:
-                    destination = self.paths.backup_dir / f"{target}{entry.suffix}"
-                    self.fs.rename(entry, destination)
+        for image_file in self._image_files(conflict.name, include_raw=True):
+            self.fs.rename(image_file.path, self.paths.backup_dir / image_file.renamed(target))
 
         self.journal.log(
             "NAMING",

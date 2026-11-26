@@ -17,7 +17,7 @@ from scanassistant.project.layout import CampaignPaths
 
 INGEST_TEMP_PREFIX = ".ingest_"
 
-_CONFLICT_DIRS = ("raw_dir", "tiff_dir", "jpeg_master_dir", "jpeg_positive_dir")
+_DERIVATIVE_DIRS = ("tiff_dir", "jpeg_master_dir", "jpeg_positive_dir")
 
 
 @dataclass(frozen=True)
@@ -29,14 +29,59 @@ class IngestResult:
     source_removed: bool = True
 
 
-def find_conflicting_path(name: str, paths: CampaignPaths, fs: FileSystem) -> Path | None:
-    """Global uniqueness: `name` (any extension) across RAW/TIFF/JPEG_*/."""
-    for attr in _CONFLICT_DIRS:
-        directory = getattr(paths, attr)
+@dataclass(frozen=True)
+class ImageFile:
+    """A file belonging to an image name: its path, and the text between the
+    name and the extension (`""`, or the positive JPEG suffix)."""
+
+    path: Path
+    directory: Path
+    tail: str
+
+    def renamed(self, new_name: str) -> str:
+        """File name this file would carry under `new_name`."""
+        return f"{new_name}{self.tail}{self.path.suffix}"
+
+
+def image_files(
+    name: str,
+    paths: CampaignPaths,
+    fs: FileSystem,
+    *,
+    positive_suffix: str,
+    include_raw: bool,
+) -> list[ImageFile]:
+    """Every file of the image `name`, the single definition of "its files".
+
+    TIFF and master JPEG are `<name>.<ext>`; the positive JPEG is
+    `<name><positive_suffix>.jpg`, whose stem never equals `name` alone
+    (a plain `<name>.<ext>` there is matched too). `include_raw` adds
+    `RAW/` (RAW and sidecar); cleanup of regenerable derivatives passes
+    `False` so it can never reach a RAW.
+    """
+    attrs = (("raw_dir",) if include_raw else ()) + _DERIVATIVE_DIRS
+    found: list[ImageFile] = []
+    for attr in attrs:
+        directory: Path = getattr(paths, attr)
         for entry in fs.list_dir(directory):
             if entry.stem == name:
-                return entry
-    return None
+                found.append(ImageFile(entry, directory, ""))
+            elif (
+                attr == "jpeg_positive_dir"
+                and positive_suffix
+                and entry.stem == (f"{name}{positive_suffix}")
+            ):
+                found.append(ImageFile(entry, directory, positive_suffix))
+    return found
+
+
+def find_conflicting_path(
+    name: str, paths: CampaignPaths, fs: FileSystem, *, positive_suffix: str
+) -> Path | None:
+    """Global uniqueness: `name` (any extension, positive suffix included)
+    across RAW/TIFF/JPEG_*/."""
+    files = image_files(name, paths, fs, positive_suffix=positive_suffix, include_raw=True)
+    return files[0].path if files else None
 
 
 def ingest_file(

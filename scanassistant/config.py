@@ -8,21 +8,33 @@ regardless of which campaign is open.
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass, field
+import logging
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import platformdirs
 
 from scanassistant.project.inventory import MAX_NAME_LENGTH, MAX_NAME_LENGTH_CEILING
 from scanassistant.utils.atomic import atomic_write_text
+from scanassistant.utils.persistence import (
+    Persisted,
+    Reader,
+    SchemaError,
+    SchemaMigrations,
+    SchemaTooNewError,
+    to_plain,
+)
 
 SCHEMA_VERSION = 1
+
+# Steps bringing an older `config.json` to `SCHEMA_VERSION`; none yet.
+MIGRATIONS = SchemaMigrations(SCHEMA_VERSION)
 APP_NAME = "scanassistant"
 MAX_RECENT_PROJECTS = 10
 
 
 @dataclass
-class GeneralConfig:
+class GeneralConfig(Persisted):
     reopen_last: bool = True
     recent_projects: list[str] = field(default_factory=list)
 
@@ -30,13 +42,11 @@ class GeneralConfig:
         """Moves `path` to the front of recent projects (deduplicated, max 10)."""
         entries = [p for p in self.recent_projects if p != path]
         entries.insert(0, path)
-        return GeneralConfig(
-            reopen_last=self.reopen_last, recent_projects=entries[:MAX_RECENT_PROJECTS]
-        )
+        return replace(self, recent_projects=entries[:MAX_RECENT_PROJECTS])
 
 
 @dataclass
-class UiConfig:
+class UiConfig(Persisted):
     brightness: str = "normal"  # normal | dimmed | minimal
     language: str = "en"  # en for now; fr planned
     # Base64 of QMainWindow.saveState(): visibility, dock area, floating
@@ -46,7 +56,7 @@ class UiConfig:
 
 
 @dataclass
-class ProcessingConfig:
+class ProcessingConfig(Persisted):
     workers: int = 1  # [1;4]
     drain_on_exit: bool = True
     positive_finalize_workers: int = 3  # [1;4] — separate pool from
@@ -57,12 +67,12 @@ class ProcessingConfig:
 
 
 @dataclass
-class PathsConfig:
+class PathsConfig(Persisted):
     exiftool: str = ""  # empty = search the PATH automatically
 
 
 @dataclass
-class ThresholdsConfig:
+class ThresholdsConfig(Persisted):
     disk_warn_gb: int = 10  # [1;500]
     disk_critical_gb: int = 2  # [1;100], must be < disk_warn_gb
     # E-15 — early-warning banner only, never a hard limit: exports queued
@@ -71,7 +81,7 @@ class ThresholdsConfig:
 
 
 @dataclass
-class CsvConfig:
+class CsvConfig(Persisted):
     # Bounded by MAX_NAME_LENGTH_CEILING so a reload of an existing
     # inventory.csv (project.inventory.load_inventory, always permissive)
     # never rejects a name that was valid when imported under a looser
@@ -80,7 +90,7 @@ class CsvConfig:
 
 
 @dataclass
-class UpdatesConfig:
+class UpdatesConfig(Persisted):
     # Opt-in only (CLAUDE.md règle absolue 3, dérogation I-102): when true,
     # a single `git fetch`-based check runs once at startup. Never
     # periodic, never silent about its result either way.
@@ -88,7 +98,7 @@ class UpdatesConfig:
 
 
 @dataclass
-class CameraConfig:
+class CameraConfig(Persisted):
     # Opt-in only: when false, the camera package is never even imported.
     # Remote trigger + live view only, never full tethering.
     enabled: bool = False
@@ -122,7 +132,7 @@ LIVE_VIEW_FPS_CHOICES: tuple[int, ...] = (10, 15, 20, 25, 30)
 
 
 @dataclass
-class GlobalConfig:
+class GlobalConfig(Persisted):
     schema_version: int = SCHEMA_VERSION
     general: GeneralConfig = field(default_factory=GeneralConfig)
     ui: UiConfig = field(default_factory=UiConfig)
@@ -187,13 +197,40 @@ def config_path() -> Path:
     return config_dir() / "config.json"
 
 
+def _upgrade(data: dict, path: Path) -> dict:
+    """Brings `data` to the current schema; a newer file is read tolerantly.
+
+    Unlike `campaign.json`, a `config.json` stamped newer than this version
+    is not refused: these are the workstation's own preferences, and
+    refusing would keep the application from starting on a machine with no
+    terminal. Known fields are read, unknown ones are kept and written
+    back, and the file's own (newer) stamp is preserved so the newer
+    version still recognizes its file.
+    """
+    try:
+        return MIGRATIONS.upgrade(data)
+    except SchemaTooNewError as exc:
+        logging.getLogger("scanassistant").warning(
+            "%s: schema version %d is newer than the supported %d; read tolerantly, "
+            "unknown fields kept",
+            path,
+            exc.found,
+            exc.supported,
+        )
+        return data
+    except SchemaError as exc:
+        raise ValueError(f"config.json: {exc}") from exc
+
+
 def load_config(path: Path | None = None) -> GlobalConfig:
     """Loads `config.json`; returns defaults if absent."""
     path = path or config_path()
     if not path.exists():
         return GlobalConfig()
     data = json.loads(path.read_text(encoding="utf-8"))
-    config = _from_dict(data)
+    if not isinstance(data, dict):
+        raise ValueError("config.json: top level must be a JSON object")
+    config = _from_dict(_upgrade(data, path), Reader(path))
     config.validate()
     return config
 
@@ -203,19 +240,38 @@ def save_config(config: GlobalConfig, path: Path | None = None) -> None:
     config.validate()
     path = path or config_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_text(path, json.dumps(asdict(config), indent=2, ensure_ascii=False) + "\n")
+    atomic_write_text(path, dumps_config(config))
 
 
-def _from_dict(data: dict) -> GlobalConfig:
-    return GlobalConfig(
+def dumps_config(config: GlobalConfig) -> str:
+    """JSON text of `config` (unknown keys of a newer version included)."""
+    return json.dumps(to_plain(config), indent=2, ensure_ascii=False) + "\n"
+
+
+_GLOBAL_KEYS = frozenset(
+    {
+        "schema_version", "general", "ui", "processing", "paths", "thresholds", "csv",
+        "updates", "camera", "shortcuts",
+    }
+)  # fmt: skip
+
+
+def _from_dict(data: dict, reader: Reader | None = None) -> GlobalConfig:
+    reader = reader or Reader("config.json")
+    config = GlobalConfig(
         schema_version=data.get("schema_version", SCHEMA_VERSION),
-        general=GeneralConfig(**data.get("general", {})),
-        ui=UiConfig(**data.get("ui", {})),
-        processing=ProcessingConfig(**data.get("processing", {})),
-        paths=PathsConfig(**data.get("paths", {})),
-        thresholds=ThresholdsConfig(**data.get("thresholds", {})),
-        csv=CsvConfig(**data.get("csv", {})),
-        updates=UpdatesConfig(**data.get("updates", {})),
-        camera=CameraConfig(**data.get("camera", {})),
+        general=reader.build(GeneralConfig, data.get("general", {}), "general"),
+        ui=reader.build(UiConfig, data.get("ui", {}), "ui"),
+        processing=reader.build(ProcessingConfig, data.get("processing", {}), "processing"),
+        paths=reader.build(PathsConfig, data.get("paths", {}), "paths"),
+        thresholds=reader.build(ThresholdsConfig, data.get("thresholds", {}), "thresholds"),
+        csv=reader.build(CsvConfig, data.get("csv", {}), "csv"),
+        updates=reader.build(UpdatesConfig, data.get("updates", {}), "updates"),
+        camera=reader.build(CameraConfig, data.get("camera", {}), "camera"),
         shortcuts=data.get("shortcuts", {}),
     )
+    for key, value in data.items():
+        if key not in _GLOBAL_KEYS:
+            config.unknown_fields[key] = value
+            reader.report(key)
+    return config

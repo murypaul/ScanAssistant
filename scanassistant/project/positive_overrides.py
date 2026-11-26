@@ -11,11 +11,12 @@ the durable side of that choice, read by `core.recovery.rebuild_export_context`.
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass, replace
+from dataclasses import dataclass, field, fields, replace
 from typing import Any
 
 from scanassistant.core.fs import FileSystem
 from scanassistant.project.layout import CampaignPaths
+from scanassistant.utils.persistence import Reader, to_plain
 
 SCHEMA_VERSION = 1
 
@@ -39,6 +40,10 @@ class PositiveOverride:
     # automatic detection). `0.0`, not `None`: an axis-aligned crop is the
     # ordinary case, not a distinct "unset" state to track separately.
     print_content_frame_angle_deg: float = 0.0
+    # Keys of an entry written by a newer version, kept and written back.
+    unknown_fields: dict[str, Any] = field(
+        default_factory=dict, kw_only=True, repr=False, compare=False
+    )
 
 
 def load_positive_overrides(paths: CampaignPaths, fs: FileSystem) -> dict[str, PositiveOverride]:
@@ -47,13 +52,15 @@ def load_positive_overrides(paths: CampaignPaths, fs: FileSystem) -> dict[str, P
         return {}
     data = json.loads(fs.read_text(paths.positive_overrides_json))
     overrides: dict[str, PositiveOverride] = {}
+    reader = Reader(paths.positive_overrides_json)
+    known = {f.name for f in fields(PositiveOverride)} | {"content_frame", "settings"}
     for name, entry in data.get("overrides", {}).items():
         # `content_frame`/`settings`: deprecated legacy-engine-only keys (the
         # legacy engine was removed) — ignored rather than read, so an entry
         # written before the removal still loads.
         print_dmin = entry.get("print_dmin")
         print_content_frame = entry.get("print_content_frame")
-        overrides[name] = PositiveOverride(
+        override = PositiveOverride(
             print_dmin=tuple(print_dmin) if print_dmin is not None else None,  # type: ignore[arg-type]
             print_exposure_shift=entry.get("print_exposure_shift"),
             print_contrast=entry.get("print_contrast"),
@@ -64,6 +71,11 @@ def load_positive_overrides(paths: CampaignPaths, fs: FileSystem) -> dict[str, P
             ),
             print_content_frame_angle_deg=entry.get("print_content_frame_angle_deg", 0.0),
         )
+        for key, value in entry.items():
+            if key not in known:
+                override.unknown_fields[key] = value
+                reader.report(f"overrides[].{key}")
+        overrides[name] = override
     return overrides
 
 
@@ -72,7 +84,7 @@ def _save_positive_overrides(
 ) -> None:
     data: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
-        "overrides": {name: asdict(override) for name, override in overrides.items()},
+        "overrides": {name: to_plain(override) for name, override in overrides.items()},
     }
     fs.write_text(
         paths.positive_overrides_json, json.dumps(data, indent=2, ensure_ascii=False) + "\n"

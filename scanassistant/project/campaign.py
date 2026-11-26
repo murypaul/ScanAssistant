@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -26,8 +26,19 @@ from scanassistant.project.inventory import (
 from scanassistant.project.layout import CampaignPaths, create_campaign_tree
 from scanassistant.project.state import ProjectState, load_state, save_state
 from scanassistant.utils.atomic import atomic_write_text
+from scanassistant.utils.persistence import (
+    Persisted,
+    Reader,
+    SchemaError,
+    SchemaMigrations,
+    SchemaTooNewError,
+    to_plain,
+)
 
 SCHEMA_VERSION = 1
+
+# Steps bringing an older `campaign.json` to `SCHEMA_VERSION`; none yet.
+MIGRATIONS = SchemaMigrations(SCHEMA_VERSION)
 
 DEFAULT_RAW_EXTENSIONS = [".nef", ".nrw", ".cr2", ".cr3", ".arw", ".dng", ".raf", ".orf", ".rw2"]
 
@@ -35,14 +46,14 @@ _INVALID_FOLDER_NAME_CHARS = re.compile(r'[\x00-\x1f<>:"/\\|?*]')
 
 
 @dataclass
-class EquipmentConfig:
+class EquipmentConfig(Persisted):
     camera_body: str = ""
     lens: str = ""
     column_height_cm: float | None = None
 
 
 @dataclass
-class CaptureConfig:
+class CaptureConfig(Persisted):
     watched_folder: str = ""
     extensions: list[str] = field(default_factory=lambda: list(DEFAULT_RAW_EXTENSIONS))
     stabilization_delay_s: float = 2.0
@@ -57,12 +68,12 @@ class CaptureConfig:
 
 
 @dataclass
-class NamingConfig:
+class NamingConfig(Persisted):
     csv_column: str = "filename"
 
 
 @dataclass
-class FramingConfig:
+class FramingConfig(Persisted):
     enabled: bool = True
     default_orientation: str = "horizontal"  # horizontal | vertical
     margin_pct: float = 2.0
@@ -98,7 +109,7 @@ class FramingConfig:
 
 
 @dataclass
-class TiffExportConfig:
+class TiffExportConfig(Persisted):
     enabled: bool = True
     bits: int = 16  # 8 | 16
     compression: str = "lzw"  # none | lzw
@@ -106,14 +117,14 @@ class TiffExportConfig:
 
 
 @dataclass
-class JpegMasterExportConfig:
+class JpegMasterExportConfig(Persisted):
     enabled: bool = True
     quality: int = 92
     long_edge_px: int = 0  # 0 = full size
 
 
 @dataclass
-class JpegPositiveExportConfig:
+class JpegPositiveExportConfig(Persisted):
     enabled: bool = True
     quality: int = 90
     long_edge_px: int = 0  # 0 = full size
@@ -122,14 +133,14 @@ class JpegPositiveExportConfig:
 
 
 @dataclass
-class ExportsConfig:
+class ExportsConfig(Persisted):
     tiff: TiffExportConfig = field(default_factory=TiffExportConfig)
     jpeg_master: JpegMasterExportConfig = field(default_factory=JpegMasterExportConfig)
     jpeg_positive: JpegPositiveExportConfig = field(default_factory=JpegPositiveExportConfig)
 
 
 @dataclass
-class IptcConfig:
+class IptcConfig(Persisted):
     creator: str = ""
     institution: str = ""
     copyright: str = ""
@@ -138,13 +149,13 @@ class IptcConfig:
 
 
 @dataclass
-class OptionsConfig:
+class OptionsConfig(Persisted):
     raw_xmp_sidecar: bool = True
     error_beep: bool = False
 
 
 @dataclass
-class ImagingConfig:
+class ImagingConfig(Persisted):
     # `rawpy.postprocess(user_wb=...)` multipliers [R, G1, B, G2], normalized
     # to G=1.0 — picked once by the operator from a neutral point in the
     # session (light table background) and reused for every development
@@ -156,7 +167,7 @@ class ImagingConfig:
 
 
 @dataclass
-class Campaign:
+class Campaign(Persisted):
     name: str
     schema_version: int = SCHEMA_VERSION
     description: str = ""
@@ -309,7 +320,19 @@ def load_campaign(path: Path) -> Campaign:
         data = json.loads(path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:
         raise InvalidCampaignError("(file)", f"not valid JSON: {exc}") from exc
-    campaign = _from_dict(data)
+    if not isinstance(data, dict):
+        raise InvalidCampaignError("(file)", "top level must be a JSON object")
+    try:
+        data = MIGRATIONS.upgrade(data)
+    except SchemaTooNewError as exc:
+        raise InvalidCampaignError(
+            "schema_version",
+            f"written by a newer version of ScanAssistant (schema {exc.found}, "
+            f"this version reads up to {exc.supported}); update the application",
+        ) from exc
+    except SchemaError as exc:
+        raise InvalidCampaignError("schema_version", str(exc)) from exc
+    campaign = _from_dict(data, Reader(path))
     campaign.validate()
     return campaign
 
@@ -394,7 +417,14 @@ def open_campaign(root: Path) -> OpenedCampaign:
     """
     paths = CampaignPaths(Path(root))
     campaign = load_campaign(paths.campaign_json)
-    state = load_state(paths.state_json)
+    try:
+        state = load_state(paths.state_json)
+    except SchemaTooNewError as exc:
+        raise InvalidCampaignError(
+            "state.json schema_version",
+            f"written by a newer version of ScanAssistant (schema {exc.found}, "
+            f"this version reads up to {exc.supported}); update the application",
+        ) from exc
     if not paths.inventory_csv.exists():
         raise MissingInventoryError(has_backup=paths.inventory_csv_bak.exists())
     inventory = load_inventory(paths.inventory_csv, campaign.naming.csv_column)
@@ -406,12 +436,22 @@ def open_campaign(root: Path) -> OpenedCampaign:
 
 
 def _to_dict(campaign: Campaign) -> dict[str, Any]:
-    return asdict(campaign)
+    return to_plain(campaign)  # type: ignore[no-any-return]
 
 
-def _from_dict(data: dict[str, Any]) -> Campaign:
+_CAMPAIGN_KEYS = frozenset(
+    {
+        "name", "schema_version", "description", "created", "operator", "institution",
+        "media_type", "negative_format", "mode", "equipment", "capture", "naming",
+        "framing", "exports", "iptc", "options", "imaging",
+    }
+)  # fmt: skip
+
+
+def _from_dict(data: dict[str, Any], reader: Reader | None = None) -> Campaign:
+    reader = reader or Reader("campaign.json")
     try:
-        return Campaign(
+        campaign = Campaign(
             name=data["name"],
             schema_version=data.get("schema_version", SCHEMA_VERSION),
             description=data.get("description", ""),
@@ -421,29 +461,46 @@ def _from_dict(data: dict[str, Any]) -> Campaign:
             media_type=data.get("media_type", "photo_negative"),
             negative_format=data.get("negative_format", ""),
             mode=data.get("mode", "full"),
-            equipment=EquipmentConfig(**data.get("equipment", {})),
-            capture=CaptureConfig(**data.get("capture", {})),
-            naming=NamingConfig(**data.get("naming", {})),
-            framing=FramingConfig(**data.get("framing", {})),
-            exports=_exports_from_dict(data.get("exports", {})),
-            iptc=IptcConfig(**data.get("iptc", {})),
-            options=OptionsConfig(**data.get("options", {})),
-            imaging=ImagingConfig(**data.get("imaging", {})),
+            equipment=reader.build(EquipmentConfig, data.get("equipment", {}), "equipment"),
+            capture=reader.build(CaptureConfig, data.get("capture", {}), "capture"),
+            naming=reader.build(NamingConfig, data.get("naming", {}), "naming"),
+            framing=reader.build(FramingConfig, data.get("framing", {}), "framing"),
+            exports=_exports_from_dict(data.get("exports", {}), reader),
+            iptc=reader.build(IptcConfig, data.get("iptc", {}), "iptc"),
+            options=reader.build(OptionsConfig, data.get("options", {}), "options"),
+            imaging=reader.build(ImagingConfig, data.get("imaging", {}), "imaging"),
         )
     except KeyError as exc:
         raise InvalidCampaignError("(file)", f"missing required field: {exc}") from exc
+    except TypeError as exc:
+        raise InvalidCampaignError("(file)", f"malformed section: {exc}") from exc
+    for key, value in data.items():
+        if key not in _CAMPAIGN_KEYS:
+            campaign.unknown_fields[key] = value
+            reader.report(key)
+    return campaign
 
 
-def _exports_from_dict(data: dict[str, Any]) -> ExportsConfig:
+def _exports_from_dict(data: dict[str, Any], reader: Reader) -> ExportsConfig:
+    if not isinstance(data, dict):
+        raise TypeError("exports: expected an object")
     jpeg_positive_data = dict(data.get("jpeg_positive", {}))
     # Deprecated, legacy-engine-only keys (the legacy engine was removed) —
-    # popped rather than passed through so a campaign.json written before
-    # the removal still loads instead of raising on an unexpected kwarg.
+    # popped rather than kept so a campaign.json written before the removal
+    # loads without carrying them forward.
     jpeg_positive_data.pop("mode", None)
     jpeg_positive_data.pop("manual_settings", None)
     jpeg_positive_data.pop("engine", None)
-    return ExportsConfig(
-        tiff=TiffExportConfig(**data.get("tiff", {})),
-        jpeg_master=JpegMasterExportConfig(**data.get("jpeg_master", {})),
-        jpeg_positive=JpegPositiveExportConfig(**jpeg_positive_data),
+    exports = reader.build(
+        ExportsConfig,
+        {k: v for k, v in data.items() if k not in {"tiff", "jpeg_master", "jpeg_positive"}},
+        "exports",
     )
+    exports.tiff = reader.build(TiffExportConfig, data.get("tiff", {}), "exports.tiff")
+    exports.jpeg_master = reader.build(
+        JpegMasterExportConfig, data.get("jpeg_master", {}), "exports.jpeg_master"
+    )
+    exports.jpeg_positive = reader.build(
+        JpegPositiveExportConfig, jpeg_positive_data, "exports.jpeg_positive"
+    )
+    return exports
