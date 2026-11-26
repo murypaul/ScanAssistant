@@ -428,7 +428,7 @@ image (**Rename current image…**/`N`) onto a name already in use:
   different name (defaults to `<NAME>_BIS`); the original inventory row
   stays pending.
 - **Replace existing** — move every existing file under that name (RAW and
-  exports) into `BACKUP/`, then ingest (or rename) the new one under the
+  exports, including the positive JPEG) into `BACKUP/`, then ingest (or rename) the new one under the
   original name.
 - **Rename existing file** — rename the existing files instead (defaults to
   `<NAME>_OLD`) and ingest (or rename) the new one under the original name.

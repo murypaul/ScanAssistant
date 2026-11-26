@@ -1,3 +1,3 @@
 """ScanAssistant — heritage photographic negative digitization assistant."""
 
-__version__ = "1.22.4"
+__version__ = "1.22.5"

@@ -463,7 +463,7 @@ image…**/`N`) vers un nom déjà utilisé :
   cours de renommage) (`<NAME>_BIS` par défaut) ; la ligne d'inventaire
   d'origine reste en attente.
 - **Replace existing** — déplacer tous les fichiers existants sous ce nom
-  (RAW et exports) vers `BACKUP/`, puis ingérer (ou renommer) le nouveau
+  (RAW et exports, JPEG positif compris) vers `BACKUP/`, puis ingérer (ou renommer) le nouveau
   sous le nom d'origine.
 - **Rename existing file** — renommer les fichiers existants à la place
   (`<NAME>_OLD` par défaut) et ingérer (ou renommer) le nouveau sous le nom

@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.22.5 — 2026-11-26
+
+### Bug Fixes
+**Project & Campaign**
+- Rejecting an image now also removes its suffixed positive JPEG (`-POS`),
+  which used to be left behind.
+- A positive JPEG left in place under a name is now seen as a name
+  conflict, and is moved to `BACKUP/` when you choose to replace or rename
+  the existing files.
+- Campaign, state and settings files that contain fields unknown to this
+  version (written by a newer version) no longer fail to open; those fields
+  are kept when the file is saved again.
+- A campaign (or its state) written in a newer format than this version
+  understands is now refused with the invalid-campaign error (E-10) instead
+  of being read with data loss. Settings from a newer version are read, and
+  what this version does not know is preserved.
+
 ## 1.22.4 — 2026-11-26
 
 ### New / Changed
