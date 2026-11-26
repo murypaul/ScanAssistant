@@ -575,5 +575,10 @@ STRINGS: dict[str, str] = {
     "error.E-22": (
         "The camera reported a capture, but no file arrived (memory card full or missing?)."
     ),
+    "error.A-03": (
+        "EXIF/IPTC metadata could not be written to the {kind} export of {name}. "
+        "The image itself is exported. See the event log (METADATA/missing) for the "
+        "cause, then re-export this image."
+    ),
     "error.generic": "Internal error — see LOGS/debug.log.",
 }

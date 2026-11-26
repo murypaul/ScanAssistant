@@ -26,6 +26,7 @@ from pathlib import Path
 
 import numpy as np
 
+from scanassistant.core.metadata_step import MetadataOutcome, write_derivative_metadata
 from scanassistant.core.queue import (
     ContentFrameOutcome,
     ExportContext,
@@ -38,7 +39,7 @@ from scanassistant.imaging.geometry import FrameGeometry, apply_geometry
 from scanassistant.imaging.jpeg_io import write_jpeg_positive
 from scanassistant.imaging.raw import RawDecoder
 from scanassistant.journal.journal import Journal
-from scanassistant.metadata.writer import MetadataWriter, ProductionInfo
+from scanassistant.metadata.writer import MetadataWriter
 from scanassistant.project import positive_linear_cache
 from scanassistant.project.campaign import Campaign
 from scanassistant.project.layout import CampaignPaths
@@ -102,8 +103,8 @@ class PositiveFinalizeRunner:
             )
             return ExportFailure(code="E-05", message=message)
 
-        self._write_metadata(task.name, context, path)
-        return ExportResult(content_frame=outcome)
+        metadata = self._write_metadata(task.name, context, path)
+        return ExportResult(content_frame=outcome, metadata_missing=metadata == "missing")
 
     def _render(self, name: str, context: ExportContext) -> tuple[Path, ContentFrameOutcome]:
         positive_cfg = self._campaign.exports.jpeg_positive
@@ -220,18 +221,14 @@ class PositiveFinalizeRunner:
         )
         return path, outcome
 
-    def _write_metadata(self, name: str, context: ExportContext, derivative_path: Path) -> None:
-        production = ProductionInfo(name=name, source_file=context.source_file)
-        try:
-            self._metadata_writer.write(
-                context.raw_path, derivative_path, iptc=self._campaign.iptc, production=production
-            )
-        except Exception as exc:  # non-blocking by design, same as the master pipeline
-            self._journal.log(
-                "METADATA",
-                "missing",
-                image=name,
-                level="warn",
-                details={"reason": str(exc), "file": str(derivative_path)},
-                result="error",
-            )
+    def _write_metadata(
+        self, name: str, context: ExportContext, derivative_path: Path
+    ) -> MetadataOutcome:
+        return write_derivative_metadata(
+            self._metadata_writer,
+            self._journal,
+            iptc=self._campaign.iptc,
+            name=name,
+            context=context,
+            derivative_path=derivative_path,
+        )

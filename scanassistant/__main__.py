@@ -80,6 +80,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     techlog.install_excepthook()
     logger = techlog.get_logger()
     logger.info("SYSTEM/started version=%s", __version__)
+    techlog.raise_open_files_limit()
+    if args.command != "create-campaign":
+        techlog.start_descriptor_monitor()
 
     if args.command == "create-campaign":
         return _run_create_campaign(args)

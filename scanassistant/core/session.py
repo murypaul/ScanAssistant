@@ -257,7 +257,21 @@ class CaptureSession:
                 entries=journal_entries,
             )
             if context is None:
-                continue  # RAW gone or never framed: nothing to rebuild
+                # RAW gone or never framed: nothing to rebuild, the task is
+                # dropped - journaled so the missing export is traceable.
+                self.journal.log(
+                    "METADATA",
+                    "missing",
+                    image=entry.name,
+                    level="warn",
+                    details={
+                        "reason": "no_export_context",
+                        "kinds": list(entry.tasks),
+                        "stage": "queue_reload",
+                    },
+                    result="error",
+                )
+                continue
             self.enqueue_export_context(entry.name, entry.tasks, context)
         self.state.export_queue = self.export_queue.to_state_entries()
 
@@ -703,6 +717,10 @@ class CaptureSession:
                 if not (e.name == task.name and e.kind == task.kind)
             ]
             self._log_export(task, result)
+            if result is not None and result.metadata_missing:
+                events.append(
+                    WarningEvent(code="A-03", details={"name": task.name, "kind": task.kind})
+                )
             remaining = self._export_pending_kinds.get(task.name)
             if remaining is None:
                 continue

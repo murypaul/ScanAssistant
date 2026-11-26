@@ -172,7 +172,20 @@ def _rebuild_pending_export_queue(
             entries=journal_entries,
         )
         if context is None:
-            continue  # nothing to rebuild: task lost, but no corruption either
+            # Nothing to rebuild: task lost, but no corruption either.
+            session.journal.log(
+                "METADATA",
+                "missing",
+                image=entry.name,
+                level="warn",
+                details={
+                    "reason": "no_export_context",
+                    "kinds": list(entry.tasks),
+                    "stage": "crash_recovery",
+                },
+                result="error",
+            )
+            continue
         session.enqueue_export_context(entry.name, entry.tasks, context)
         rebuilt.append(entry.name)
     return rebuilt

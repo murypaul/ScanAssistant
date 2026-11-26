@@ -119,6 +119,9 @@ class ExportResult:
     # `jpeg_positive` only; `None` means no confident crop was applied
     # (deferred) — logged either way (`POSITIVE_FRAMING`, `core.session`).
     content_frame: ContentFrameOutcome | None = None
+    # The pixels are written but exiftool could not write the metadata:
+    # the session surfaces a warning (`METADATA/missing` is already journaled).
+    metadata_missing: bool = False
 
 
 @dataclass(frozen=True)

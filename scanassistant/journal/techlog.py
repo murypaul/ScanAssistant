@@ -11,8 +11,11 @@ from __future__ import annotations
 
 import logging
 import logging.handlers
+import os
 import sys
 import threading
+from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 
 import platformdirs
@@ -84,3 +87,132 @@ def install_excepthook() -> None:
 
     sys.excepthook = _log_main_thread
     threading.excepthook = _log_thread
+
+
+# --- open file descriptors ----------------------------------------------------
+
+FD_SAMPLE_INTERVAL_S = 60.0
+FD_WARN_THRESHOLD = 700
+# Soft limit requested at startup when the hard limit allows it: the usual
+# default of 1024 is reached by a slow descriptor leak within a long session.
+FD_SOFT_LIMIT_CAP = 65536
+_FD_WARN_STEP = 100
+
+
+def raise_open_files_limit(cap: int = FD_SOFT_LIMIT_CAP) -> tuple[int, int] | None:
+    """Raises the soft `RLIMIT_NOFILE` towards the hard limit (at most `cap`).
+
+    Returns `(old_soft, new_soft)`, or `None` when nothing changed: a
+    platform without `resource` (Windows), a soft limit already high
+    enough, or a refusal from the system. Never raises.
+    """
+    try:
+        import resource
+    except ImportError:
+        return None
+    try:
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        target = cap if hard == resource.RLIM_INFINITY else min(hard, cap)
+        if soft == resource.RLIM_INFINITY or soft >= target:
+            return None
+        resource.setrlimit(resource.RLIMIT_NOFILE, (target, hard))
+    except (ValueError, OSError):
+        get_logger().warning("could not raise the open-files limit", exc_info=True)
+        return None
+    get_logger().info("open-files limit raised from %d to %d", soft, target)
+    return soft, target
+
+
+def _descriptor_kind(target: str) -> str:
+    """Coarse category of a `/proc/self/fd` link target."""
+    if target.startswith("socket:"):
+        return "socket"
+    if target.startswith("pipe:"):
+        return "pipe"
+    if target.startswith("anon_inode:"):
+        return target.removesuffix("]").replace("[", ":", 1)
+    if target.startswith("/dev/bus/usb"):
+        return "usb"
+    if target.startswith("/dev/"):
+        return "device"
+    if target.startswith("/"):
+        return "file"
+    return "other"
+
+
+def read_open_descriptors() -> Counter[str] | None:
+    """Open descriptors of this process by kind, or `None` without `/proc/self/fd`."""
+    fd_dir = "/proc/self/fd"
+    try:
+        names = os.listdir(fd_dir)
+    except OSError:
+        return None
+    kinds: Counter[str] = Counter()
+    for name in names:
+        try:
+            kinds[_descriptor_kind(os.readlink(f"{fd_dir}/{name}"))] += 1
+        except OSError:
+            continue  # closed since the listing (including the listing's own fd)
+    return kinds
+
+
+class DescriptorMonitor:
+    """Samples the process's open descriptors and warns above a threshold.
+
+    A warning is repeated only when the count grew by `_FD_WARN_STEP` since
+    the previous one (or on a new crossing), so a stable high count does not
+    flood `debug.log`.
+    """
+
+    def __init__(
+        self,
+        *,
+        reader: Callable[[], Counter[str] | None] = read_open_descriptors,
+        threshold: int = FD_WARN_THRESHOLD,
+    ) -> None:
+        self._reader = reader
+        self._threshold = threshold
+        self._last_warned: int | None = None
+
+    def sample(self) -> int | None:
+        """One sample; returns the descriptor count, `None` when unavailable."""
+        kinds = self._reader()
+        if kinds is None:
+            return None
+        total = sum(kinds.values())
+        if total <= self._threshold:
+            self._last_warned = None
+            get_logger().debug("open descriptors: %d", total)
+            return total
+        if self._last_warned is None or total >= self._last_warned + _FD_WARN_STEP:
+            self._last_warned = total
+            breakdown = ", ".join(f"{k}={n}" for k, n in kinds.most_common())
+            get_logger().warning(
+                "open descriptors: %d (threshold %d) - %s", total, self._threshold, breakdown
+            )
+        return total
+
+
+def start_descriptor_monitor(
+    interval_s: float = FD_SAMPLE_INTERVAL_S, monitor: DescriptorMonitor | None = None
+) -> threading.Event | None:
+    """Starts a daemon thread sampling descriptors every `interval_s` seconds.
+
+    Runs off the capture and Qt threads. Returns the stop event, or `None`
+    when the platform cannot be sampled (no `/proc/self/fd`). To be called
+    once per process.
+    """
+    monitor = monitor or DescriptorMonitor()
+    if monitor.sample() is None:
+        return None
+    stop = threading.Event()
+
+    def _loop() -> None:
+        while not stop.wait(interval_s):
+            try:
+                monitor.sample()
+            except Exception:  # noqa: BLE001 - sampling must never take the app down
+                get_logger().exception("descriptor sampling failed")
+
+    threading.Thread(target=_loop, name="fd-monitor", daemon=True).start()
+    return stop

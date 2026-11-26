@@ -33,6 +33,8 @@ _WARNING_KEYS = {
     "E-08": "error.E-08",
     "E-09": "error.E-09",
     "E-15": "error.E-15",
+    # Exiftool failed on a derivative whose pixels were exported fine.
+    "A-03": "error.A-03",
     # Camera (remote trigger + live view): always a warning, never critical —
     # a tethering hiccup must never suspend the folder-watching pipeline.
     CODE_NOT_DETECTED: "error.E-17",

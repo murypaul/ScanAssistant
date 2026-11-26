@@ -9,8 +9,10 @@ derivatives (`derivative_path`), never to `raw_path`.
 
 from __future__ import annotations
 
+import errno
 import shutil
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -33,6 +35,63 @@ CREATOR_TOOL = f"ScanAssistant {__version__}"
 # non-blocking" contract this module already documents, instead of an
 # unbounded wait no caller can protect itself against.
 _TIMEOUT_S = 30.0
+
+# A process that ran out of file descriptors (`EMFILE`) usually recovers
+# within moments: the retry runs on the same worker thread as the write, so
+# it never delays the capture itself.
+_EMFILE_ATTEMPTS = 2
+_EMFILE_RETRY_DELAY_S = 1.0
+_STREAM_EXCERPT_CHARS = 500
+
+
+class MetadataSkipped(Exception):
+    """The write was not attempted: its inputs are gone (image rejected or
+    derivative deleted in the meantime). Not a failure: `reason` is a short
+    identifier meant for the journal."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+def failure_details(exc: BaseException) -> dict[str, object]:
+    """Journal `details` describing a failed metadata write.
+
+    Adds exiftool's own `stderr`/`stdout` (the exit status alone says
+    nothing about why it was non-zero) and the OS error number when the
+    cause is an `OSError`.
+    """
+    details: dict[str, object] = {"reason": str(exc)}
+    for stream in ("stderr", "stdout"):
+        text = _stream_excerpt(getattr(exc, stream, None))
+        if text:
+            details[stream] = text
+    returncode = getattr(exc, "returncode", None)
+    if isinstance(returncode, int):
+        details["exit_status"] = returncode
+    if isinstance(exc, OSError) and exc.errno is not None:
+        details["errno"] = exc.errno
+    return details
+
+
+def _stream_excerpt(value: object) -> str:
+    if isinstance(value, bytes):
+        value = value.decode("utf-8", errors="replace")
+    if not isinstance(value, str):
+        return ""
+    return value.strip()[:_STREAM_EXCERPT_CHARS]
+
+
+def _is_out_of_descriptors(exc: BaseException) -> bool:
+    """`EMFILE` (per-process limit), possibly wrapped by a library."""
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        if isinstance(current, OSError) and current.errno == errno.EMFILE:
+            return True
+        seen.add(id(current))
+        current = current.__cause__ or current.__context__
+    return False
 
 
 @dataclass(frozen=True)
@@ -81,12 +140,20 @@ class ExifToolMetadataWriter:
         waiting on) is simply abandoned rather than joined: nothing here
         ever blocks the caller for longer than `_TIMEOUT_S`, matching the
         "failure is non-blocking" contract regardless of what the stuck
-        exiftool call is actually doing."""
+        exiftool call is actually doing.
+
+        Raises `MetadataSkipped` without starting exiftool when the RAW or
+        the derivative no longer exists: exiftool would only exit with
+        status 1 for a missing `-TagsFromFile` source."""
+        if not raw_path.exists():
+            raise MetadataSkipped("image_rejected")
+        if not derivative_path.exists():
+            raise MetadataSkipped("derivative_missing")
         outcome: dict[str, BaseException] = {}
 
         def _run() -> None:
             try:
-                self._write_now(raw_path, derivative_path, iptc=iptc, production=production)
+                self._write_with_retry(raw_path, derivative_path, iptc=iptc, production=production)
             except BaseException as exc:  # noqa: BLE001 - re-raised on the caller's own thread below
                 outcome["error"] = exc
 
@@ -102,6 +169,29 @@ class ExifToolMetadataWriter:
             raise TimeoutError(f"exiftool metadata write timed out after {_TIMEOUT_S:.0f}s")
         if "error" in outcome:
             raise outcome["error"]
+
+    def _write_with_retry(
+        self,
+        raw_path: Path,
+        derivative_path: Path,
+        *,
+        iptc: IptcConfig,
+        production: ProductionInfo,
+    ) -> None:
+        """Retries once after a short pause when the process is out of file
+        descriptors; any other error propagates unchanged."""
+        for attempt in range(1, _EMFILE_ATTEMPTS + 1):
+            try:
+                self._write_now(raw_path, derivative_path, iptc=iptc, production=production)
+                return
+            except Exception as exc:
+                if attempt == _EMFILE_ATTEMPTS or not _is_out_of_descriptors(exc):
+                    raise
+                get_logger().warning(
+                    "exiftool metadata write for %s hit the open-files limit, retrying",
+                    derivative_path,
+                )
+                time.sleep(_EMFILE_RETRY_DELAY_S)
 
     def _write_now(
         self,
