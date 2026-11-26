@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.22.6 — 2026-11-26
+
+### New / Changed
+**Project & Campaign**
+- Raster image files (TIFF, PNG, JPEG) are now decoded internally when a
+  campaign lists them among its capture extensions. Copying EXIF from a
+  raster source that carries none is no longer reported as a failure.
+  No change for existing campaigns: RAW files are decoded exactly as before.
+
 ## 1.22.5 — 2026-11-26
 
 ### Bug Fixes
