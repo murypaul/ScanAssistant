@@ -90,9 +90,10 @@ from scanassistant.gui.widgets.preview_area import PreviewArea
 from scanassistant.gui.widgets.print_calibration_panel import AutoValues, PrintCalibrationPanel
 from scanassistant.i18n import t
 from scanassistant.imaging import print_engine
+from scanassistant.imaging.decoders import default_decoder
 from scanassistant.imaging.framing import RELIABLE, ConfidenceComponents, FrameResult
 from scanassistant.imaging.geometry import FrameGeometry, apply_geometry
-from scanassistant.imaging.raw import RawDecoder, RawpyDecoder
+from scanassistant.imaging.raw import RawDecoder
 from scanassistant.project import positive_linear_cache
 from scanassistant.project.layout import CampaignPaths
 from scanassistant.project.positive_overrides import (
@@ -238,11 +239,11 @@ class PositiveReviewScreen(QWidget):
         self._current_print_frame: FrameResult | None = None
         self._current_print_frame_shape: tuple[int, int] | None = None
         self._pending_print_frames: dict[str, FrameResult] = {}
-        # `RawpyDecoder` by default (production); a test double can be
+        # `default_decoder()` by default (production); a test double can be
         # injected here the same way `gui.screens.capture.CaptureScreen`
         # already allows — print_engine's own RAW decode (module docstring)
         # needs a real RAW to run against otherwise.
-        self._decoder: RawDecoder = decoder or RawpyDecoder()
+        self._decoder: RawDecoder = decoder or default_decoder()
         self._undo_stack: list[_UndoCommand] = []
         self._redo_stack: list[_UndoCommand] = []
         # name -> `_DecodeResult`, most-recently-used last. See

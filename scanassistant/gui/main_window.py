@@ -64,7 +64,7 @@ from scanassistant.gui.widgets.history_panel import HistoryPanel
 from scanassistant.gui.widgets.pin_checkbox import make_pin_checkbox
 from scanassistant.gui.wizard.new_campaign import NewCampaignWizard
 from scanassistant.i18n import t
-from scanassistant.imaging.raw import RawpyDecoder
+from scanassistant.imaging.decoders import default_decoder
 from scanassistant.journal.journal import Journal
 from scanassistant.metadata.writer import ExifToolMetadataWriter
 from scanassistant.metadata.writer import is_available as is_exiftool_available
@@ -758,7 +758,7 @@ class MainWindow(QMainWindow):
         )
         exiftool_executable = self.context.config.paths.exiftool
         export_runner = MasterExportRunner(
-            decoder=RawpyDecoder(),
+            decoder=default_decoder(),
             campaign=campaign,
             paths=paths,
             metadata_writer=ExifToolMetadataWriter(executable=exiftool_executable),
@@ -771,7 +771,7 @@ class MainWindow(QMainWindow):
         # inside the call instead of handing it to a background worker,
         # blocking "Confirm and next" on the full render every time.
         positive_finalize_runner = PositiveFinalizeRunner(
-            decoder=RawpyDecoder(),
+            decoder=default_decoder(),
             campaign=campaign,
             paths=paths,
             metadata_writer=ExifToolMetadataWriter(executable=exiftool_executable),

@@ -34,7 +34,7 @@ from scanassistant.core.export_runner import MasterExportRunner
 from scanassistant.core.fs import RealFileSystem
 from scanassistant.core.session import CaptureSession, SessionEvent
 from scanassistant.i18n import t
-from scanassistant.imaging.raw import RawpyDecoder
+from scanassistant.imaging.decoders import default_decoder
 from scanassistant.journal import techlog
 from scanassistant.journal.journal import Journal
 from scanassistant.metadata.writer import ExifToolMetadataWriter
@@ -160,7 +160,7 @@ def _drive_capture(args: argparse.Namespace, opened: OpenedCampaign, *, was_stal
         fs=RealFileSystem(),
         monitor=monitor,
         export_runner=MasterExportRunner(
-            decoder=RawpyDecoder(),
+            decoder=default_decoder(),
             campaign=opened.campaign,
             paths=opened.paths,
             metadata_writer=ExifToolMetadataWriter(),

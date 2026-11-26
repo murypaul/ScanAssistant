@@ -78,13 +78,14 @@ from scanassistant.gui.widgets.histogram_widget import HistogramWidget
 from scanassistant.gui.widgets.live_view_widget import LiveViewWidget
 from scanassistant.gui.widgets.preview_area import PreviewArea
 from scanassistant.i18n import t
+from scanassistant.imaging.decoders import default_decoder
 from scanassistant.imaging.framing import (
     IMPOSSIBLE,
     ConfidenceComponents,
     FrameResult,
 )
 from scanassistant.imaging.geometry import FrameGeometry, apply_geometry
-from scanassistant.imaging.raw import RawDecoder, RawpyDecoder
+from scanassistant.imaging.raw import RawDecoder
 from scanassistant.imaging.white_balance import sample_white_balance
 from scanassistant.journal.journal import Journal
 from scanassistant.journal.techlog import get_logger
@@ -312,7 +313,7 @@ class CaptureScreen(QWidget):
         super().__init__(parent)
         self.session: CaptureSession | None = None
         self._shortcuts = merge_with_defaults(shortcuts or {})
-        self._decoder = decoder or RawpyDecoder()
+        self._decoder = decoder or default_decoder()
         self._export_runner_override = export_runner
         # Default stays `InlineExportExecutor` (synchronous, deterministic —
         # what every test relies on): only `gui.main_window`'s real,

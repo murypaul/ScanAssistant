@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Protocol
 
 from scanassistant import __version__
+from scanassistant.imaging.raster import is_raster_path
 from scanassistant.journal.techlog import get_logger
 from scanassistant.project.campaign import IptcConfig
 
@@ -202,15 +203,28 @@ class ExifToolMetadataWriter:
         production: ProductionInfo,
     ) -> None:
         import exiftool
+        from exiftool.exceptions import ExifToolExecuteError
 
         with exiftool.ExifToolHelper(executable=self._executable) as et:
-            et.execute(
+            copy_exif = (
                 "-overwrite_original",
                 "-TagsFromFile",
                 str(raw_path),
                 "-EXIF:all",
                 str(derivative_path),
             )
+            if is_raster_path(raw_path):
+                # A scanner, PNG or JPEG source often carries no EXIF at all:
+                # exiftool then has nothing to copy, which is not a failure of
+                # the derivative's own XMP/IPTC written just below.
+                try:
+                    et.execute(*copy_exif)
+                except ExifToolExecuteError as exc:
+                    get_logger().info(
+                        "no EXIF copied from %s to %s: %s", raw_path, derivative_path, exc
+                    )
+            else:
+                et.execute(*copy_exif)
             et.set_tags(
                 [str(derivative_path)],
                 tags=_tags(iptc, production),
