@@ -442,8 +442,11 @@ Three levels, always non-blocking:
 - **Info** — status line, disappears after 5 seconds. Routine events only;
   nothing that needs acknowledging.
 - **Warning** — a banner above the status line, click for details or the
-  × to dismiss it. Doesn't stop anything (e.g. missing metadata tool, a
-  leftover file that couldn't be cleaned up, the export queue growing).
+  × to dismiss it. Doesn't stop anything (e.g. missing metadata tool,
+  metadata that couldn't be written to an export (the image itself is
+  exported, and the event log, `METADATA/missing`, gives the cause so you
+  can re-export it), a leftover file that couldn't be cleaned up, the
+  export queue growing).
 - **Critical** — a red banner and the pipeline pauses (e.g. disk nearly
   full, a folder became inaccessible). Detections keep queuing; nothing is
   lost. Resolve the cause, then click **Resume processing**.

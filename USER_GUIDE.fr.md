@@ -479,8 +479,10 @@ Trois niveaux, jamais bloquants :
   courants uniquement ; rien qui ne demande d'action de votre part.
 - **Avertissement** — bandeau au-dessus de la ligne de statut, cliquable
   pour le détail ou fermable par le ×. N'interrompt rien (par exemple :
-  outil de métadonnées introuvable, fichier résiduel impossible à
-  nettoyer, file d'export qui grossit).
+  outil de métadonnées introuvable, métadonnées impossibles à écrire dans
+  un export (l'image elle-même est exportée, et le journal d'événements
+  `METADATA/missing` donne la cause, pour pouvoir la réexporter),
+  fichier résiduel impossible à nettoyer, file d'export qui grossit).
 - **Critique** — bandeau rouge, le pipeline se met en pause (par exemple :
   disque presque plein, dossier devenu inaccessible). Les détections
   continuent de s'accumuler ; rien n'est perdu. Une fois la cause résolue,

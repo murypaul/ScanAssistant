@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.22.4 — 2026-11-26
+
+### New / Changed
+**Exports & Metadata**
+- When the EXIF/IPTC metadata of an export could not be written, a
+  non-blocking warning now appears in the capture banner, naming the image
+  and the export. The pixels are still exported; re-export the image once
+  the cause is fixed.
+
+### Bug Fixes
+**Exports & Metadata**
+- The cause of a metadata write failure (the message exiftool reported) is
+  now recorded with the event in the event log (`METADATA/missing`), so a
+  failure can be diagnosed instead of only counted.
+- A metadata write that failed because the system had run out of open-file
+  slots ("too many open files") is now retried once. On Linux the
+  open-file limit is also raised at startup, and the number of open files
+  is sampled in the technical log.
+- Export tasks abandoned when the application resumed after an
+  interruption are now logged instead of being skipped silently.
+- An image rejected while its metadata was being written is now logged as
+  `METADATA/skipped` instead of being reported as an error.
+
 ## 1.22.3 — 2026-08-13
 
 ### New / Changed
