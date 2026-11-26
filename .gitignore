@@ -21,3 +21,9 @@ htmlcov/
 /specifications/
 /tests/
 /tools/
+
+# Suivi Claude, recherches, configuration Claude Code et sauvegardes locales.
+/docs/
+/.claude/
+/.SynologyWorkingDirectory/
+*.bak-*
