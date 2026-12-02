@@ -12,6 +12,7 @@ not scattered `QShortcut` instances — so the context-priority rule
 from __future__ import annotations
 
 import contextlib
+import functools
 import time
 from collections.abc import Callable
 from dataclasses import replace
@@ -20,7 +21,7 @@ from pathlib import Path
 import numpy as np
 import shiboken6
 from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QKeyEvent, QResizeEvent
+from PySide6.QtGui import QFocusEvent, QKeyEvent, QResizeEvent
 from PySide6.QtWidgets import (
     QCompleter,
     QHBoxLayout,
@@ -43,14 +44,20 @@ from scanassistant.config import CameraConfig
 from scanassistant.core.crash_recovery import RecoveryReport, perform_crash_recovery
 from scanassistant.core.errors import IllegalTransitionError, NameConflictError
 from scanassistant.core.events import (
+    ChartArmedChanged,
     CriticalError,
     CriticalResolved,
+    IdnoChanged,
+    IdnoConfirmed,
     ImageDetected,
     ImageErrored,
     ImageRejected,
     ImageStabilized,
     ImageStateChanged,
     NameConflictDetected,
+    SeriesResetDone,
+    SeriesResetExpired,
+    SeriesResetRequested,
     SessionEvent,
     StabilizationTimedOut,
 )
@@ -103,6 +110,7 @@ _STATUS_MESSAGE_DURATION_MS = 5000
 _MIN_PUMP_INTERVAL_MS = 100
 # `session.pump()` raising unexpectedly — see `_handle_pump_crash`.
 _CODE_PUMP_FAILED = "E-09"
+_IDNO_CONFIRMED_FLASH_MS = 1500
 _ROTATION_COMMIT_DELAY_MS = 2500
 _FRAME_COMMIT_DELAY_MS = 2500
 # `imaging.framing.detect_frame` (GrabCut) measured up
@@ -292,6 +300,46 @@ class _CameraBridge(QObject):
     errorOccurred = Signal(object)  # CameraError
 
 
+class _IdnoEdit(QLineEdit):
+    """Idno field: tells the screen when it loses focus, and keeps Tab inside itself."""
+
+    focus_lost = Signal()
+
+    def focusOutEvent(self, event: QFocusEvent) -> None:
+        super().focusOutEvent(event)
+        # Switching windows must not discard what the operator was typing.
+        if event.reason() not in (
+            Qt.FocusReason.ActiveWindowFocusReason,
+            Qt.FocusReason.PopupFocusReason,
+        ):
+            self.focus_lost.emit()
+
+    def focusNextPrevChild(self, next: bool) -> bool:  # noqa: A002
+        # Tab in the field must neither pause the capture nor wander to a banner
+        # button; Escape or a click on the screen leaves the field.
+        return True
+
+
+def _idno_slot(action: str) -> Callable[[Callable[..., None]], Callable[..., None]]:
+    """Slot of the idno field or banner: an exception is logged and shown, never lost.
+
+    PySide6 swallows exceptions at the slot boundary, so a failure would otherwise leave
+    the operator with a field that silently does nothing.
+    """
+
+    def decorate(method: Callable[..., None]) -> Callable[..., None]:
+        @functools.wraps(method)
+        def wrapper(self: CaptureScreen, *args: object, **kwargs: object) -> None:
+            try:
+                method(self, *args, **kwargs)
+            except Exception as exc:
+                self._idno_slot_failed(action, exc)
+
+        return wrapper
+
+    return decorate
+
+
 class CaptureScreen(QWidget):
     stopped = Signal()
     queue_changed = Signal()
@@ -364,6 +412,14 @@ class CaptureScreen(QWidget):
         # does — otherwise looking a name up, or renaming, silently
         # finalizes whatever image happens to be on screen as a side effect.
         self._suppress_next_capture_key = False
+        # Naming by idno (the widgets below exist for every campaign and are shown only
+        # when `campaign.naming.source` is "idno"; a CSV campaign never sees them).
+        self._by_idno = False
+        self._idno_refused = False  # the text in the field was refused: keep it
+        self._idno_via = "click"  # "f2" once the field was focused by its shortcut
+        self._idno_first_key_at: float | None = None
+        self._idno_status_key: tuple[str, int, bool] | None = None
+        self._idno_next_name = ""
         # Which action `rename_edit`'s next submit resolves — the same
         # field is reused for two different session calls (renaming the
         # already-current image vs. naming a RAW stuck on E-12 exhaustion,
@@ -408,6 +464,7 @@ class CaptureScreen(QWidget):
         stage_header.addSpacing(16)
         stage_header.addWidget(self.confidence_label)
         stage_header.addStretch(1)
+        stage_header.addWidget(self._build_idno_header())
         self.stage_header_widget = QWidget()
         self.stage_header_widget.setProperty("role", "stage-header")
         self.stage_header_widget.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
@@ -482,11 +539,18 @@ class CaptureScreen(QWidget):
         warning_row.setContentsMargins(0, 0, 0, 0)
         warning_row.setSpacing(0)
         warning_row.addWidget(self.warning_banner, 1)
+        self.restart_series_button = QPushButton(t("capture.series_restart_button"))
+        self.restart_series_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.restart_series_button.setProperty("role", "warning-banner-action")
+        self.restart_series_button.setVisible(False)
+        self.restart_series_button.clicked.connect(self.request_series_reset)
+        warning_row.addWidget(self.restart_series_button)
         warning_row.addWidget(self.warning_banner_close)
         self.warning_banner_widget = QWidget()
         self.warning_banner_widget.setLayout(warning_row)
         self.warning_banner_widget.setVisible(False)
         self._last_warning: tuple[str, dict[str, object]] | None = None
+        self._build_series_reset_banner()
 
         self.critical_banner_label = QLabel()
         self.resume_button = QPushButton(t("capture.resume_processing"))
@@ -532,6 +596,7 @@ class CaptureScreen(QWidget):
         layout.addWidget(self.rename_edit)
         layout.addWidget(self.conflict_panel)
         layout.addWidget(self.warning_banner_widget)
+        layout.addWidget(self.series_reset_banner)
         layout.addWidget(self.critical_banner)
         layout.addWidget(self.console_widget)
 
@@ -634,6 +699,7 @@ class CaptureScreen(QWidget):
     def set_shortcuts(self, shortcuts: dict[str, dict[str, str]]) -> None:
         """Applies a new shortcut map (Preferences ▸ Shortcuts) without restarting capture."""
         self._shortcuts = merge_with_defaults(shortcuts)
+        self._refresh_idno_tooltip()
 
     # --- lifecycle ---------------------------------------------------------
 
@@ -720,6 +786,7 @@ class CaptureScreen(QWidget):
             export_queue_warn_threshold=export_queue_warn_threshold,
             session_history=self._session_history_by_root.get(paths.root),
         )
+        self._configure_idno(campaign.naming.source == "idno")
         if was_stale:
             report = perform_crash_recovery(self.session)
             self._show_recovery_report(report)
@@ -763,6 +830,7 @@ class CaptureScreen(QWidget):
             # daemon thread dies with the process, whatever it was still
             # writing is safely re-run from the untouched RAW next launch.
         self.session = None
+        self._reset_series_reset_banner()
         self._pending_conflict = None
         self._conflict_is_rename = False
         self.conflict_panel.setVisible(False)
@@ -817,6 +885,7 @@ class CaptureScreen(QWidget):
             if wait_for_exports:
                 self.session.shutdown_executors()
             self.session = None
+        self._reset_series_reset_banner()
         self._pending_conflict = None
         self._conflict_is_rename = False
         self.conflict_panel.setVisible(False)
@@ -937,6 +1006,12 @@ class CaptureScreen(QWidget):
         elif isinstance(event, WarningEvent):
             self._set_status(format_warning(event.code, event.details))
             self._show_warning_banner(event.code, event.details)
+            if event.code == "E-27":
+                self._set_idno_attention(True)
+        elif isinstance(event, IdnoChanged | IdnoConfirmed | ChartArmedChanged):
+            self._handle_idno_event(event)
+        elif isinstance(event, SeriesResetRequested | SeriesResetExpired | SeriesResetDone):
+            self._handle_series_reset_event(event)
         elif isinstance(event, ImageErrored):
             self._set_status(t("capture.status_image_errored", name=event.name, code=event.code))
         elif isinstance(event, ImageStateChanged) and event.new == "COMPLETED":
@@ -957,6 +1032,7 @@ class CaptureScreen(QWidget):
         """
         self._last_warning = (code, details)
         self.warning_banner.setText(format_warning(code, details))
+        self.restart_series_button.setVisible(code == "A-10" and self._by_idno)
         self.warning_banner_widget.setVisible(True)
 
     def _hide_warning_banner(self) -> None:
@@ -1008,12 +1084,14 @@ class CaptureScreen(QWidget):
         pct = round(100 * done / total) if total else 0
         self.progress_label.setText(t("capture.progress", done=done, total=total, pct=pct))
 
-        next_name = session.inventory.current_name()
+        # An idno campaign has no list to follow: its next name is shown by the idno field.
+        next_name = None if self._by_idno else session.inventory.current_name()
         self.next_label.setText(t("capture.next", name=next_name) if next_name else "")
         self.queue_label.setText(t("capture.queue", count=len(session.export_queue)))
 
         self._update_confidence_label()
         self._set_mode(session.paused)
+        self._refresh_idno_status()
 
     def _update_confidence_label(self) -> None:
         frame = self._current_frame_result
@@ -1041,7 +1119,10 @@ class CaptureScreen(QWidget):
             name = next(iter(self._stabilizing)).name
             self.preview_area.show_stabilizing(name)
         else:
-            self.preview_area.show_waiting(session.inventory.current_name() or "")
+            waiting_name = (
+                self._idno_next_name if self._by_idno else session.inventory.current_name()
+            )
+            self.preview_area.show_waiting(waiting_name or "")
 
     def _load_preview(self, name: str, extension: str, *, journal_action: str = "auto") -> None:
         assert self.session is not None
@@ -1319,6 +1400,7 @@ class CaptureScreen(QWidget):
             and self._pending_conflict is None
             and not (self.go_to_name_edit.isVisible() and self.go_to_name_edit.hasFocus())
             and not (self.rename_edit.isVisible() and self.rename_edit.hasFocus())
+            and not self._idno_field_focused()
             and "Tab" in self._shortcuts[CAPTURE].values()
         ):
             self.keyPressEvent(event)
@@ -1336,6 +1418,10 @@ class CaptureScreen(QWidget):
 
         # Context priority order: text field > conflict > capture. Single
         # handler, no scattered `QShortcut` instances.
+        if self._idno_field_focused():
+            self._handle_idno_key(event)
+            return
+
         if self.go_to_name_edit.isVisible() and self.go_to_name_edit.hasFocus():
             if event.key() == Qt.Key.Key_Escape:
                 self._close_go_to_name()
@@ -1358,6 +1444,18 @@ class CaptureScreen(QWidget):
 
         if self._picking_white_balance and event.key() == Qt.Key.Key_Escape:
             self.toggle_white_balance_picker()
+            event.accept()
+            return
+
+        # Escape outside the idno field first disarms an armed colour chart; the next
+        # Escape stops the capture as usual.
+        if (
+            self._by_idno
+            and event.key() == Qt.Key.Key_Escape
+            and self.session is not None
+            and self.session.state.chart_armed
+        ):
+            self.toggle_chart()
             event.accept()
             return
 
@@ -1403,6 +1501,10 @@ class CaptureScreen(QWidget):
                 self.cycle_preview_action()
             elif matches_shifted(event, actions["cycle_preview"]):
                 self.cycle_preview_action(direction=-1)
+            elif self._by_idno and matches(event, actions["focus_idno"]):
+                self.focus_idno_field()
+            elif self._by_idno and matches(event, actions["mark_chart"]):
+                self.toggle_chart()
             elif matches(event, actions["go_to_name"]):
                 self.open_go_to_name()
             elif matches(event, actions["trigger_capture"]):
@@ -1938,7 +2040,7 @@ class CaptureScreen(QWidget):
         self._set_status(t("capture.status_reopened", name=name))
 
     def open_go_to_name(self) -> None:
-        if self.session is None:
+        if self.session is None or self._by_idno:  # no list to jump in
             return
         inventory = self.session.inventory
         todo_names = [
@@ -2049,6 +2151,336 @@ class CaptureScreen(QWidget):
             self.session.state.current_image.extension,
             self.session.state.current_image.framing,
         )
+
+    # --- naming by idno -----------------------------------------------------------
+
+    @property
+    def naming_by_idno(self) -> bool:
+        """True while the running campaign names its images by idno."""
+        return self._by_idno
+
+    def _build_idno_header(self) -> QWidget:
+        """Idno field, "Chart" button and next-name preview, in the stage header."""
+        self.idno_edit = _IdnoEdit()
+        self.idno_edit.setProperty("role", "idno")
+        # Never reached by Tab (the screen keeps the focus); a click or F2 gives it the focus.
+        self.idno_edit.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        self.idno_edit.setPlaceholderText(t("capture.idno_placeholder"))
+        self.idno_edit.setMinimumWidth(360)
+        self.idno_edit.returnPressed.connect(self._submit_idno)
+        self.idno_edit.textEdited.connect(self._on_idno_edited)
+        self.idno_edit.focus_lost.connect(self._on_idno_focus_lost)
+
+        self.chart_button = QPushButton(t("capture.chart_button"))
+        self.chart_button.setCheckable(True)
+        self.chart_button.setProperty("role", "chart")
+        self.chart_button.setToolTip(t("capture.chart_tooltip"))
+        # A button that kept the focus would take Space and Enter from the screen.
+        self.chart_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.chart_button.clicked.connect(self.toggle_chart)
+
+        self.idno_next_label = QLabel()
+        self.idno_next_label.setProperty("role", "secondary")
+        self.chart_label = QLabel(t("capture.chart_armed"))
+        _set_role(self.chart_label, "warning")
+        self.chart_label.setVisible(False)
+        self._idno_flash_timer = QTimer(self)
+        self._idno_flash_timer.setSingleShot(True)
+        self._idno_flash_timer.timeout.connect(lambda: self._refresh_idno_status(force=True))
+
+        field_row = QHBoxLayout()
+        field_row.addWidget(self.idno_edit, 1)
+        field_row.addWidget(self.chart_button)
+        column = QVBoxLayout()
+        column.setContentsMargins(0, 0, 0, 0)
+        column.addLayout(field_row)
+        column.addWidget(self.idno_next_label)
+        column.addWidget(self.chart_label)
+        self.idno_container = QWidget()
+        self.idno_container.setLayout(column)
+        self.idno_container.setVisible(False)
+        return self.idno_container
+
+    def _build_series_reset_banner(self) -> None:
+        """Two-step confirmation of "Restart at 001": a banner with two buttons, no popup."""
+        self.series_reset_label = QLabel()
+        self.series_reset_label.setWordWrap(True)
+        # Mouse only: no key (Enter included) can confirm.
+        self.series_reset_confirm_button = QPushButton(t("capture.series_restart_confirm"))
+        self.series_reset_confirm_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.series_reset_confirm_button.clicked.connect(self._confirm_series_reset)
+        self.series_reset_cancel_button = QPushButton(t("capture.series_restart_cancel"))
+        self.series_reset_cancel_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.series_reset_cancel_button.clicked.connect(self._cancel_series_reset)
+        row = QHBoxLayout()
+        row.addWidget(self.series_reset_label, 1)
+        row.addWidget(self.series_reset_confirm_button)
+        row.addWidget(self.series_reset_cancel_button)
+        self.series_reset_banner = QWidget()
+        self.series_reset_banner.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.series_reset_banner.setProperty("role", "warning-bar")
+        self.series_reset_banner.setLayout(row)
+        self.series_reset_banner.setVisible(False)
+        self._series_reset_timer = QTimer(self)
+        self._series_reset_timer.setSingleShot(True)
+        self._series_reset_timer.timeout.connect(self._expire_series_reset)
+
+    def _configure_idno(self, by_idno: bool) -> None:
+        """Shows the idno widgets for an idno campaign, hides them for a CSV one."""
+        self._by_idno = by_idno
+        self.idno_container.setVisible(by_idno)
+        self.restart_series_button.setVisible(False)
+        self._reset_series_reset_banner()
+        self._idno_status_key = None
+        self._idno_next_name = ""
+        self._idno_refused = False
+        self._idno_via = "click"
+        self._idno_first_key_at = None
+        self._set_idno_attention(False)
+        session = self.session
+        if by_idno and session is not None:
+            self.idno_edit.setText(session.state.current_idno)
+            self._sync_chart_button(session.state.chart_armed)
+            self._refresh_idno_tooltip()
+            self._refresh_idno_status(force=True)
+        else:
+            self.idno_edit.clear()
+            self._sync_chart_button(False)
+            self.idno_next_label.clear()
+
+    def _refresh_idno_tooltip(self) -> None:
+        key = self._shortcuts[CAPTURE]["focus_idno"]
+        self.idno_edit.setToolTip(t("capture.idno_tooltip", shortcut=key))
+
+    def _idno_field_focused(self) -> bool:
+        return self._by_idno and self.idno_edit.hasFocus()
+
+    def _set_idno_attention(self, attention: bool) -> None:
+        if bool(self.idno_edit.property("attention")) == attention:
+            return
+        self.idno_edit.setProperty("attention", attention)
+        style = self.idno_edit.style()
+        style.unpolish(self.idno_edit)
+        style.polish(self.idno_edit)
+
+    def _refresh_idno_status(self, *, force: bool = False) -> None:
+        """Next name and "waiting" highlight, recomputed only when something they depend on
+        changed (the status reads the disk)."""
+        session = self.session
+        if session is None or not self._by_idno:
+            return
+        key = (session.state.current_idno, len(session.inventory.rows), session.state.chart_armed)
+        if not force and key == self._idno_status_key:
+            return
+        self._idno_status_key = key
+        status = session.idno_status()
+        if not status.idno:
+            text = t("capture.idno_next_waiting")
+        elif status.next_name:
+            text = t("capture.idno_next_name", name=status.next_name)
+        else:
+            text = t("capture.idno_next_problem", problem=status.problem or "?")
+        self._idno_next_name = status.next_name or ""
+        self.idno_next_label.setText(text)
+        self._set_idno_attention(status.files_without_idno > 0 or self._idno_refused)
+        self._sync_chart_button(status.chart_armed)
+
+    def _sync_chart_button(self, armed: bool) -> None:
+        blocked = self.chart_button.blockSignals(True)
+        self.chart_button.setChecked(armed)
+        self.chart_button.blockSignals(blocked)
+        self.chart_label.setVisible(armed and self._by_idno)
+
+    def _handle_idno_event(self, event: object) -> None:
+        if isinstance(event, IdnoChanged):
+            self._idno_refused = False
+            self._set_idno_attention(False)
+            self.idno_edit.setText(event.idno)
+            # A new idno answers a waiting file, a refused name and a pending restart.
+            if self._last_warning is not None and self._last_warning[0] in ("E-27", "E-28"):
+                self._hide_warning_banner()
+            self._reset_series_reset_banner(cancel_session=True)
+            self._refresh_idno_status(force=True)
+        elif isinstance(event, IdnoConfirmed):
+            self.idno_edit.setText(event.idno)
+            self.idno_next_label.setText(t("capture.idno_confirmed"))
+            self._idno_flash_timer.start(_IDNO_CONFIRMED_FLASH_MS)
+        elif isinstance(event, ChartArmedChanged):
+            self._sync_chart_button(event.armed)
+
+    def _idno_slot_failed(self, action: str, exc: Exception) -> None:
+        """An exception of an idno slot: technical log, JSONL and banner (never silent)."""
+        with contextlib.suppress(Exception):  # reporting must not raise in its turn
+            get_logger().exception("idno field: %s raised unexpectedly", action)
+            if self.session is not None:
+                self.session.journal.log(
+                    "SYSTEM",
+                    "error",
+                    level="error",
+                    details={
+                        "code": _CODE_PUMP_FAILED,
+                        "action": action,
+                        "error": f"{type(exc).__name__}: {exc}",
+                    },
+                    result="error",
+                )
+            message = t("capture.idno_internal_error")
+            self._set_status(message)
+            self._show_warning_banner(_CODE_PUMP_FAILED, {"message": message})
+
+    def focus_idno_field(self) -> None:
+        """F2: the field takes the focus with its whole text selected (the next reading or
+        typing replaces it). Without effect for a CSV campaign."""
+        if not self._by_idno:
+            return
+        self._idno_via = "f2"
+        self._idno_first_key_at = None
+        self.idno_edit.setFocus()
+        self.idno_edit.selectAll()
+
+    def _handle_idno_key(self, event: QKeyEvent) -> None:
+        """Keys reaching the screen while the idno field has the focus.
+
+        The field consumes printable keys; what comes up here (Enter, Escape, F2, arrows
+        up and down, shortcuts with modifiers) never acts on the capture.
+        """
+        key = event.key()
+        if key == Qt.Key.Key_Escape:
+            self._restore_idno_text()
+            self._release_idno_focus()
+            event.accept()
+        elif matches(event, self._shortcuts[CAPTURE]["focus_idno"]):
+            self.focus_idno_field()
+            event.accept()
+        elif key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            # `returnPressed` validates; Enter must never finalize the image.
+            event.accept()
+        else:
+            super().keyPressEvent(event)
+
+    def _restore_idno_text(self) -> None:
+        self._idno_refused = False
+        if self.session is not None:
+            self.idno_edit.setText(self.session.state.current_idno)
+        self._set_idno_attention(False)
+
+    def _release_idno_focus(self) -> None:
+        self._idno_via = "click"
+        self._idno_first_key_at = None
+        self.setFocus()
+
+    def _clear_suppress_capture_key(self) -> None:
+        self._suppress_next_capture_key = False
+
+    def _on_idno_edited(self, _text: str) -> None:
+        if self._idno_first_key_at is None:
+            self._idno_first_key_at = time.monotonic()
+        self._idno_refused = False
+
+    def _on_idno_focus_lost(self) -> None:
+        """The field shows the current idno again unless its text was refused (kept to fix)."""
+        if self._by_idno and self.session is not None and not self._idno_refused:
+            self.idno_edit.setText(self.session.state.current_idno)
+
+    @_idno_slot("idno_submit")
+    def _submit_idno(self) -> None:
+        session = self.session
+        if session is None or not self._by_idno:
+            return
+        text = self.idno_edit.text()
+        started = self._idno_first_key_at
+        duration_ms = round((time.monotonic() - started) * 1000) if started is not None else None
+        via = self._idno_via
+        # As `_submit_rename`: `returnPressed` leaves Enter unaccepted, it would reach
+        # `keyPressEvent` once the focus is back on the screen and finalize the image.
+        # The timer clears the flag if that event never arrives.
+        self._suppress_next_capture_key = True
+        QTimer.singleShot(0, self._clear_suppress_capture_key)
+        self._idno_first_key_at = None
+        self._idno_via = "click"
+        events = session.set_idno(text, via=via, chars=len(text.strip()), duration_ms=duration_ms)
+        refused = any(isinstance(e, WarningEvent) and e.code == "E-28" for e in events)
+        self._idno_refused = refused
+        self._dispatch(events)
+        if refused:
+            self._set_idno_attention(True)
+        else:
+            self._restore_idno_text()
+        self.setFocus()
+        self._refresh_banner()
+
+    @_idno_slot("chart")
+    def toggle_chart(self, *_args: object) -> None:
+        """ "Chart" button, menu or key: the next detected file is (or no longer is) a colour
+        chart photo."""
+        session = self.session
+        if session is None or not self._by_idno:
+            return
+        self._dispatch(session.set_chart_armed(not session.state.chart_armed))
+        self._sync_chart_button(session.state.chart_armed)
+
+    @_idno_slot("series_reset_request")
+    def request_series_reset(self, *_args: object) -> None:
+        """First step of "Restart at 001" (banner button or menu): asks for confirmation."""
+        session = self.session
+        if session is None or not self._by_idno:
+            return
+        self._dispatch(session.request_series_reset())
+
+    @_idno_slot("series_reset_confirm")
+    def _confirm_series_reset(self) -> None:
+        session = self.session
+        self._reset_series_reset_banner()
+        if session is None or not self._by_idno:
+            return
+        self._dispatch(session.confirm_series_reset())
+        self._refresh_banner()
+        self._refresh_preview_state()
+        self._refresh_idno_status(force=True)
+        self.queue_changed.emit()
+
+    @_idno_slot("series_reset_cancel")
+    def _cancel_series_reset(self) -> None:
+        self._reset_series_reset_banner(cancel_session=True)
+        self._set_status(t("capture.series_restart_cancelled"))
+
+    @_idno_slot("series_reset_expire")
+    def _expire_series_reset(self) -> None:
+        session = self.session
+        if session is None:
+            return
+        idno = session.state.current_idno
+        self._reset_series_reset_banner(cancel_session=True)
+        self._handle_event(SeriesResetExpired(idno=idno))
+
+    def _reset_series_reset_banner(self, *, cancel_session: bool = False) -> None:
+        self._series_reset_timer.stop()
+        self.series_reset_banner.setVisible(False)
+        if cancel_session and self.session is not None and self._by_idno:
+            self.session.cancel_series_reset()
+
+    def _handle_series_reset_event(self, event: object) -> None:
+        if isinstance(event, SeriesResetRequested):
+            self.series_reset_label.setText(
+                t("capture.series_restart_question", idno=event.idno, count=event.count)
+            )
+            self.series_reset_banner.setVisible(True)
+            self._series_reset_timer.start(round(event.expires_in_s * 1000))
+        elif isinstance(event, SeriesResetExpired):
+            self._reset_series_reset_banner()
+            self._set_status(t("capture.series_restart_expired", idno=event.idno))
+        elif isinstance(event, SeriesResetDone):
+            self._reset_series_reset_banner()
+            if self._last_warning is not None and self._last_warning[0] == "A-10":
+                self._hide_warning_banner()
+            self._set_status(
+                t(
+                    "capture.series_restart_done",
+                    idno=event.idno,
+                    count=len(event.names),
+                    files=event.files,
+                )
+            )
 
     # --- name conflict -----------------------------------------------------
 

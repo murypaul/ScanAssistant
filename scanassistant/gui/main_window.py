@@ -112,6 +112,12 @@ def _build_shortcuts_text(shortcuts: dict[str, dict[str, str]]) -> str:
         f"  {c['pick_white_balance']}  Pick white balance from a neutral point in the preview"
         " (applies to the rest of the session)",
         f"  {c['stop_capture']}  Stop capture",
+        f"  {c['focus_idno']}  Focus the idno field (idno campaigns only)",
+        *(
+            [f"  {c['mark_chart']}  Mark the next photo as a colour chart (idno campaigns only)"]
+            if c["mark_chart"]
+            else []
+        ),
         "",
         "Crop, always available in capture mode:",
         "  Arrows  Move the frame (Shift: x10)",
@@ -169,6 +175,7 @@ class MainWindow(QMainWindow):
         # open — that would leak one pool's worth of idle daemon threads per
         # visit for the life of the process.
         self._offline_session: CaptureSession | None = None
+        self._idno_actions_connected = False  # menu actions of an idno capture
         self._offline_session_journal: Journal | None = None
         # Export queue / Session history / Positive settings only make sense
         # during capture — remembers what was open so leaving and returning
@@ -366,6 +373,13 @@ class MainWindow(QMainWindow):
         self.action_go_to_name = self._add_action(
             self.capture_menu, t("menu.capture_go_to_name"), None, None
         )
+        # Idno campaigns only (enabled by `_wire_capture_actions`).
+        self.action_mark_chart = self._add_action(
+            self.capture_menu, t("menu.capture_mark_chart"), None, None
+        )
+        self.action_restart_series = self._add_action(
+            self.capture_menu, t("naming.restart_menu"), None, None
+        )
         self.capture_menu.addSeparator()
         self.action_release_camera = self._add_action(
             self.capture_menu, t("menu.capture_release_camera"), None, None
@@ -377,6 +391,8 @@ class MainWindow(QMainWindow):
             self.action_reject,
             self.action_rename,
             self.action_go_to_name,
+            self.action_mark_chart,
+            self.action_restart_series,
             self.action_release_camera,
         ):
             action.setEnabled(False)
@@ -500,6 +516,7 @@ class MainWindow(QMainWindow):
 
     def _show_project(self) -> None:
         self._stack.setCurrentWidget(self.project_screen)
+        self.project_screen.set_naming_locked(False)
         self.project_menu.setEnabled(True)
         self.action_start_capture.setEnabled(True)
         self.action_check_updates.setEnabled(True)
@@ -508,6 +525,7 @@ class MainWindow(QMainWindow):
 
     def _show_capture(self) -> None:
         self._stack.setCurrentWidget(self.capture_screen)
+        self.project_screen.set_naming_locked(True)  # capture and pause alike
         self.project_menu.setEnabled(False)
         # No popup during capture (règle absolue 4): the update check result
         # is a `QMessageBox`, out of place here even on manual request.
@@ -868,7 +886,13 @@ class MainWindow(QMainWindow):
         )
         QMessageBox.information(self, t("menu.metadata_check_exiftool"), message)
 
+    def _naming_by_idno(self) -> bool:
+        campaign = self.project_screen.campaign
+        return campaign is not None and campaign.naming.source == "idno"
+
     def _on_cursor_change_requested(self, name: str) -> None:
+        if self._naming_by_idno():  # no cursor without a list
+            return
         inventory = self.project_screen.inventory
         state = self.project_screen.state
         paths = self.project_screen.paths
@@ -894,6 +918,8 @@ class MainWindow(QMainWindow):
         never reachable while `capture_screen` owns the stack, so this always
         runs through the never-started offline session, same as Statistics/
         Positive review outside of capture)."""
+        if self._naming_by_idno():  # a redo would leave a `todo` row nobody follows
+            return
         session = self.capture_screen.session or self._build_offline_session()
         if session is None:
             return
@@ -985,7 +1011,8 @@ class MainWindow(QMainWindow):
         capture has started; only conditions checkable without extra
         dependencies are verified here.
         """
-        if inventory.is_exhausted():
+        # An idno campaign starts with an empty inventory: it grows one row per image.
+        if campaign.naming.source != "idno" and inventory.is_exhausted():
             return t("capture.error_csv_exhausted")
 
         watched_text = campaign.capture.watched_folder
@@ -1017,6 +1044,16 @@ class MainWindow(QMainWindow):
             action: QAction = getattr(self, action_name)
             action.setEnabled(True)
             action.triggered.connect(slot)
+
+        # Naming by idno: no list to jump in, but a chart photo and a series restart.
+        by_idno = self.capture_screen.naming_by_idno
+        self.action_go_to_name.setEnabled(not by_idno)
+        self.action_mark_chart.setEnabled(by_idno)
+        self.action_restart_series.setEnabled(by_idno)
+        self._idno_actions_connected = by_idno
+        if by_idno:
+            self.action_mark_chart.triggered.connect(self.capture_screen.toggle_chart)
+            self.action_restart_series.triggered.connect(self.capture_screen.request_series_reset)
 
         # Camera-specific: only meaningful (and only enabled) when tethered
         # capture is actually on for this campaign — unlike the actions
@@ -1063,6 +1100,16 @@ class MainWindow(QMainWindow):
             with contextlib.suppress(TypeError, RuntimeError):
                 action.triggered.disconnect(slot)
             action.setEnabled(False)
+
+        for action, slot in (
+            (self.action_mark_chart, self.capture_screen.toggle_chart),
+            (self.action_restart_series, self.capture_screen.request_series_reset),
+        ):
+            if self._idno_actions_connected:
+                with contextlib.suppress(TypeError, RuntimeError):
+                    action.triggered.disconnect(slot)
+            action.setEnabled(False)
+        self._idno_actions_connected = False
 
         with contextlib.suppress(TypeError, RuntimeError):
             self.action_release_camera.triggered.disconnect(

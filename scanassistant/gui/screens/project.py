@@ -42,10 +42,11 @@ from scanassistant.gui.errors import format_business_error
 from scanassistant.gui.widgets.csv_table import CsvTableWidget
 from scanassistant.gui.widgets.export_queue_panel import ExportQueuePanel
 from scanassistant.gui.widgets.log_table import LogTableWidget
+from scanassistant.gui.widgets.naming_settings import NamingSettingsWidget
 from scanassistant.i18n import t
 from scanassistant.imaging import framing
 from scanassistant.journal.journal import Journal
-from scanassistant.project.campaign import Campaign, save_campaign
+from scanassistant.project.campaign import Campaign, NamingConfig, save_campaign
 from scanassistant.project.errors import InvalidCampaignError
 from scanassistant.project.inventory import (
     STATUS_COLUMN,
@@ -55,6 +56,17 @@ from scanassistant.project.inventory import (
 )
 from scanassistant.project.layout import CampaignPaths
 from scanassistant.project.state import ProjectState
+
+
+def _naming_summary(naming: NamingConfig) -> dict[str, Any]:
+    """The idno naming keys, for the journal."""
+    return {
+        "template": naming.template,
+        "counter_start": naming.counter_start,
+        "transforms": naming.transforms,
+        "idno_pattern": naming.idno_pattern,
+        "chart_template": naming.chart_template,
+    }
 
 
 class ProjectScreen(QWidget):
@@ -72,6 +84,7 @@ class ProjectScreen(QWidget):
         self.inventory: Inventory | None = None
         self.paths: CampaignPaths | None = None
         self.journal: Journal | None = None
+        self._naming_locked = False  # capture or pause running: naming settings are read-only
 
         self.start_capture_button = QPushButton(t("menu.capture_start"))
         self.start_capture_button.setProperty("role", "primary-action")
@@ -122,6 +135,7 @@ class ProjectScreen(QWidget):
         self._refresh_exports()
         self._refresh_metadata()
         self._refresh_csv()
+        self._refresh_naming()
         self._refresh_log()
 
     # --- immediate persistence ------------------------------------------------
@@ -421,9 +435,68 @@ class ProjectScreen(QWidget):
         form.addRow(self.verify_checksum_check)
         form.addRow(t("project.extra_ignored_suffixes"), self.extra_ignored_suffixes_edit)
 
+        # Naming by idno (shown for such a campaign only).
+        self.naming_settings = NamingSettingsWidget()
+        self.naming_settings.committed.connect(self._on_naming_changed)
+        self.naming_locked_label = QLabel(t("project.naming_locked"))
+        self.naming_locked_label.setProperty("role", "secondary")
+        self.naming_locked_label.setVisible(False)
+        self.naming_status_label = QLabel()
+        self.naming_status_label.setProperty("role", "critical")
+        self.naming_status_label.setWordWrap(True)
+        self.naming_status_label.setVisible(False)
+        naming_layout = QVBoxLayout()
+        naming_layout.addWidget(self.naming_locked_label)
+        naming_layout.addWidget(self.naming_settings)
+        naming_layout.addWidget(self.naming_status_label)
+        self.naming_group = QGroupBox(t("project.naming_group"))
+        self.naming_group.setLayout(naming_layout)
+        self.naming_group.setVisible(False)
+
+        layout = QVBoxLayout()
+        layout.addLayout(form)
+        layout.addWidget(self.naming_group)
+        layout.addStretch(1)
         widget = QWidget()
-        widget.setLayout(form)
+        widget.setLayout(layout)
         return widget
+
+    def set_naming_locked(self, locked: bool) -> None:
+        """Naming settings are read-only while a capture runs (capture and pause)."""
+        self._naming_locked = locked
+        self.naming_settings.set_locked(locked)
+        self.naming_locked_label.setVisible(locked)
+
+    def _refresh_naming(self) -> None:
+        by_idno = self.campaign is not None and self.campaign.naming.source == "idno"
+        self.naming_group.setVisible(by_idno)
+        self.naming_status_label.setVisible(False)
+        if by_idno and self.campaign is not None:
+            self.naming_settings.load(self.campaign.naming)
+            self.naming_settings.set_locked(self._naming_locked)
+        self._tabs.setTabText(
+            self._tabs.indexOf(self._csv_tab_widget),
+            t("project.tab_images") if by_idno else t("project.tab_csv"),
+        )
+        self.csv_table_hint.setVisible(by_idno)
+
+    def _on_naming_changed(self) -> None:
+        """Applies the naming settings once a field is left, if they are valid."""
+        campaign = self.campaign
+        if campaign is None or campaign.naming.source != "idno" or self._naming_locked:
+            return
+        problem = self.naming_settings.problem()
+        if problem is not None:
+            self.naming_status_label.setText(t("project.naming_invalid", problem=problem))
+            self.naming_status_label.setVisible(True)
+            return
+        self.naming_status_label.setVisible(False)
+        before = campaign.naming
+        after = self.naming_settings.naming()
+        if after == before:
+            return
+        campaign.naming = after
+        self._commit("naming", _naming_summary(before), _naming_summary(after))
 
     def _refresh_capture(self) -> None:
         if self.campaign is None:
@@ -931,8 +1004,12 @@ class ProjectScreen(QWidget):
         self.csv_table = CsvTableWidget()
         self.csv_table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.csv_table.customContextMenuRequested.connect(self._show_csv_context_menu)
+        self.csv_table_hint = QLabel(t("project.idno_table_hint"))
+        self.csv_table_hint.setProperty("role", "secondary")
+        self.csv_table_hint.setVisible(False)
 
         layout = QVBoxLayout()
+        layout.addWidget(self.csv_table_hint)
         layout.addLayout(toolbar)
         layout.addWidget(self.csv_table, 1)
         self._csv_tab_widget = QWidget()
@@ -948,7 +1025,13 @@ class ProjectScreen(QWidget):
         if filter_text:
             needle = filter_text.lower()
             rows = [r for r in rows if needle in r[self.inventory.name_column].lower()]
-        cursor = self.inventory.current_index() if not filter_text and not filter_status else None
+        # An idno campaign has no list to follow, hence no cursor to show.
+        by_idno = self.campaign is not None and self.campaign.naming.source == "idno"
+        cursor = (
+            self.inventory.current_index()
+            if not filter_text and not filter_status and not by_idno
+            else None
+        )
         self.csv_table.populate(
             fieldnames=self.inventory.fieldnames,
             name_column=self.inventory.name_column,
@@ -992,6 +1075,8 @@ class ProjectScreen(QWidget):
         row = self.csv_table.currentRow()
         if row < 0 or self.inventory is None:
             return
+        if self.campaign is not None and self.campaign.naming.source == "idno":
+            return  # neither a cursor to move nor a row to redo
         name_item = self.csv_table.item(row, 1)
         if name_item is None:
             return

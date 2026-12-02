@@ -408,8 +408,11 @@ STRINGS: dict[str, str] = {
         "Files dropped here are moved into the campaign once verified "
         "(single copy, never duplicated)."
     ),
-    "wizard.step3.title": "CSV inventory",
-    "wizard.step3.subtitle": "Select the ordered list of names to assign to incoming images.",
+    "wizard.step3.title": "Naming",
+    "wizard.step3.subtitle": (
+        "Choose where the names of the images come from: an ordered CSV list, or the idno "
+        "read on each label."
+    ),
     "wizard.step3.csv_path": "CSV file",
     "wizard.step3.csv_browse": "Select a CSV file",
     "wizard.step3.name_column": "Name column",
@@ -600,5 +603,71 @@ STRINGS: dict[str, str] = {
         "Idno {idno} gives the same name as {other}. Check the character transformations."
     ),
     "error.A-12": "Idno {idno} does not match the expected pattern {pattern}.",
+    # --- naming by idno ---
+    "naming.template": "Name formula",
+    "naming.template_tooltip": (
+        "Must contain {{idno}} and exactly one counter made of # signs, for example {{idno}}-###."
+    ),
+    "naming.counter_start": "First number",
+    "naming.transforms": "Character replacements",
+    "naming.transform_old": "Replace",
+    "naming.transform_new": "By",
+    "naming.transform_add": "Add a replacement",
+    "naming.transform_remove": "Remove the selected replacement",
+    "naming.advanced_kept": "{count} advanced replacement rule(s) are kept as they are.",
+    "naming.idno_pattern": "Expected idno pattern",
+    "naming.idno_pattern_tooltip": (
+        "Optional regular expression the whole idno should match. "
+        "A mismatch only shows a warning, the idno is accepted."
+    ),
+    "naming.chart_template": "Colour chart name",
+    "naming.chart_template_tooltip": (
+        "Must contain {{idno}} and no counter, for example {{idno}}-000. "
+        "It must never look like a numbered image."
+    ),
+    "naming.example_idno": "Example idno",
+    "naming.preview": "Example: {name} (colour chart: {chart})",
+    "naming.preview_problem": "Example: no name can be built ({problem}).",
+    "naming.restart_menu": "Restart numbering of the current idno",
+    "naming.source": "Names come from",
+    "naming.source_csv": "CSV list",
+    "naming.source_idno": "Idno labels",
+    "naming.idno_help": (
+        "Each series is named after the idno read on its label, for example "
+        "2024_5_4-001, 2024_5_4-002. No CSV file is needed."
+    ),
+    "naming.locked_hint": "Naming settings cannot change during capture.",
+    "capture.idno_placeholder": "Scan the label or type the idno",
+    "capture.idno_tooltip": "Idno of the object photographed next (press {shortcut} to type it)",
+    "capture.idno_next_name": "Next name: {name}",
+    "capture.idno_next_waiting": "Next name: (waiting for an idno)",
+    "capture.idno_next_problem": "Next name: cannot be built ({problem})",
+    "capture.idno_confirmed": "Idno confirmed",
+    "capture.idno_restored": "Idno field restored",
+    "capture.chart_button": "Chart",
+    "capture.chart_tooltip": "The next photo is a colour chart, named without a number",
+    "capture.chart_armed": "Next photo: colour chart",
+    "capture.series_restart_button": "Restart at 001",
+    "capture.series_restart_question": (
+        "Restart {idno} at 001? {count} image(s) with all their files go to BACKUP."
+    ),
+    "capture.series_restart_confirm": "Confirm restart",
+    "capture.series_restart_cancel": "Cancel",
+    "capture.series_restart_expired": "The restart of {idno} was not confirmed. Nothing was moved.",
+    "capture.series_restart_cancelled": "Restart cancelled. Nothing was moved.",
+    "capture.series_restart_done": (
+        "{idno} restarted: {count} image(s), {files} file(s) moved to BACKUP."
+    ),
+    "capture.idno_internal_error": "Idno entry failed unexpectedly, see LOGS/debug.log.",
+    "menu.capture_mark_chart": "Mark the next photo as a colour chart",
+    "preferences.shortcut_focus_idno": "Focus the idno field (idno campaigns)",
+    "preferences.shortcut_mark_chart": "Mark the next photo as a colour chart (idno campaigns)",
+    "project.tab_images": "Images",
+    "project.naming_group": "Names from idno labels",
+    "project.naming_locked": "Naming settings are locked while a capture is running.",
+    "project.naming_invalid": "These naming settings were not applied: {problem}",
+    "project.idno_table_hint": (
+        "One row per image taken. Names are built from the idno, there is no list to follow."
+    ),
     "error.generic": "Internal error — see LOGS/debug.log.",
 }

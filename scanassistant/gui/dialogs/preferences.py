@@ -65,6 +65,8 @@ _ACTION_LABEL_KEYS: dict[str, dict[str, str]] = {
         "toggle_live_view_panel": "preferences.shortcut_toggle_live_view_panel",
         "pick_white_balance": "preferences.shortcut_pick_white_balance",
         "stop_capture": "preferences.shortcut_stop_capture",
+        "focus_idno": "preferences.shortcut_focus_idno",
+        "mark_chart": "preferences.shortcut_mark_chart",
     },
     "name_conflict": {
         "option_1": "preferences.shortcut_option_1",

@@ -45,6 +45,10 @@ DEFAULT_SHORTCUTS: dict[str, dict[str, str]] = {
         "toggle_live_view_panel": "H",
         "pick_white_balance": "W",
         "stop_capture": "Escape",
+        # Idno campaigns only; without effect for a CSV campaign.
+        "focus_idno": "F2",
+        # No default key: empty means "unassigned" (the button on screen is the usual way).
+        "mark_chart": "",
     },
     NAME_CONFLICT: {
         "option_1": "1",

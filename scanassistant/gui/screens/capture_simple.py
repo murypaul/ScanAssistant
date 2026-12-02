@@ -52,6 +52,7 @@ class SimpleCaptureScreen(CaptureScreen):
             not (self.go_to_name_edit.isVisible() and self.go_to_name_edit.hasFocus())
             and not (self.rename_edit.isVisible() and self.rename_edit.hasFocus())
             and self._pending_conflict is None
+            and not self._idno_field_focused()
             and not self._suppress_next_capture_key
             and matches(event, self._shortcuts[CAPTURE]["rename_current"])
         ):

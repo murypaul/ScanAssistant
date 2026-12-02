@@ -4,7 +4,7 @@ Everything stays editable afterward in the project screen: this wizard
 only builds a `Campaign` in memory and calls
 `project.campaign.create_campaign()` on the last step. Full validation
 (`Campaign.validate()`) isn't duplicated here — only minimal checks drive
-whether "Next" is enabled (non-empty name, folders chosen, valid CSV);
+whether "Next" is enabled (non-empty name, folders chosen, valid CSV or naming settings);
 any deeper error (invalid characters, numeric bounds) surfaces at
 creation time and sends the operator back to the wizard rather than
 closing the window.
@@ -38,11 +38,13 @@ from PySide6.QtWidgets import (
 
 from scanassistant.gui.errors import format_business_error
 from scanassistant.gui.widgets.csv_table import CsvTableWidget
+from scanassistant.gui.widgets.naming_settings import NamingSettingsWidget
 from scanassistant.i18n import t
 from scanassistant.imaging import framing as framing_module
 from scanassistant.project.campaign import (
     Campaign,
     CreatedCampaign,
+    NamingConfig,
     create_campaign,
     load_campaign,
 )
@@ -204,8 +206,8 @@ class FoldersPage(QWizardPage):
         )
 
 
-class CsvPage(QWizardPage):
-    """Step 3: CSV."""
+class NamingPage(QWizardPage):
+    """Step 3: where the names come from, a CSV list or the idno of each label."""
 
     PREVIEW_LIMIT = 20
 
@@ -214,6 +216,11 @@ class CsvPage(QWizardPage):
         self._max_name_length = max_name_length
         self.setTitle(t("wizard.step3.title"))
         self.setSubTitle(t("wizard.step3.subtitle"))
+
+        self.source_combo = QComboBox()
+        self.source_combo.addItem(t("naming.source_csv"), "csv")
+        self.source_combo.addItem(t("naming.source_idno"), "idno")
+        self.source_combo.currentIndexChanged.connect(self._on_source_changed)
 
         self.csv_path_edit = QLineEdit()
         self.csv_path_edit.setReadOnly(True)
@@ -240,13 +247,47 @@ class CsvPage(QWizardPage):
         form.addRow(t("wizard.step3.name_column"), self.name_column_edit)
         form.addRow(self.has_header_check)
 
+        csv_layout = QVBoxLayout()
+        csv_layout.setContentsMargins(0, 0, 0, 0)
+        csv_layout.addLayout(form)
+        csv_layout.addWidget(self.report_label)
+        csv_layout.addWidget(QLabel(t("wizard.step3.preview_label")))
+        csv_layout.addWidget(self.preview_table, 1)
+        self.csv_box = QWidget()
+        self.csv_box.setLayout(csv_layout)
+
+        self.idno_help_label = QLabel(t("naming.idno_help"))
+        self.idno_help_label.setWordWrap(True)
+        self.settings = NamingSettingsWidget(max_name_length=max_name_length)
+        self.settings.load(NamingConfig(source="idno"))
+        self.settings.changed.connect(self.completeChanged.emit)
+        idno_layout = QVBoxLayout()
+        idno_layout.setContentsMargins(0, 0, 0, 0)
+        idno_layout.addWidget(self.idno_help_label)
+        idno_layout.addWidget(self.settings)
+        idno_layout.addStretch(1)
+        self.idno_box = QWidget()
+        self.idno_box.setLayout(idno_layout)
+        self.idno_box.setVisible(False)
+
+        source_form = QFormLayout()
+        source_form.addRow(t("naming.source"), self.source_combo)
         layout = QVBoxLayout(self)
-        layout.addLayout(form)
-        layout.addWidget(self.report_label)
-        layout.addWidget(QLabel(t("wizard.step3.preview_label")))
-        layout.addWidget(self.preview_table, 1)
+        layout.addLayout(source_form)
+        layout.addWidget(self.csv_box, 1)
+        layout.addWidget(self.idno_box, 1)
 
         self._imported: ImportedInventory | None = None
+
+    @property
+    def source(self) -> str:
+        return str(self.source_combo.currentData())
+
+    def _on_source_changed(self, _index: int) -> None:
+        by_idno = self.source == "idno"
+        self.csv_box.setVisible(not by_idno)
+        self.idno_box.setVisible(by_idno)
+        self.completeChanged.emit()
 
     def _browse(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, t("wizard.step3.csv_browse"), "", "CSV (*.csv)")
@@ -299,7 +340,28 @@ class CsvPage(QWizardPage):
         self.completeChanged.emit()
 
     def isComplete(self) -> bool:
+        if self.source == "idno":
+            return self.settings.problem() is None
         return self._imported is not None
+
+    def naming_config(self, base: NamingConfig) -> NamingConfig:
+        """The naming section chosen on this page, on top of `base` (a cloned template's).
+
+        A CSV choice drops any idno setting carried by the template.
+        """
+        if self.source == "idno":
+            chosen = self.settings.naming()
+            chosen.csv_column = base.csv_column
+            return chosen
+        defaults = NamingConfig()
+        base.source = "csv"
+        base.csv_column = self.name_column
+        base.template = defaults.template
+        base.counter_start = defaults.counter_start
+        base.transforms = defaults.transforms
+        base.idno_pattern = defaults.idno_pattern
+        base.chart_template = defaults.chart_template
+        return base
 
     @property
     def csv_path(self) -> Path:
@@ -316,6 +378,12 @@ class CsvPage(QWizardPage):
 
     def apply_template(self, template: Campaign) -> None:
         self.name_column_edit.setText(template.naming.csv_column)
+        # Idno settings are cloned too (a CSV file never is).
+        self.settings.load(template.naming)
+        self.source_combo.setCurrentIndex(self.source_combo.findData(template.naming.source))
+
+
+CsvPage = NamingPage  # former name of the page, kept for existing callers
 
 
 class FramingPage(QWizardPage):
@@ -541,8 +609,14 @@ class SummaryPage(QWizardPage):
             f"{t('wizard.step1.mode')}: {mode_label}",
             f"{t('wizard.step2.location')}: {w.folders_page.root}",
             f"{t('wizard.step2.watched_folder')}: {w.folders_page.watched_folder_edit.text()}",
-            f"{t('wizard.step3.csv_path')}: {w.csv_page.csv_path}",
         ]
+        if w.naming_page.source == "idno":
+            lines.append(
+                f"{t('naming.source')}: {t('naming.source_idno')}"
+                f" ({w.naming_page.settings.template_edit.text().strip()})"
+            )
+        else:
+            lines.append(f"{t('wizard.step3.csv_path')}: {w.naming_page.csv_path}")
         self.summary_label.setText("\n".join(lines))
 
     def validatePage(self) -> bool:
@@ -562,14 +636,14 @@ class NewCampaignWizard(QWizard):
 
         self.identity_page = IdentityPage()
         self.folders_page = FoldersPage(self.identity_page)
-        self.csv_page = CsvPage(max_name_length=max_name_length)
+        self.naming_page = NamingPage(max_name_length=max_name_length)
         self.framing_page = FramingPage()
         self.exports_page = ExportsPage()
         self.metadata_page = MetadataPage()
 
         self.addPage(self.identity_page)
         self.addPage(self.folders_page)
-        self._csv_page_id = self.addPage(self.csv_page)
+        self._naming_page_id = self.addPage(self.naming_page)
         self._framing_page_id = self.addPage(self.framing_page)
         self._exports_page_id = self.addPage(self.exports_page)
         self._metadata_page_id = self.addPage(self.metadata_page)
@@ -579,12 +653,17 @@ class NewCampaignWizard(QWizard):
         self._template: Campaign | None = None
         self.identity_page.template_loaded.connect(self._apply_template)
 
+    @property
+    def csv_page(self) -> NamingPage:
+        """The naming page under its former name (it still holds the CSV controls)."""
+        return self.naming_page
+
     def nextId(self) -> int:
         # Simple mode has no use for Framing/Exports (both stay forced off,
         # see `_build_campaign`) — skipped outright rather than shown
         # disabled, per Règle 4 (peu d'écrans, peu de clics).
         if (
-            self.currentId() == self._csv_page_id
+            self.currentId() == self._naming_page_id
             and self.identity_page.mode_combo.currentData() == "simple"
         ):
             return self._metadata_page_id
@@ -600,19 +679,20 @@ class NewCampaignWizard(QWizard):
         self.identity_page.mode_combo.setCurrentIndex(
             self.identity_page.mode_combo.findData(template.mode)
         )
-        self.csv_page.apply_template(template)
+        self.naming_page.apply_template(template)
         self.framing_page.apply_template(template)
         self.exports_page.apply_template(template)
         self.metadata_page.apply_template(template)
 
     def create_campaign_now(self) -> bool:
         campaign = self._build_campaign()
+        by_idno = campaign.naming.source == "idno"
         try:
             self.result_campaign = create_campaign(
                 self.folders_page.root,
                 campaign,
-                self.csv_page.csv_path,
-                has_header=self.csv_page.has_header,
+                None if by_idno else self.naming_page.csv_path,
+                has_header=self.naming_page.has_header,
                 max_name_length=self._max_name_length,
             )
         except (InvalidCampaignError, InvalidCsvError) as exc:
@@ -642,7 +722,7 @@ class NewCampaignWizard(QWizard):
 
         campaign.capture.watched_folder = self.folders_page.watched_folder_edit.text().strip()
 
-        campaign.naming.csv_column = self.csv_page.name_column
+        campaign.naming = self.naming_page.naming_config(campaign.naming)
 
         campaign.framing.enabled = self.framing_page.enabled_check.isChecked()
         campaign.framing.default_orientation = self.framing_page.orientation_combo.currentData()

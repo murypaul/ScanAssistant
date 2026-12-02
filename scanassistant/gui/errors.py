@@ -43,6 +43,14 @@ _WARNING_KEYS = {
     CODE_TRIGGER_FAILED: "error.E-20",
     CODE_LIVE_VIEW_FAILED: "error.E-21",
     CODE_CAPTURE_TIMEOUT: "error.E-22",
+    # Naming by idno: no file is lost, the banner says what waits or what to do.
+    "E-27": "error.E-27",
+    "E-28": "error.E-28",
+    "E-29": "error.E-29",
+    "E-30": "error.E-30",
+    "A-10": "error.A-10",
+    "A-11": "error.A-11",
+    "A-12": "error.A-12",
 }
 
 _CRITICAL_KEYS = {

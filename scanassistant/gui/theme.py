@@ -258,4 +258,27 @@ def _build_qss(brightness: str) -> str:
     QWidget[role="critical-banner"] {{
         background-color: {critical_bg};
     }}
+    QWidget[role="warning-bar"] {{
+        background-color: {warning_bg};
+    }}
+    QPushButton[role="warning-banner-action"] {{
+        background-color: {warning_bg};
+        color: {text_primary};
+        border: 1px solid {border_strong};
+        border-radius: 3px;
+        padding: 4px 10px;
+        margin: 4px;
+    }}
+    QLineEdit[role="idno"] {{
+        font-size: 20pt;
+        font-weight: bold;
+    }}
+    QLineEdit[role="idno"][attention="true"] {{
+        border: 2px solid {ACCENT_WARNING};
+    }}
+    QPushButton[role="chart"]:checked {{
+        background-color: {ACCENT_WARNING};
+        color: {background};
+        border: 1px solid {ACCENT_WARNING};
+    }}
     """
