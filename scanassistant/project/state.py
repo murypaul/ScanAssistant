@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from scanassistant.project.errors import InvalidCampaignError
 from scanassistant.utils.atomic import atomic_write_text
 from scanassistant.utils.persistence import Persisted, Reader, SchemaMigrations, to_plain
 
@@ -103,6 +104,19 @@ class ProjectState(Persisted):
     ignored_files: list[IgnoredFile] = field(default_factory=list)
     pause_queue: list[str] = field(default_factory=list)
     error_images: list[ErrorImage] = field(default_factory=list)
+    # Naming by idno (`naming.source == "idno"`); omitted from the file while
+    # at their default, so a CSV campaign's `state.json` never carries them.
+    # `current_idno`: the idno that names the images detected from now on.
+    # `chart_armed`: the next detected file is a colour-chart photo.
+    # `file_marks`: watched-folder file name -> {"idno": str, "chart": bool},
+    # set at detection and removed at ingestion.
+    current_idno: str = ""
+    chart_armed: bool = False
+    file_marks: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+
+# Keys omitted from the file while at their default value, with that default.
+_OMITTED_AT_DEFAULT: dict[str, Any] = {"current_idno": "", "chart_armed": False, "file_marks": {}}
 
 
 def load_state(path: Path) -> ProjectState:
@@ -123,7 +137,11 @@ def save_state(state: ProjectState, path: Path) -> None:
 
 
 def _to_dict(state: ProjectState) -> dict[str, Any]:
-    return to_plain(state)  # type: ignore[no-any-return]
+    data: dict[str, Any] = to_plain(state)
+    for key, default in _OMITTED_AT_DEFAULT.items():
+        if data.get(key) == default:
+            del data[key]
+    return data
 
 
 _CURRENT_IMAGE_KEYS = frozenset(
@@ -135,7 +153,8 @@ _CURRENT_IMAGE_KEYS = frozenset(
 _STATE_KEYS = frozenset(
     {
         "schema_version", "mode", "csv_cursor", "current_image", "export_queue",
-        "ignored_files", "pause_queue", "error_images",
+        "ignored_files", "pause_queue", "error_images", "current_idno", "chart_armed",
+        "file_marks",
     }
 )  # fmt: skip
 
@@ -187,9 +206,25 @@ def _from_dict(data: dict[str, Any], reader: Reader | None = None) -> ProjectSta
         error_images=[
             reader.build(ErrorImage, e, "error_images[]") for e in data.get("error_images", [])
         ],
+        current_idno=_typed(data, "current_idno", str, ""),
+        chart_armed=_typed(data, "chart_armed", bool, False),
+        file_marks=_file_marks(data.get("file_marks", {})),
     )
     for key, value in data.items():
         if key not in _STATE_KEYS:
             state.unknown_fields[key] = value
             reader.report(key)
     return state
+
+
+def _typed(data: dict[str, Any], key: str, kind: type, default: Any) -> Any:
+    value = data.get(key, default)
+    if not isinstance(value, kind):
+        raise InvalidCampaignError(f"state.json {key}", f"must be of type {kind.__name__}")
+    return value
+
+
+def _file_marks(value: Any) -> dict[str, dict[str, Any]]:
+    if not isinstance(value, dict) or not all(isinstance(m, dict) for m in value.values()):
+        raise InvalidCampaignError("state.json file_marks", "must map file names to objects")
+    return {str(name): dict(mark) for name, mark in value.items()}

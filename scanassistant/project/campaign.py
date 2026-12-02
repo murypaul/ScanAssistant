@@ -14,11 +14,23 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from scanassistant.core.naming import (
+    CharTransform,
+    CounterConfig,
+    NamingContext,
+    NamingError,
+    NamingTemplate,
+    is_series_name,
+    name_base,
+    render,
+)
 from scanassistant.imaging import framing
 from scanassistant.journal.journal import Journal
 from scanassistant.project.errors import InvalidCampaignError, MissingInventoryError
 from scanassistant.project.inventory import (
     MAX_NAME_LENGTH,
+    SOURCE_FILE_COLUMN,
+    STATUS_COLUMN,
     Inventory,
     import_csv,
     load_inventory,
@@ -67,9 +79,50 @@ class CaptureConfig(Persisted):
     extra_ignored_suffixes: list[str] = field(default_factory=list)
 
 
+NAMING_SOURCES = ("csv", "idno")
+DEFAULT_IDNO_TEMPLATE = "{idno}-###"
+DEFAULT_CHART_TEMPLATE = "{idno}-000"
+IDNO_COLUMN = "idno"
+KIND_COLUMN = "kind"
+MAX_REGEX_LENGTH = 200
+_IDNO_FIELD = "idno"
+# `naming` keys written only when `source` is "idno": a CSV campaign's
+# `campaign.json` stays byte for byte what earlier versions wrote.
+_IDNO_NAMING_KEYS = (
+    "source", "template", "counter_start", "transforms", "idno_pattern", "chart_template",
+)  # fmt: skip
+# Idnos tried against the chart template to prove it never reads as a series name.
+_CHART_PROBE_IDNOS = ("A", "2024.5.4", "X-001", "1", "0")
+
+
+def _default_transforms() -> list[dict[str, Any]]:
+    return [{"old": ".", "new": "_"}]
+
+
 @dataclass
 class NamingConfig(Persisted):
     csv_column: str = "filename"
+    # "csv": names come from the inventory CSV. "idno": names are built from
+    # the idno of the label read before each series (`template`), no CSV.
+    # The keys below only matter for "idno" and are never written for "csv".
+    source: str = "csv"
+    template: str = DEFAULT_IDNO_TEMPLATE
+    counter_start: int = 1
+    # Items `{old, new, regex, scope, fields}` as `CharTransform`; kept as
+    # read (unknown item keys included), built by `build_transforms`.
+    transforms: list[dict[str, Any]] = field(default_factory=_default_transforms)
+    idno_pattern: str = ""
+    chart_template: str = DEFAULT_CHART_TEMPLATE
+
+    def build_template(self) -> NamingTemplate:
+        """Name formula with its counter starting at `counter_start`."""
+        return _build_template(self, "naming.template", self.template)
+
+    def build_chart_template(self) -> NamingTemplate:
+        return _build_chart_template(self.chart_template)
+
+    def build_transforms(self) -> tuple[CharTransform, ...]:
+        return _build_transforms(self.transforms)
 
 
 @dataclass
@@ -245,6 +298,7 @@ class Campaign(Persisted):
 
         if not self.naming.csv_column:
             raise InvalidCampaignError("naming.csv_column", "must not be empty")
+        _validate_naming(self.naming)
 
         if self.framing.size_mode not in {"native", "fixed"}:
             raise InvalidCampaignError(
@@ -313,6 +367,127 @@ class Campaign(Persisted):
                 )
 
 
+def _validate_naming(naming: NamingConfig) -> None:
+    """E-10 on an invalid `naming` section; the idno settings only count for "idno"."""
+    if not isinstance(naming.source, str) or naming.source not in NAMING_SOURCES:
+        raise InvalidCampaignError(
+            "naming.source", f"must be one of {', '.join(NAMING_SOURCES)}: {naming.source!r}"
+        )
+    if naming.source != "idno":
+        return
+    reserved = {STATUS_COLUMN, SOURCE_FILE_COLUMN, IDNO_COLUMN, KIND_COLUMN}
+    if naming.csv_column.strip().lower() in reserved:
+        raise InvalidCampaignError(
+            "naming.csv_column", f"must not be one of the managed columns: {sorted(reserved)}"
+        )
+    _require_type("naming.counter_start", naming.counter_start, int)
+    if naming.counter_start < 1:
+        raise InvalidCampaignError("naming.counter_start", "must be at least 1")
+    naming.build_template()
+    transforms = naming.build_transforms()
+    _require_type("naming.idno_pattern", naming.idno_pattern, str)
+    _check_regex("naming.idno_pattern", naming.idno_pattern)
+    _check_chart_template(naming, transforms)
+
+
+def _require_type(field_name: str, value: Any, kind: type) -> None:
+    if isinstance(value, bool) or not isinstance(value, kind):
+        raise InvalidCampaignError(field_name, f"must be of type {kind.__name__}: {value!r}")
+
+
+def _check_regex(field_name: str, pattern: str) -> None:
+    if len(pattern) > MAX_REGEX_LENGTH:
+        raise InvalidCampaignError(
+            field_name, f"must not be longer than {MAX_REGEX_LENGTH} characters"
+        )
+    try:
+        re.compile(pattern)
+    except re.error as exc:
+        raise InvalidCampaignError(field_name, f"invalid regular expression: {exc}") from exc
+
+
+def _parse_idno_template(field_name: str, pattern: Any, *, counters: int) -> NamingTemplate:
+    """Parses a formula that holds `{idno}` and no other field, with `counters` counters."""
+    _require_type(field_name, pattern, str)
+    try:
+        template = NamingTemplate(pattern)
+    except NamingError as exc:
+        raise InvalidCampaignError(field_name, str(exc)) from exc
+    others = [label for label in template.field_labels if label != _IDNO_FIELD]
+    if others:
+        raise InvalidCampaignError(
+            field_name, f"only the {{{_IDNO_FIELD}}} field is allowed, found: {', '.join(others)}"
+        )
+    if _IDNO_FIELD not in template.field_labels:
+        raise InvalidCampaignError(field_name, f"must contain {{{_IDNO_FIELD}}}")
+    if template.counter_count != counters:
+        expected = "exactly one counter (#)" if counters else "no counter (#)"
+        raise InvalidCampaignError(field_name, f"must contain {expected}")
+    return template
+
+
+def _build_template(naming: NamingConfig, field_name: str, pattern: Any) -> NamingTemplate:
+    _parse_idno_template(field_name, pattern, counters=1)
+    return NamingTemplate(pattern, counters=(CounterConfig(start=naming.counter_start),))
+
+
+def _build_chart_template(pattern: Any) -> NamingTemplate:
+    return _parse_idno_template("naming.chart_template", pattern, counters=0)
+
+
+def _build_transforms(items: Any) -> tuple[CharTransform, ...]:
+    if not isinstance(items, list):
+        raise InvalidCampaignError("naming.transforms", "must be a list")
+    built: list[CharTransform] = []
+    for index, item in enumerate(items):
+        where = f"naming.transforms[{index}]"
+        if not isinstance(item, dict):
+            raise InvalidCampaignError(where, "must be an object")
+        old, new = item.get("old"), item.get("new", "")
+        regex, scope = item.get("regex", False), item.get("scope", "field")
+        fields = item.get("fields", [])
+        for key, value, kind in (
+            ("old", old, str),
+            ("new", new, str),
+            ("regex", regex, bool),
+            ("scope", scope, str),
+        ):
+            if not isinstance(value, kind):
+                raise InvalidCampaignError(f"{where}.{key}", f"must be of type {kind.__name__}")
+        if not isinstance(fields, list) or not all(isinstance(f, str) for f in fields):
+            raise InvalidCampaignError(f"{where}.fields", "must be a list of strings")
+        if not old:
+            raise InvalidCampaignError(f"{where}.old", "must not be empty")
+        if scope not in ("field", "name"):
+            raise InvalidCampaignError(f"{where}.scope", "must be one of field, name")
+        try:
+            transform = CharTransform(old, new, regex, scope, tuple(fields))
+        except NamingError as exc:
+            raise InvalidCampaignError(f"{where}.old", exc.reason) from exc
+        try:
+            transform.apply("")  # a replacement that does not compile only fails when applied
+        except NamingError as exc:
+            raise InvalidCampaignError(f"{where}.new", exc.reason) from exc
+        built.append(transform)
+    return tuple(built)
+
+
+def _check_chart_template(naming: NamingConfig, transforms: tuple[CharTransform, ...]) -> None:
+    """The chart name must never be a name the counter can give to a series."""
+    chart = naming.build_chart_template()
+    series = naming.build_template()
+    for idno in _CHART_PROBE_IDNOS:
+        try:
+            name = render(chart, NamingContext(values={_IDNO_FIELD: idno}), transforms=transforms)
+        except NamingError as exc:
+            raise InvalidCampaignError("naming.chart_template", exc.reason) from exc
+        if is_series_name(series, name_base(idno, transforms), name.name):
+            raise InvalidCampaignError(
+                "naming.chart_template",
+                f"gives {name.name!r} for idno {idno!r}, a name the series counter can produce",
+            )
+
+
 def load_campaign(path: Path) -> Campaign:
     """Loads and validates `campaign.json` (E-10 if invalid, blocks opening)."""
     path = Path(path)
@@ -356,7 +531,7 @@ class CreatedCampaign:
 def create_campaign(
     root: Path,
     campaign: Campaign,
-    csv_source: Path,
+    csv_source: Path | None,
     *,
     has_header: bool = True,
     max_name_length: int = MAX_NAME_LENGTH,
@@ -366,6 +541,10 @@ def create_campaign(
     The source CSV is fully validated (in memory, `import_csv`) before
     anything is created on disk: a rejected CSV (E-11) leaves no trace.
 
+    `csv_source` is `None` exactly for a campaign whose names come from an
+    idno (`naming.source == "idno"`): its inventory starts with a header
+    row only and grows one row per image.
+
     `has_header`: only relevant for this one-time import of `csv_source` — the
     internal `inventory.csv` this creates always has a header row (written by
     `Inventory.save`), so reloading it later never needs this parameter.
@@ -373,30 +552,46 @@ def create_campaign(
     `max_name_length`: operator-configurable (config.json:csv.max_name_length).
     """
     campaign.validate()
-    imported = import_csv(
-        csv_source,
-        campaign.naming.csv_column,
-        has_header=has_header,
-        max_name_length=max_name_length,
-    )
+    by_idno = campaign.naming.source == "idno"
+    if by_idno != (csv_source is None):
+        raise ValueError("csv_source is required for a CSV campaign and forbidden for an idno one")
+    if csv_source is None:
+        inventory = _empty_idno_inventory(campaign.naming.csv_column)
+        imported = None
+    else:
+        imported = import_csv(
+            csv_source,
+            campaign.naming.csv_column,
+            has_header=has_header,
+            max_name_length=max_name_length,
+        )
+        inventory = imported.inventory
 
     paths = create_campaign_tree(root)
     save_campaign(campaign, paths.campaign_json)
-    imported.inventory.save(paths.inventory_csv)
+    inventory.save(paths.inventory_csv)
 
-    state = ProjectState(csv_cursor=imported.inventory.cursor)
+    state = ProjectState(csv_cursor=inventory.cursor)
     save_state(state, paths.state_json)
 
     journal = Journal(paths.logs_dir)
     journal.log("PROJECT", "created", details={"name": campaign.name})
-    journal.log(
-        "CSV",
-        "imported",
-        details={"rows": imported.rows_imported, "fixes": len(imported.character_fixes)},
-    )
+    if imported is not None:
+        journal.log(
+            "CSV",
+            "imported",
+            details={"rows": imported.rows_imported, "fixes": len(imported.character_fixes)},
+        )
 
-    return CreatedCampaign(
-        campaign=campaign, state=state, inventory=imported.inventory, paths=paths
+    return CreatedCampaign(campaign=campaign, state=state, inventory=inventory, paths=paths)
+
+
+def _empty_idno_inventory(name_column: str) -> Inventory:
+    return Inventory(
+        fieldnames=[name_column, STATUS_COLUMN, SOURCE_FILE_COLUMN, IDNO_COLUMN, KIND_COLUMN],
+        rows=[],
+        name_column=name_column,
+        delimiter=";",
     )
 
 
@@ -436,7 +631,11 @@ def open_campaign(root: Path) -> OpenedCampaign:
 
 
 def _to_dict(campaign: Campaign) -> dict[str, Any]:
-    return to_plain(campaign)  # type: ignore[no-any-return]
+    data: dict[str, Any] = to_plain(campaign)
+    if campaign.naming.source == "csv":
+        for key in _IDNO_NAMING_KEYS:
+            data["naming"].pop(key, None)
+    return data
 
 
 _CAMPAIGN_KEYS = frozenset(

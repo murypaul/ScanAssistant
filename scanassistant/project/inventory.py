@@ -135,6 +135,17 @@ class Inventory:
         new_row[SOURCE_FILE_COLUMN] = source_file
         self.rows.append(new_row)
 
+    def remove_row(self, name: str) -> None:
+        """Removes the row of `name` (idno-named campaigns: reject, restart).
+
+        The cursor keeps pointing at the same row, or stays in range when
+        the removed row sat before it.
+        """
+        index = self._require_row_index(name)
+        del self.rows[index]
+        if index < self.cursor:
+            self.cursor -= 1
+
     # --- persistence -------------------------------------------------------
 
     def save(self, path: Path) -> None:

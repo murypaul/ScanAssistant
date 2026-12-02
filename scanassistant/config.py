@@ -130,6 +130,23 @@ class CameraConfig(Persisted):
 
 LIVE_VIEW_FPS_CHOICES: tuple[int, ...] = (10, 15, 20, 25, 30)
 
+SCANNER_MODES = ("keyboard", "serial")
+
+
+@dataclass
+class ScannerConfig(Persisted):
+    """Hand scanner (barcode reader) setup, filled by the first-connection check.
+
+    `section` omitted from `config.json` while untouched (`dumps_config`).
+    """
+
+    checked: bool = False
+    mode: str = "keyboard"  # keyboard | serial (reserved)
+    prefix_key: str = ""  # key seen at the last check ("F2") or empty
+    layout: str = ""  # keyboard layout identifier at the last check
+    checked_at: str = ""  # ISO date of the last successful check
+    device: str = ""  # free text (VID:PID or name), informative only
+
 
 @dataclass
 class GlobalConfig(Persisted):
@@ -142,6 +159,7 @@ class GlobalConfig(Persisted):
     csv: CsvConfig = field(default_factory=CsvConfig)
     updates: UpdatesConfig = field(default_factory=UpdatesConfig)
     camera: CameraConfig = field(default_factory=CameraConfig)
+    scanner: ScannerConfig = field(default_factory=ScannerConfig)
     # context -> action -> key string (e.g. "R", "Ctrl+N"). Deliberately kept
     # a plain dict here rather than validated against the allowed key class:
     # that check needs Qt (scanassistant.gui.shortcuts), and this module has
@@ -187,6 +205,13 @@ class GlobalConfig(Persisted):
             raise ValueError(f"camera.live_view_fps must be None or one of {LIVE_VIEW_FPS_CHOICES}")
         if not 0.0 <= self.camera.live_view_opacity <= 1.0:
             raise ValueError("camera.live_view_opacity must be within [0.0, 1.0]")
+        if self.scanner.mode not in SCANNER_MODES:
+            raise ValueError(f"scanner.mode must be one of: {', '.join(SCANNER_MODES)}")
+        for key in ("prefix_key", "layout", "checked_at", "device"):
+            if not isinstance(getattr(self.scanner, key), str):
+                raise ValueError(f"scanner.{key} must be a string")
+        if not isinstance(self.scanner.checked, bool):
+            raise ValueError("scanner.checked must be a boolean")
 
 
 def config_dir() -> Path:
@@ -245,13 +270,17 @@ def save_config(config: GlobalConfig, path: Path | None = None) -> None:
 
 def dumps_config(config: GlobalConfig) -> str:
     """JSON text of `config` (unknown keys of a newer version included)."""
-    return json.dumps(to_plain(config), indent=2, ensure_ascii=False) + "\n"
+    data = to_plain(config)
+    if data["scanner"] == to_plain(ScannerConfig()):
+        # Absent from files written before the section existed: rewritten as is.
+        del data["scanner"]
+    return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
 
 
 _GLOBAL_KEYS = frozenset(
     {
         "schema_version", "general", "ui", "processing", "paths", "thresholds", "csv",
-        "updates", "camera", "shortcuts",
+        "updates", "camera", "scanner", "shortcuts",
     }
 )  # fmt: skip
 
@@ -268,6 +297,7 @@ def _from_dict(data: dict, reader: Reader | None = None) -> GlobalConfig:
         csv=reader.build(CsvConfig, data.get("csv", {}), "csv"),
         updates=reader.build(UpdatesConfig, data.get("updates", {}), "updates"),
         camera=reader.build(CameraConfig, data.get("camera", {}), "camera"),
+        scanner=reader.build(ScannerConfig, data.get("scanner", {}), "scanner"),
         shortcuts=data.get("shortcuts", {}),
     )
     for key, value in data.items():
