@@ -597,7 +597,7 @@ class CaptureSession:
         events.append(ImageIngested(name=name, source_file=source_path.name, via=result.via))
 
         if self.campaign.options.raw_xmp_sidecar:
-            self._write_raw_sidecar(name, source_path)
+            self._write_raw_sidecar(name, source_path, assignment)
 
         if not result.source_removed:
             self.state.ignored_files.append(
@@ -661,11 +661,17 @@ class CaptureSession:
         # image is left for good.
         return events
 
-    def _write_raw_sidecar(self, name: str, source_path: Path) -> None:
+    def _write_raw_sidecar(
+        self, name: str, source_path: Path, assignment: IdnoAssignment | None = None
+    ) -> None:
         """Writes the `RAW/<name>.xmp` sidecar: always follows the RAW file, never modifies it."""
         sidecar_path = self.paths.raw_dir / f"{name}.xmp"
         content = render_raw_sidecar(
-            identifier=name, source=source_path.name, creator=self.campaign.operator
+            identifier=name,
+            source=source_path.name,
+            creator=self.campaign.operator,
+            idno=assignment.idno if assignment else "",
+            chart=bool(assignment and assignment.chart),
         )
         try:
             self.fs.write_text(sidecar_path, content)
@@ -716,6 +722,7 @@ class CaptureSession:
         current = self.state.current_image
         assert current is not None and current.assigned_name == name
         framing = current.framing
+        idno, chart = self._idno_of(name)
         return ExportContext(
             raw_path=self.paths.raw_dir / f"{name}{current.extension}",
             extension=current.extension,
@@ -726,7 +733,16 @@ class CaptureSession:
             width=framing.width,
             height=framing.height,
             angle_deg=framing.angle_deg,
+            idno=idno,
+            chart=chart,
         )
+
+    def _idno_of(self, name: str) -> tuple[str, bool]:
+        """Idno and chart flag of an image named by idno (`("", False)` otherwise)."""
+        if not self._by_idno:
+            return "", False
+        row = self.inventory.row(name) or {}
+        return row.get(IDNO_COLUMN, ""), row.get(KIND_COLUMN, "") == _CHART_KIND
 
     def _export_enabled(self, kind: str) -> bool:
         exports = self.campaign.exports

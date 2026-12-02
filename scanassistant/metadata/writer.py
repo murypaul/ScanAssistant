@@ -95,12 +95,25 @@ def _is_out_of_descriptors(exc: BaseException) -> bool:
     return False
 
 
+CHART_TYPE = "colour-chart"
+_STRUCT_SPECIAL = "|,{}[]"
+
+
+def escape_value(value: str) -> str:
+    """Escapes the characters that structure a composite exiftool value."""
+    return "".join(f"|{c}" if c in _STRUCT_SPECIAL else c for c in value)
+
+
 @dataclass(frozen=True)
 class ProductionInfo:
     """Production traceability: processing detail lives in the journal."""
 
     name: str
     source_file: str
+    # Campaign naming by idno only: the idno as typed or scanned, and whether
+    # the image is the colour chart photo.
+    idno: str = ""
+    chart: bool = False
 
 
 class MetadataWriter(Protocol):
@@ -243,6 +256,12 @@ def _tags(iptc: IptcConfig, production: ProductionInfo) -> dict[str, object]:
         "IPTC:ObjectName": production.name,
         "XMP-dc:Title": production.name,
     }
+    if production.idno:
+        tags["XMP-iptcExt:ArtworkOrObject"] = (
+            "{AOSourceInvNo=" + escape_value(production.idno) + "}"
+        )
+    if production.chart:
+        tags["XMP-dc:Type"] = CHART_TYPE
     if iptc.creator:
         tags["IPTC:By-line"] = iptc.creator
         tags["XMP-dc:Creator"] = iptc.creator

@@ -75,6 +75,9 @@ class ExportContext:
     # content_frame_angle_deg` — only meaningful alongside
     # `manual_print_content_frame` (an operator's own crop).
     manual_print_content_frame_angle_deg: float = 0.0
+    # Naming by idno only: written into the derivatives' XMP.
+    idno: str = ""
+    chart: bool = False
 
 
 @dataclass(frozen=True)

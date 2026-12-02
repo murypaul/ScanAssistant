@@ -37,7 +37,9 @@ def write_derivative_metadata(
     gone (image rejected meanwhile: not an error), `METADATA/missing` with
     the writer's own diagnostics (exiftool `stderr`, errno) otherwise.
     """
-    production = ProductionInfo(name=name, source_file=context.source_file)
+    production = ProductionInfo(
+        name=name, source_file=context.source_file, idno=context.idno, chart=context.chart
+    )
     try:
         writer.write(context.raw_path, derivative_path, iptc=iptc, production=production)
     except MetadataSkipped as skipped:

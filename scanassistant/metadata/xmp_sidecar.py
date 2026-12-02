@@ -3,7 +3,9 @@
 Independent of exiftool: a plain XMP/RDF text template written directly.
 Written alongside ingestion if `options.raw_xmp_sidecar` (default true).
 Minimal content: `dc:identifier` (inventory name), `dc:source` (original
-camera file name), `dc:creator` (operator).
+camera file name), `dc:creator` (operator). Campaign naming by idno adds the
+idno (`Iptc4xmpExt:AOSourceInvNo`) and, for the colour chart photo,
+`dc:type` = `colour-chart`.
 """
 
 from __future__ import annotations
@@ -21,16 +23,41 @@ _TEMPLATE = """<?xpacket begin="﻿" id="W5M0MpCehiHzreSzNTczkc9d"?>
         <rdf:Bag>
           <rdf:li>{creator}</rdf:li>
         </rdf:Bag>
-      </dc:creator>
-    </rdf:Description>
+      </dc:creator>{chart}
+    </rdf:Description>{idno}
   </rdf:RDF>
 </x:xmpmeta>
 <?xpacket end="w"?>
 """
 
+_CHART = """
+      <dc:type>
+        <rdf:Bag>
+          <rdf:li>colour-chart</rdf:li>
+        </rdf:Bag>
+      </dc:type>"""
 
-def render_raw_sidecar(*, identifier: str, source: str, creator: str) -> str:
+_IDNO = """
+    <rdf:Description rdf:about=""
+        xmlns:Iptc4xmpExt="http://iptc.org/std/Iptc4xmpExt/2008-02-29/">
+      <Iptc4xmpExt:ArtworkOrObject>
+        <rdf:Bag>
+          <rdf:li rdf:parseType="Resource">
+            <Iptc4xmpExt:AOSourceInvNo>{idno}</Iptc4xmpExt:AOSourceInvNo>
+          </rdf:li>
+        </rdf:Bag>
+      </Iptc4xmpExt:ArtworkOrObject>
+    </rdf:Description>"""
+
+
+def render_raw_sidecar(
+    *, identifier: str, source: str, creator: str, idno: str = "", chart: bool = False
+) -> str:
     """Builds the minimal XMP/RDF content of a RAW sidecar."""
     return _TEMPLATE.format(
-        identifier=escape(identifier), source=escape(source), creator=escape(creator)
+        identifier=escape(identifier),
+        source=escape(source),
+        creator=escape(creator),
+        chart=_CHART if chart else "",
+        idno=_IDNO.format(idno=escape(idno)) if idno else "",
     )

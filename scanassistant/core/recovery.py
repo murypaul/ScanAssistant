@@ -89,12 +89,16 @@ def rebuild_export_context(
     )
 
     source_file = ""
+    idno = ""
+    chart = False
     rotation_deg = 0
     frame: dict[str, object] | None = None
     for entry in own_entries:
         details = entry.get("details") or {}
         if entry.get("type") == "NAMING" and entry.get("action") == "assigned":
             source_file = details.get("source_file", source_file)
+            idno = str(details.get("idno", ""))
+            chart = details.get("kind") == "chart"
         if entry.get("type") == "FRAMING" and entry.get("action") == "rotation":
             rotation_deg = int(details.get("rotation_deg", {}).get("after", rotation_deg))
         elif entry.get("type") == "FRAMING" and entry.get("action") == "orientation":
@@ -119,6 +123,8 @@ def rebuild_export_context(
         width=int(frame["width"]),  # type: ignore[call-overload]
         height=int(frame["height"]),  # type: ignore[call-overload]
         angle_deg=float(frame["angle_deg"]),  # type: ignore[arg-type]
+        idno=idno,
+        chart=chart,
         manual_print_dmin=override.print_dmin if override else None,
         manual_print_exposure_shift=override.print_exposure_shift if override else None,
         manual_print_contrast=override.print_contrast if override else None,
