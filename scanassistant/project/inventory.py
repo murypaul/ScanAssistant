@@ -135,6 +135,42 @@ class Inventory:
         new_row[SOURCE_FILE_COLUMN] = source_file
         self.rows.append(new_row)
 
+    def add_row(
+        self,
+        name: str,
+        source_file: str,
+        values: dict[str, str] | None = None,
+        *,
+        max_name_length: int = MAX_NAME_LENGTH,
+    ) -> None:
+        """Adds a row for an idno-named image: status `todo`, validated later.
+
+        `values`: other columns (`idno`, `kind`), created when the file lacks them.
+        The cursor doesn't move: it has no meaning for such a campaign.
+        """
+        validate_name(name, max_name_length=max_name_length)
+        if self._find_row_index(name) is not None:
+            raise ValueError(f"Name already exists in the inventory: {name!r}")
+        for column in values or {}:
+            if column not in self.fieldnames:
+                self.fieldnames.append(column)
+                for row in self.rows:
+                    row[column] = ""
+        new_row = dict.fromkeys(self.fieldnames, "")
+        new_row[self.name_column] = name
+        new_row[STATUS_COLUMN] = "todo"
+        new_row[SOURCE_FILE_COLUMN] = source_file
+        new_row.update(values or {})
+        self.rows.append(new_row)
+
+    def rename_row(self, old: str, new: str, *, max_name_length: int = MAX_NAME_LENGTH) -> None:
+        """Renames a row in place, every other column kept (idno-named campaigns)."""
+        validate_name(new, max_name_length=max_name_length)
+        index = self._require_row_index(old)
+        if self._find_row_index(new) is not None:
+            raise ValueError(f"Name already exists in the inventory: {new!r}")
+        self.rows[index][self.name_column] = new
+
     def remove_row(self, name: str) -> None:
         """Removes the row of `name` (idno-named campaigns: reject, restart).
 

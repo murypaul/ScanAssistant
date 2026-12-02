@@ -14,6 +14,8 @@ Clock is injectable: `pump(now)` receives `now` from the caller, same as
 
 from __future__ import annotations
 
+import functools
+import re
 import time
 from collections import deque
 from collections.abc import Callable
@@ -27,9 +29,12 @@ from scanassistant.core.errors import (
     NameConflictError,
 )
 from scanassistant.core.events import (
+    ChartArmedChanged,
     CriticalError,
     CriticalResolved,
     FramingApplied,
+    IdnoChanged,
+    IdnoConfirmed,
     ImageDetected,
     ImageErrored,
     ImageIngested,
@@ -40,6 +45,9 @@ from scanassistant.core.events import (
     NameConflictDetected,
     NameConflictResolved,
     RotationChanged,
+    SeriesResetDone,
+    SeriesResetExpired,
+    SeriesResetRequested,
     SessionEvent,
     StabilizationTimedOut,
 )
@@ -48,6 +56,20 @@ from scanassistant.core.events import (
 )
 from scanassistant.core.fs import FileSystem
 from scanassistant.core.ingest import ImageFile, find_conflicting_path, image_files, ingest_file
+from scanassistant.core.naming import (
+    NameRules,
+    NameValidationError,
+    NamingContext,
+    NamingError,
+    chart_name,
+    first_free_name,
+    fold_name,
+    idno_text_problem,
+    name_base,
+    normalize_idno,
+    render,
+    series_names,
+)
 from scanassistant.core.positive_review import reconstruct_content_framing_state
 from scanassistant.core.queue import (
     EXPORT_TASK_KINDS,
@@ -64,8 +86,9 @@ from scanassistant.core.queue import (
 )
 from scanassistant.core.recovery import read_journal_entries, rebuild_export_context
 from scanassistant.journal.journal import Journal
+from scanassistant.journal.techlog import get_logger
 from scanassistant.metadata.xmp_sidecar import render_raw_sidecar
-from scanassistant.project.campaign import Campaign
+from scanassistant.project.campaign import IDNO_COLUMN, KIND_COLUMN, Campaign
 from scanassistant.project.inventory import (
     MAX_NAME_LENGTH,
     STATUS_COLUMN,
@@ -94,6 +117,31 @@ from scanassistant.watcher.monitor import StabilizationTimedOut as MonitorStabil
 _AUTOSURVEILLANCE_INTERVAL_S = 10.0  # folder accessibility + free disk space check interval
 _EXPORT_QUEUE_WARN_THRESHOLD = 20  # queue size that triggers "the processing queue is growing"
 _PUMP_TIME_BUDGET_S = 0.08  # never block the UI thread for more than ~100 ms
+SERIES_RESET_CONFIRM_TIMEOUT_S = 30.0  # a restart request not confirmed by then expires
+_CHART_KIND = "chart"
+_CODE_INTERNAL = "E-09"  # unexpected exception on an idno naming path
+
+
+def _idno_guarded(
+    action: str,
+) -> Callable[[Callable[..., list[SessionEvent]]], Callable[..., list[SessionEvent]]]:
+    """Operator actions of the idno naming return a banner event instead of raising.
+
+    They run in Qt slots, where PySide6 would swallow the exception silently.
+    """
+
+    def decorate(method: Callable[..., list[SessionEvent]]) -> Callable[..., list[SessionEvent]]:
+        @functools.wraps(method)
+        def wrapper(self: CaptureSession, *args: object, **kwargs: object) -> list[SessionEvent]:
+            self._require_idno_source()
+            try:
+                return method(self, *args, **kwargs)
+            except Exception as exc:
+                return self._internal_failure(action, exc)
+
+        return wrapper
+
+    return decorate
 
 
 @dataclass
@@ -101,6 +149,33 @@ class _PendingConflict:
     path: Path
     name: str
     existing_path: Path
+
+
+@dataclass(frozen=True)
+class IdnoAssignment:
+    """Naming of one ingestion by idno: the frozen idno and whether it is a chart photo."""
+
+    idno: str
+    chart: bool = False
+
+
+@dataclass(frozen=True)
+class IdnoStatus:
+    """What the capture screen shows about idno naming (`CaptureSession.idno_status`)."""
+
+    idno: str
+    next_name: str | None  # name the next file would get; None when it cannot be built
+    problem: str | None  # why `next_name` is None
+    existing: tuple[str, ...]  # names of the series already there (chart excluded)
+    chart_armed: bool
+    waiting_files: tuple[str, ...]  # watched-folder files not ingested yet, in FIFO order
+    files_without_idno: int
+
+
+@dataclass(frozen=True)
+class _SeriesResetRequest:
+    idno: str
+    expires_at: float
 
 
 @dataclass(frozen=True)
@@ -223,6 +298,12 @@ class CaptureSession:
         self._last_autosurveillance_check: float | None = None
         self._csv_write_suspended = False
         self._inventory_mtime = self._safe_mtime(paths.inventory_csv)
+        # Naming by idno (`naming.source == "idno"`); every attribute below is
+        # unused for a CSV campaign, whose naming path is left untouched.
+        self._by_idno = campaign.naming.source == "idno"
+        self._waiting_notified: set[str] = set()  # files already flagged E-27 or E-28
+        self._reset_request: _SeriesResetRequest | None = None
+        self._pump_failures_notified: set[str] = set()
         self._reconcile_export_queue_context()
 
     def _reconcile_export_queue_context(self) -> None:
@@ -331,7 +412,10 @@ class CaptureSession:
     ) -> list[SessionEvent]:
         if isinstance(event, Detected):
             self.journal.log("CAPTURE", "detected", details={"size": event.size})
-            return [ImageDetected(path=event.path, size=event.size)]
+            detected: list[SessionEvent] = [ImageDetected(path=event.path, size=event.size)]
+            if self._by_idno:
+                detected.extend(self._freeze_detected(event.path))
+            return detected
 
         if isinstance(event, Stabilized):
             self.journal.log("CAPTURE", "stabilized", details={"duration_s": event.duration_s})
@@ -378,6 +462,14 @@ class CaptureSession:
         ):
             if deadline is not None and processed and time.monotonic() >= deadline:
                 break  # remaining items wait for the next pump() call rather than blocking here.
+
+            if self._by_idno:
+                step_events, blocked = self._idno_ingest_step(deadline, before_finalize_current)
+                events.extend(step_events)
+                if blocked:
+                    break
+                processed += 1
+                continue
 
             if self.inventory.is_exhausted():
                 if not self._exhaustion_signaled:
@@ -430,8 +522,12 @@ class CaptureSession:
         csv_row: str | None,
         deadline: float | None = None,
         before_finalize_current: Callable[[], None] | None = None,
+        assignment: IdnoAssignment | None = None,
     ) -> list[SessionEvent]:
         """Moves `source_path` into `RAW/<name>` and installs it as the current image.
+
+        `assignment`: naming by idno, which adds the image's own inventory row
+        (`csv_row` stays `None`).
 
         `csv_row`: inventory row to advance (name + cursor + status). `None`
         for an off-list name ingested without touching any CSV row (name
@@ -459,12 +555,24 @@ class CaptureSession:
                 result="error",
             )
             events.append(WarningEvent(code="E-04", details={"name": name}))
+            self.state.file_marks.pop(source_path.name, None)
             return events
 
         if before_finalize_current is not None:
             before_finalize_current()
         events.extend(self._finalize_current_as_validated())
 
+        if assignment is not None:
+            self.inventory.add_row(
+                name,
+                source_path.name,
+                {
+                    IDNO_COLUMN: assignment.idno,
+                    KIND_COLUMN: _CHART_KIND if assignment.chart else "",
+                },
+                max_name_length=self._max_name_length,
+            )
+            self.state.file_marks.pop(source_path.name, None)
         if csv_row is not None:
             self.inventory.set_source_file(csv_row, source_path.name)
         self.journal.log(
@@ -479,9 +587,13 @@ class CaptureSession:
                 **({"sha256": result.sha256} if result.sha256 else {}),
             },
         )
-        self.journal.log(
-            "NAMING", "assigned", image=name, details={"source_file": source_path.name}
-        )
+        assigned: dict[str, object] = {"source_file": source_path.name}
+        if assignment is not None:
+            assigned["idno"] = assignment.idno
+            if assignment.chart:
+                assigned["kind"] = _CHART_KIND
+            assigned["via"] = "idno"
+        self.journal.log("NAMING", "assigned", image=name, details=assigned)
         events.append(ImageIngested(name=name, source_file=source_path.name, via=result.via))
 
         if self.campaign.options.raw_xmp_sidecar:
@@ -535,7 +647,7 @@ class CaptureSession:
         # ingested and the image is IN_REVIEW — otherwise crash recovery
         # (`crash_recovery._finalize_in_review_image`) can't find the image,
         # and the next capture retries the same name (a blocking false conflict).
-        if csv_row is not None:
+        if csv_row is not None or assignment is not None:
             events.extend(self._save_inventory())
         self._persist_state()
 
@@ -1224,7 +1336,9 @@ class CaptureSession:
 
         row = self.inventory.row(name)
         has_row = row is not None
-        if row is not None:
+        if row is not None and self._by_idno:
+            self._remove_inventory_row(name, cause="reject")
+        elif row is not None:
             before_status = row[STATUS_COLUMN]
             if before_status != "todo":
                 # Rejecting an image reopened via `reopen_for_correction`
@@ -1253,6 +1367,7 @@ class CaptureSession:
                 },
             )
 
+        self._forget_positive_override(name)
         self.journal.log(
             "REJECT",
             "rejected",
@@ -1368,13 +1483,17 @@ class CaptureSession:
             )
         self.inventory.set_source_file(name, "")
 
-    def _backup_matching_files(self, name: str, *, destination_name: str | None = None) -> None:
+    def _backup_matching_files(
+        self, name: str, *, destination_name: str | None = None
+    ) -> list[str]:
         """Moves every file named `name` across RAW/TIFF/JPEG_* to
         `BACKUP/` — same non-negotiable as a rejection: a file already in
         `RAW/` is never modified or deleted, only moved. `destination_name`
         gives the backup an explicit name (`<name>_OLD`, operator-chosen);
-        without it, a timestamp prefix keeps it unique instead."""
+        without it, a timestamp prefix keeps it unique instead. Returns the
+        names the files carry in `BACKUP/`."""
         stamp = self._now_wall.now().strftime("%Y%m%dT%H%M%S")
+        moved: list[str] = []
         for image_file in self._image_files(name, include_raw=True):
             destination = (
                 self.paths.backup_dir / image_file.renamed(destination_name)
@@ -1382,6 +1501,8 @@ class CaptureSession:
                 else self.paths.backup_dir / f"{stamp}__{image_file.path.name}"
             )
             self.fs.rename(image_file.path, destination)
+            moved.append(destination.name)
+        return moved
 
     def rename_current(
         self,
@@ -1429,13 +1550,20 @@ class CaptureSession:
                 self._backup_matching_files(new_name, destination_name=backup_existing_as)
             else:
                 raise NameConflictError(new_name, str(conflict_path))
-            self._vacate_row(new_name)
+            if self._by_idno:
+                if self.inventory.row(new_name) is not None:
+                    self._remove_inventory_row(new_name, cause="rename_conflict")
+            else:
+                self._vacate_row(new_name)
             self.journal.log(
                 "NAMING",
                 "rename_conflict_resolved",
                 image=new_name,
                 details={"backed_up_as": backup_existing_as},
             )
+
+        if self._by_idno and self.inventory.row(new_name) is not None:
+            raise ValueError(f"Name already in use: {new_name!r}")
 
         events: list[SessionEvent] = []
 
@@ -1466,47 +1594,56 @@ class CaptureSession:
 
         renamed_outputs = self._rename_derivatives(old_name, new_name)
 
-        # Old row: vacated, exactly like a rejection (F-11) — the document
-        # hasn't actually been captured under this name after all.
-        old_row = self.inventory.row(old_name)
-        if old_row is not None:
-            self._vacate_row(old_name)
-            before_cursor = self.inventory.cursor
-            self.inventory.go_to_name(old_name)
-            self.state.csv_cursor = self.inventory.cursor
-            self.journal.log(
-                "CSV",
-                "cursor",
-                details={
-                    "before": before_cursor,
-                    "after": self.inventory.cursor,
-                    "cause": "renamed",
-                },
-            )
-
-        # Target row: consumed like a normal ingestion if it's a pending
-        # inventory row (same fork as `_resolve_conflict_rename_incoming`),
-        # otherwise added as a free name — the CSV must end up reflecting
-        # what was actually digitized, not left out of sync.
-        target_row = self.inventory.row(new_name)
-        if target_row is not None and target_row[STATUS_COLUMN] == "todo":
-            self.inventory.set_source_file(new_name, current.source_file)
-            before_cursor = self.inventory.cursor
-            self.inventory.go_to_name(new_name)
-            self.inventory.advance_to_next_todo()
-            self.state.csv_cursor = self.inventory.cursor
-            self.journal.log(
-                "CSV",
-                "cursor",
-                details={
-                    "before": before_cursor,
-                    "after": self.inventory.cursor,
-                    "cause": "renamed",
-                },
-            )
+        if self._by_idno:
+            # The row follows the image under its new name; `idno` and `kind`
+            # describe the photographed object and stay as they were.
+            if self.inventory.row(old_name) is not None:
+                self.inventory.rename_row(old_name, new_name, max_name_length=self._max_name_length)
+            else:
+                self.inventory.add_free_name(new_name, current.source_file)
+                self.journal.log("CSV", "row_added_live", details={"name": new_name})
         else:
-            self.inventory.add_free_name(new_name, current.source_file)
-            self.journal.log("CSV", "row_added_live", details={"name": new_name})
+            # Old row: vacated, exactly like a rejection (F-11) — the document
+            # hasn't actually been captured under this name after all.
+            old_row = self.inventory.row(old_name)
+            if old_row is not None:
+                self._vacate_row(old_name)
+                before_cursor = self.inventory.cursor
+                self.inventory.go_to_name(old_name)
+                self.state.csv_cursor = self.inventory.cursor
+                self.journal.log(
+                    "CSV",
+                    "cursor",
+                    details={
+                        "before": before_cursor,
+                        "after": self.inventory.cursor,
+                        "cause": "renamed",
+                    },
+                )
+
+            # Target row: consumed like a normal ingestion if it's a pending
+            # inventory row (same fork as `_resolve_conflict_rename_incoming`),
+            # otherwise added as a free name — the CSV must end up reflecting
+            # what was actually digitized, not left out of sync.
+            target_row = self.inventory.row(new_name)
+            if target_row is not None and target_row[STATUS_COLUMN] == "todo":
+                self.inventory.set_source_file(new_name, current.source_file)
+                before_cursor = self.inventory.cursor
+                self.inventory.go_to_name(new_name)
+                self.inventory.advance_to_next_todo()
+                self.state.csv_cursor = self.inventory.cursor
+                self.journal.log(
+                    "CSV",
+                    "cursor",
+                    details={
+                        "before": before_cursor,
+                        "after": self.inventory.cursor,
+                        "cause": "renamed",
+                    },
+                )
+            else:
+                self.inventory.add_free_name(new_name, current.source_file)
+                self.journal.log("CSV", "row_added_live", details={"name": new_name})
 
         current.assigned_name = new_name
         if exports_were_ready:
@@ -1803,6 +1940,535 @@ class CaptureSession:
         events.extend(self._ingest_one(conflict.path, conflict.name, csv_row=conflict.name))
         return events
 
+    # --- naming by idno ----------------------------------------------------
+
+    @property
+    def naming_by_idno(self) -> bool:
+        """True when images are named from the idno of a label (no CSV)."""
+        return self._by_idno
+
+    def _require_idno_source(self) -> None:
+        if not self._by_idno:
+            raise ValueError("this campaign is not named by idno")
+
+    def _internal_failure(
+        self, action: str, exc: Exception, *, key: str | None = None, **details: object
+    ) -> list[SessionEvent]:
+        """An unexpected exception on an idno path: logged once per `key`, shown in the banner.
+
+        Always called from an `except` block (the technical log keeps the traceback).
+        """
+        marker = f"{action}:{key if key is not None else ''}"
+        if key is None or marker not in self._pump_failures_notified:
+            self._pump_failures_notified.add(marker)
+            get_logger().exception("idno naming: %s raised unexpectedly", action)
+            self.journal.log(
+                "SYSTEM",
+                "error",
+                level="error",
+                details={
+                    "code": _CODE_INTERNAL,
+                    "action": action,
+                    "error": f"{type(exc).__name__}: {exc}",
+                    **details,
+                },
+                result="error",
+            )
+        return [WarningEvent(code=_CODE_INTERNAL, details={"action": action, **details})]
+
+    def _taken_names(self) -> set[str]:
+        """Names used by a file in RAW/TIFF/JPEG_* or by an inventory row.
+
+        Names whose files sit in `REJECTED/` or `BACKUP/` are free. The positive
+        JPEG counts under its own name, without the positive suffix.
+        """
+        suffix = self.campaign.exports.jpeg_positive.suffix
+        column = self.inventory.name_column
+        taken = {row[column] for row in self.inventory.rows}
+        for attr in ("raw_dir", "tiff_dir", "jpeg_master_dir", "jpeg_positive_dir"):
+            for entry in self.fs.list_dir(getattr(self.paths, attr)):
+                taken.add(entry.stem)
+                if attr == "jpeg_positive_dir" and suffix and entry.stem.endswith(suffix):
+                    taken.add(entry.stem[: -len(suffix)])
+        return taken
+
+    def _name_for(self, idno: str, *, chart: bool, taken: set[str]) -> str:
+        """Name the next file of `idno` gets (`NamingError` when none can be built)."""
+        naming = self.campaign.naming
+        transforms = naming.build_transforms()
+        rules = NameRules(max_name_length=self._max_name_length)
+        if chart:
+            return chart_name(naming.build_chart_template(), transforms, rules, idno, taken)
+        return first_free_name(naming.build_template(), transforms, rules, idno, taken)
+
+    @staticmethod
+    def _refusal_reason(exc: NamingError) -> str:
+        if isinstance(exc, NameValidationError):
+            return "; ".join(f"{p.message} ({p.code})" for p in exc.problems)
+        return exc.reason
+
+    def _name_refused(self, idno: str, exc: NamingError, key: str | None = None) -> WarningEvent:
+        """E-28: journaled (once per file when `key` is given), returned for the banner."""
+        reason = self._refusal_reason(exc)
+        marker = (key, "E-28", reason) if key is not None else None
+        if marker is None or marker not in self._waiting_notified:
+            if marker is not None:
+                self._waiting_notified.add(marker)
+            problems = (
+                [p.code for p in exc.problems]
+                if isinstance(exc, NameValidationError)
+                else [exc.code]
+            )
+            self.journal.log(
+                "NAMING",
+                "name_refused",
+                level="warn",
+                details={
+                    "idno": idno,
+                    "name": getattr(exc, "name", ""),
+                    "problems": problems,
+                    **({"file": key} if key is not None else {}),
+                },
+            )
+            self.journal.log(
+                "SYSTEM",
+                "error",
+                level="warn",
+                details={"code": "E-28", "idno": idno, "message": reason},
+            )
+        return WarningEvent(code="E-28", details={"idno": idno, "reason": reason})
+
+    def _waiting_for_idno(self, file: str) -> list[SessionEvent]:
+        """E-27: the file stays in the watched folder; journaled once per file."""
+        marker = (file, "E-27", "")
+        if marker not in self._waiting_notified:
+            self._waiting_notified.add(marker)
+            self.journal.log("NAMING", "waiting_idno", level="warn", details={"file": file})
+            self.journal.log(
+                "SYSTEM", "error", level="warn", details={"code": "E-27", "file": file}
+            )
+        return [WarningEvent(code="E-27", details={"file": file})]
+
+    def _mark_for(self, path: Path) -> tuple[dict[str, object], list[SessionEvent]]:
+        """The `file_marks` entry of a watched-folder file, created at its detection.
+
+        Freezes the current idno and the armed chart (consumed here) with the file.
+        """
+        marks = self.state.file_marks
+        mark = marks.get(path.name)
+        events: list[SessionEvent] = []
+        if mark is None:
+            armed = self.state.chart_armed
+            mark = {"idno": self.state.current_idno, "chart": armed}
+            marks[path.name] = mark
+            if armed:
+                self.state.chart_armed = False
+                self.journal.log(
+                    "NAMING", "chart_armed", details={"armed": False, "file": path.name}
+                )
+                events.append(ChartArmedChanged(armed=False))
+            self._persist_state()
+        return mark, events
+
+    def _freeze_detected(self, path: Path) -> list[SessionEvent]:
+        try:
+            return self._mark_for(path)[1]
+        except Exception as exc:
+            return self._internal_failure("detect", exc, key=path.name, file=path.name)
+
+    def _idno_ingest_step(
+        self,
+        deadline: float | None,
+        before_finalize_current: Callable[[], None] | None,
+    ) -> tuple[list[SessionEvent], bool]:
+        """Ingests the file at the head of the queue under its idno name.
+
+        Returns the events and whether the queue is blocked (the head waits for an
+        idno or a buildable name, or an unexpected failure): the file stays where it
+        is, nothing is moved.
+        """
+        source_path = self._pending_ingest[0]
+        file = source_path.name
+        try:
+            mark, events = self._mark_for(source_path)
+            if not mark.get("idno") and self.state.current_idno:
+                mark["idno"] = self.state.current_idno
+            idno = str(mark.get("idno") or "")
+            chart = bool(mark.get("chart"))
+            if not idno:
+                return events + self._waiting_for_idno(file), True
+            try:
+                name = self._name_for(idno, chart=chart, taken=self._taken_names())
+            except NamingError as exc:
+                return [*events, self._name_refused(idno, exc, file)], True
+            if self._find_conflicting_path(name) is not None:
+                clash = NamingError(f"Name already used: {name}", code="duplicate")
+                return [*events, self._name_refused(idno, clash, file)], True
+            events.extend(
+                self._ingest_one(
+                    source_path,
+                    name,
+                    csv_row=None,
+                    deadline=deadline,
+                    before_finalize_current=before_finalize_current,
+                    assignment=IdnoAssignment(idno, chart),
+                )
+            )
+            self._pending_ingest.popleft()
+            self._waiting_notified = {m for m in self._waiting_notified if m[0] != file}
+            return events, False
+        except Exception as exc:
+            failure = self._internal_failure("ingest", exc, key=file, file=file)
+            if not self.fs.exists(source_path):  # moved before the failure: nothing left to retry
+                self._pending_ingest.popleft()
+                return failure, False
+            return failure, True
+
+    @_idno_guarded("set_idno")
+    def set_idno(
+        self,
+        text: str,
+        *,
+        via: str = "click",
+        chars: int | None = None,
+        duration_ms: int | None = None,
+    ) -> list[SessionEvent]:
+        """Validates and adopts an idno typed or scanned (Enter in the idno field).
+
+        Empty text: no effect. The current idno again: `IdnoConfirmed` (double reading).
+        A name that cannot be built (E-28) refuses the idno: nothing changes and the
+        returned events carry the warning. Warnings A-10 (idno already photographed),
+        A-11 (same name base as another idno) and A-12 (outside `idno_pattern`)
+        accompany an accepted idno. Files waiting without an idno receive it.
+        `via`, `chars` and `duration_ms` only feed the journal.
+        """
+        idno = normalize_idno(text)
+        if not idno:
+            return []
+        previous = self.state.current_idno
+        if idno == previous:
+            self.journal.log("NAMING", "idno_confirmed", details={"idno": idno})
+            return [IdnoConfirmed(idno=idno)]
+        problem = idno_text_problem(idno)
+        if problem is not None:
+            return [self._name_refused(idno, NamingError(problem, code="idno"))]
+        naming = self.campaign.naming
+        taken = self._taken_names()
+        try:
+            next_name = self._name_for(idno, chart=False, taken=taken)
+        except NamingError as exc:
+            return [self._name_refused(idno, exc)]
+
+        self.state.current_idno = idno
+        for mark in self.state.file_marks.values():
+            if not mark.get("idno"):
+                mark["idno"] = idno
+        self._persist_state()
+        details: dict[str, object] = {
+            "idno": idno,
+            "previous": previous,
+            "via": via,
+            "chars": chars if chars is not None else len(text),
+        }
+        if duration_ms is not None:
+            details["duration_ms"] = duration_ms
+        self.journal.log("NAMING", "idno_set", details=details)
+        events: list[SessionEvent] = [IdnoChanged(idno=idno, previous=previous)]
+
+        if naming.idno_pattern and re.fullmatch(naming.idno_pattern, idno) is None:
+            self.journal.log(
+                "SYSTEM", "error", level="warn", details={"code": "A-12", "idno": idno}
+            )
+            events.append(
+                WarningEvent(code="A-12", details={"idno": idno, "pattern": naming.idno_pattern})
+            )
+        other = self._idno_with_same_base(idno)
+        if other is not None:
+            self.journal.log(
+                "SYSTEM",
+                "error",
+                level="warn",
+                details={"code": "A-11", "idno": idno, "other": other},
+            )
+            events.append(WarningEvent(code="A-11", details={"idno": idno, "other": other}))
+        existing = self._series_names_of(idno, taken)
+        if existing:
+            self.journal.log(
+                "NAMING",
+                "idno_known",
+                details={"idno": idno, "existing": existing, "next": next_name},
+            )
+            events.append(
+                WarningEvent(
+                    code="A-10",
+                    details={"idno": idno, "n": len(existing), "next": next_name},
+                )
+            )
+        return events
+
+    def _series_names_of(self, idno: str, taken: set[str]) -> list[str]:
+        """Names of the idno's series already there, chart excluded."""
+        naming = self.campaign.naming
+        base = name_base(idno, naming.build_transforms())
+        return series_names(naming.build_template(), base, taken)
+
+    def _idno_with_same_base(self, idno: str) -> str | None:
+        """Another idno of the inventory that gives the same name base (A-11)."""
+        transforms = self.campaign.naming.build_transforms()
+        base = name_base(idno, transforms).casefold()
+        for row in self.inventory.rows:
+            other = row.get(IDNO_COLUMN, "")
+            if other and other != idno and name_base(other, transforms).casefold() == base:
+                return other
+        return None
+
+    def idno_status(self) -> IdnoStatus:
+        """Current idno, the name the next file would get and what waits for an idno."""
+        self._require_idno_source()
+        idno = self.state.current_idno
+        waiting = tuple(p.name for p in self._pending_ingest) + tuple(
+            Path(p).name for p in self.state.pause_queue
+        )
+        next_name: str | None = None
+        problem: str | None = None
+        existing: tuple[str, ...] = ()
+        try:
+            if idno:
+                taken = self._taken_names()
+                try:
+                    next_name = self._name_for(idno, chart=False, taken=taken)
+                except NamingError as exc:
+                    problem = self._refusal_reason(exc)
+                existing = tuple(self._series_names_of(idno, taken))
+        except Exception:
+            get_logger().exception("idno naming: idno_status raised unexpectedly")
+            problem = "internal error, see LOGS/debug.log"
+        without = 0 if idno else len(waiting)
+        return IdnoStatus(
+            idno=idno,
+            next_name=next_name,
+            problem=problem,
+            existing=existing,
+            chart_armed=self.state.chart_armed,
+            waiting_files=waiting,
+            files_without_idno=without,
+        )
+
+    @_idno_guarded("chart_armed")
+    def set_chart_armed(self, armed: bool) -> list[SessionEvent]:
+        """Arms (or disarms) the colour-chart photo: the next detected file is the chart."""
+        if self.state.chart_armed == armed:
+            return []
+        self.state.chart_armed = armed
+        self._persist_state()
+        self.journal.log("NAMING", "chart_armed", details={"armed": armed})
+        return [ChartArmedChanged(armed=armed)]
+
+    # --- restart at 001 (idno) ----------------------------------------------
+
+    def _series_of(self, idno: str, taken: set[str]) -> list[str]:
+        """Every name of the idno's series: inventory rows of the idno, series names on
+        disk, and its chart name when it exists."""
+        naming = self.campaign.naming
+        transforms = naming.build_transforms()
+        found = {
+            row[self.inventory.name_column]
+            for row in self.inventory.rows
+            if row.get(IDNO_COLUMN, "") == idno
+        }
+        found.update(self._series_names_of(idno, taken))
+        try:
+            chart = render(
+                naming.build_chart_template(),
+                NamingContext(values={"idno": idno}),
+                transforms=transforms,
+            ).name
+        except NamingError:
+            chart = ""
+        if chart:
+            found.update(n for n in taken if fold_name(n) == fold_name(chart))
+        return sorted(found)
+
+    def _reset_refusal(self, idno: str, names: list[str]) -> str | None:
+        """Why the series cannot be restarted now (E-30), or `None`."""
+        if not idno:
+            return "no idno is set"
+        if not names:
+            return "this idno has no image yet"
+        folded = {fold_name(n) for n in names}
+        current = self.state.current_image
+        if (
+            current is not None
+            and current.state == "IN_REVIEW"
+            and fold_name(current.assigned_name) in folded
+        ):
+            return "an image of this series is under review"
+        waiting = [p.name for p in self._pending_ingest] + [
+            Path(p).name for p in self.state.pause_queue
+        ]
+        for file in waiting:
+            mark_idno = str((self.state.file_marks.get(file) or {}).get("idno") or "")
+            if mark_idno in ("", idno):
+                return "a file is waiting for this idno"
+        busy = {fold_name(e.name) for e in self.export_queue.to_state_entries()}
+        busy |= {fold_name(n) for n in self._awaiting_export}
+        if folded & busy:
+            return "exports of this series are not finished"
+        return None
+
+    def _refuse_reset(self, idno: str, reason: str) -> list[SessionEvent]:
+        self.journal.log(
+            "NAMING",
+            "series_reset",
+            level="warn",
+            details={"phase": "refused", "idno": idno, "reason": reason},
+        )
+        self.journal.log(
+            "SYSTEM",
+            "error",
+            level="warn",
+            details={"code": "E-30", "idno": idno, "message": reason},
+        )
+        return [WarningEvent(code="E-30", details={"idno": idno, "reason": reason})]
+
+    @_idno_guarded("series_reset")
+    def request_series_reset(self, now: float | None = None) -> list[SessionEvent]:
+        """First step of "Restart at 001" for the current idno: nothing moves yet.
+
+        Refused with E-30 while the image under review, a waiting file or an export
+        belongs to the series. Otherwise `SeriesResetRequested` (the banner asks for
+        confirmation); the request expires after `SERIES_RESET_CONFIRM_TIMEOUT_S`.
+        `now`: monotonic clock, injectable for tests.
+        """
+        idno = self.state.current_idno
+        names = self._series_of(idno, self._taken_names()) if idno else []
+        reason = self._reset_refusal(idno, names)
+        if reason is not None:
+            self._reset_request = None
+            return self._refuse_reset(idno, reason)
+        clock = time.monotonic() if now is None else now
+        self._reset_request = _SeriesResetRequest(idno, clock + SERIES_RESET_CONFIRM_TIMEOUT_S)
+        return [
+            SeriesResetRequested(
+                idno=idno, count=len(names), expires_in_s=SERIES_RESET_CONFIRM_TIMEOUT_S
+            )
+        ]
+
+    def cancel_series_reset(self) -> None:
+        """Drops a pending restart request (Cancel button)."""
+        self._reset_request = None
+
+    @_idno_guarded("series_reset")
+    def confirm_series_reset(self, now: float | None = None) -> list[SessionEvent]:
+        """Second step: moves the whole series of the current idno to `BACKUP/`.
+
+        Nothing happens without a live request for the current idno
+        (`SeriesResetExpired`). Conditions are checked again (E-30).
+        """
+        request, self._reset_request = self._reset_request, None
+        if request is None:
+            return []
+        clock = time.monotonic() if now is None else now
+        idno = self.state.current_idno
+        if clock > request.expires_at or request.idno != idno:
+            return [SeriesResetExpired(idno=request.idno)]
+        names = self._series_of(idno, self._taken_names())
+        reason = self._reset_refusal(idno, names)
+        if reason is not None:
+            return self._refuse_reset(idno, reason)
+        return self._perform_series_reset(idno, names)
+
+    def _perform_series_reset(self, idno: str, names: list[str]) -> list[SessionEvent]:
+        """Order that keeps a crash safe: per name, the inventory row goes (and the
+        inventory is saved) before its files move, so no `done` row is left without
+        its RAW. Files not moved by an interruption keep their name and show up again
+        as the series; repeating the action finishes the job."""
+        self.journal.log(
+            "NAMING", "series_reset", details={"phase": "start", "idno": idno, "names": names}
+        )
+        events: list[SessionEvent] = []
+        moved_names: list[str] = []
+        moved_files = 0
+        try:
+            for name in names:
+                self._remove_inventory_row(name, cause="series_reset", save_events=events)
+                files = self._backup_matching_files(name)
+                self._forget_positive_override(name)
+                self.journal.log(
+                    "NAMING",
+                    "series_reset",
+                    image=name,
+                    details={"phase": "moved", "idno": idno, "name": name, "files": files},
+                )
+                moved_names.append(name)
+                moved_files += len(files)
+        except Exception as exc:
+            get_logger().exception("idno naming: series restart interrupted")
+            self.journal.log(
+                "SYSTEM",
+                "error",
+                level="error",
+                details={
+                    "code": "E-29",
+                    "idno": idno,
+                    "moved": len(moved_names),
+                    "total": len(names),
+                    "error": f"{type(exc).__name__}: {exc}",
+                },
+                result="error",
+            )
+            self._persist_state()
+            events.append(
+                WarningEvent(
+                    code="E-29",
+                    details={"idno": idno, "n": len(moved_names), "m": len(names)},
+                )
+            )
+            return events
+
+        gone = {fold_name(n) for n in names}
+        self._session_history = [e for e in self._session_history if fold_name(e.name) not in gone]
+        for name in names:
+            self._exports_ready.discard(name)
+            self._awaiting_export.discard(name)
+        self.journal.log(
+            "NAMING",
+            "series_reset",
+            details={"phase": "done", "idno": idno, "names": names, "files": moved_files},
+        )
+        self._persist_state()
+        events.append(SeriesResetDone(idno=idno, names=tuple(names), files=moved_files))
+        return events
+
+    def _remove_inventory_row(
+        self, name: str, *, cause: str, save_events: list[SessionEvent] | None = None
+    ) -> bool:
+        """Removes the row of `name` (idno campaigns: reject, restart, rename conflict).
+
+        With `save_events`, the inventory is saved right away; if it cannot be
+        (modified by another program), the row is put back and an error is raised so
+        that nothing else moves.
+        """
+        row = self.inventory.row(name)
+        if row is None:
+            return False
+        index = self.inventory.rows.index(row)
+        self.inventory.remove_row(name)
+        self.state.csv_cursor = self.inventory.cursor
+        if save_events is not None:
+            saved = self._save_inventory()
+            if saved or self._csv_write_suspended:
+                self.inventory.rows.insert(index, row)
+                save_events.extend(saved)
+                raise OSError("inventory.csv could not be saved")
+        self.journal.log("CSV", "row_removed", image=name, details={"name": name, "cause": cause})
+        return True
+
+    def _forget_positive_override(self, name: str) -> None:
+        """Drops a manual print override: it belonged to the image that left the name."""
+        if name in load_positive_overrides(self.paths, self.fs):
+            write_positive_override(self.paths, self.fs, name, None)
+
     # --- pause -----------------------------------------------------------------
 
     def pause(self) -> None:
@@ -2046,7 +2712,9 @@ class CaptureSession:
         for path in candidates:
             if path.name in known_ignored:
                 continue
-            if path.name in process:
+            if path.name in process or path.name in self.state.file_marks:
+                # A marked file was detected before the last shutdown and never
+                # ingested (waiting for an idno): it is processed, not ignored.
                 to_seed.append(path)
                 continue
             try:
@@ -2062,6 +2730,11 @@ class CaptureSession:
 
         if to_seed:
             self.monitor.seed(to_seed)
+        if self._by_idno and self.state.file_marks:
+            present = {p.name for p in candidates}
+            self.state.file_marks = {
+                name: mark for name, mark in self.state.file_marks.items() if name in present
+            }
         self._persist_state()
         return events
 
@@ -2136,7 +2809,7 @@ class CaptureSession:
             not self._pending_ingest
             and self._conflict is None
             and self.state.current_image is None
-            and self.inventory.is_exhausted()
+            and (self._by_idno or self.inventory.is_exhausted())
         )
 
     # --- persistence -------------------------------------------------------

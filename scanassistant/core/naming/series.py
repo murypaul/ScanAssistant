@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+import unicodedata
+from collections.abc import Iterable, Sequence
 
 from .context import NamingContext
-from .engine import render
+from .engine import NamingEngine, render
+from .errors import NameValidationError, NamingError
 from .template import CounterToken, FieldToken, Literal, NamingTemplate
 from .transforms import CharTransform
+from .validation import NameRules
 
 IDNO_FIELD = "idno"
 
@@ -60,3 +63,72 @@ def is_series_name(template: NamingTemplate, base: str, name: str) -> bool:
         int(match.group(f"n{i}")) >= template.counter_config(i).start
         for i in range(template.counter_count)
     )
+
+
+FREE_NUMBER_CEILING = 100000
+MAX_IDNO_LENGTH = 100
+
+
+def first_free_name(
+    template: NamingTemplate,
+    transforms: Sequence[CharTransform],
+    rules: NameRules,
+    idno: str,
+    taken: Iterable[str],
+    *,
+    ceiling: int = FREE_NUMBER_CEILING,
+) -> str:
+    """Plus petit nom libre de la série de `idno`, trous compris.
+
+    Part du compteur de départ et avance tant que le seul défaut du nom est
+    `duplicate` (pris dans `taken`, sans tenir compte de la casse). Tout autre
+    défaut lève `NameValidationError`, une erreur de formule lève `NamingError` ;
+    au-delà de `ceiling` numéros essayés : `NamingError` de code `no_free_number`.
+    """
+    engine = NamingEngine(template, transforms=transforms, rules=rules, existing=taken)
+    context = NamingContext(values={IDNO_FIELD: idno})
+    start = template.counter_config(0).start
+    for number in range(start, start + ceiling + 1):
+        engine.state = engine.state.with_next(0, number)
+        check = engine.check(context)
+        if check.error is not None:
+            raise check.error
+        if not check.problems:
+            return check.name
+        if any(problem.code != "duplicate" for problem in check.problems):
+            raise NameValidationError(check.name, check.problems)
+    raise NamingError(
+        f"No free number within {ceiling} tries for {name_base(idno, transforms)!r}",
+        code="no_free_number",
+    )
+
+
+def chart_name(
+    template: NamingTemplate,
+    transforms: Sequence[CharTransform],
+    rules: NameRules,
+    idno: str,
+    taken: Iterable[str],
+) -> str:
+    """Nom de la photo de charte de `idno` ; `NameValidationError` s'il est refusé ou pris."""
+    engine = NamingEngine(template, transforms=transforms, rules=rules, existing=taken)
+    return engine.commit(NamingContext(values={IDNO_FIELD: idno}))
+
+
+def series_names(template: NamingTemplate, base: str, names: Iterable[str]) -> list[str]:
+    """Les noms de `names` qui sont des noms de série de `base`, triés."""
+    return sorted({n for n in names if is_series_name(template, base, n)})
+
+
+def idno_text_problem(idno: str) -> str | None:
+    """Raison du refus d'un idno déjà rogné et normalisé NFC, ou `None`."""
+    if any(unicodedata.category(c) == "Cc" for c in idno):
+        return "the idno contains control characters"
+    if len(idno) > MAX_IDNO_LENGTH:
+        return f"the idno is longer than {MAX_IDNO_LENGTH} characters"
+    return None
+
+
+def normalize_idno(text: str) -> str:
+    """Idno saisi ou lu : NFC puis espaces de bord retirés."""
+    return unicodedata.normalize("NFC", text).strip()

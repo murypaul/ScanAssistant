@@ -580,5 +580,25 @@ STRINGS: dict[str, str] = {
         "The image itself is exported. See the event log (METADATA/missing) for the "
         "cause, then re-export this image."
     ),
+    "error.E-27": (
+        "{file} is waiting for an idno. Nothing was lost. "
+        "Scan the label or press F2 and type the idno."
+    ),
+    "error.E-28": (
+        "Cannot build a name for idno {idno}: {reason}. Edit the idno or the naming settings."
+    ),
+    "error.E-29": (
+        "Restarting {idno} at 001 was interrupted: {n} of {m} images were moved to BACKUP. "
+        "Nothing was lost. Repeat the restart to finish."
+    ),
+    "error.E-30": (
+        "Cannot restart {idno} now: {reason}. "
+        "Finalize the current image or wait for the exports, then try again."
+    ),
+    "error.A-10": "Idno {idno} already has {n} image(s). New images continue at {next}.",
+    "error.A-11": (
+        "Idno {idno} gives the same name as {other}. Check the character transformations."
+    ),
+    "error.A-12": "Idno {idno} does not match the expected pattern {pattern}.",
     "error.generic": "Internal error — see LOGS/debug.log.",
 }

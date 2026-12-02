@@ -118,6 +118,53 @@ class ImageErrored:
     message: str
 
 
+@dataclass(frozen=True)
+class IdnoChanged:
+    """A new idno was accepted (`CaptureSession.set_idno`): it names the files detected next."""
+
+    idno: str
+    previous: str
+
+
+@dataclass(frozen=True)
+class IdnoConfirmed:
+    """The idno read again is the current one: nothing changed (double reading)."""
+
+    idno: str
+
+
+@dataclass(frozen=True)
+class ChartArmedChanged:
+    """The next detected file is (or is no longer) a colour-chart photo."""
+
+    armed: bool
+
+
+@dataclass(frozen=True)
+class SeriesResetRequested:
+    """Restart at 001 asked for `idno`; waits for confirm or cancel (`CaptureSession`)."""
+
+    idno: str
+    count: int  # images of the series (chart included) that would go to BACKUP
+    expires_in_s: float
+
+
+@dataclass(frozen=True)
+class SeriesResetExpired:
+    """The restart request was not confirmed in time, or no longer matches the current idno."""
+
+    idno: str
+
+
+@dataclass(frozen=True)
+class SeriesResetDone:
+    """The series of `idno` is in BACKUP: numbering restarts at the counter start."""
+
+    idno: str
+    names: tuple[str, ...]
+    files: int
+
+
 SessionEvent = (
     ImageDetected
     | ImageStabilized
@@ -134,4 +181,10 @@ SessionEvent = (
     | CriticalError
     | CriticalResolved
     | ImageErrored
+    | IdnoChanged
+    | IdnoConfirmed
+    | ChartArmedChanged
+    | SeriesResetRequested
+    | SeriesResetExpired
+    | SeriesResetDone
 )

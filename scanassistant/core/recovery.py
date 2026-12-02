@@ -42,6 +42,20 @@ def read_journal_entries(paths: CampaignPaths, fs: FileSystem) -> list[dict]:
     return entries
 
 
+def _entries_of_current_image(own_entries: list[dict]) -> list[dict]:
+    """Entries of a name since its last attribution.
+
+    A name is reused (rejected then shot again, series restarted): frame and
+    rotation of the previous image must not leak into the new one. The last
+    `NAMING/assigned` (or `NAMING/renamed` onto the name) opens the current image.
+    """
+    start = 0
+    for index, entry in enumerate(own_entries):
+        if entry.get("type") == "NAMING" and entry.get("action") in ("assigned", "renamed"):
+            start = index
+    return own_entries[start:]
+
+
 def rebuild_export_context(
     name: str,
     paths: CampaignPaths,
@@ -70,9 +84,9 @@ def rebuild_export_context(
         return None
     raw_path = raw_candidates[0]
 
-    own_entries = [
-        e for e in (entries or read_journal_entries(paths, fs)) if e.get("image") == name
-    ]
+    own_entries = _entries_of_current_image(
+        [e for e in (entries or read_journal_entries(paths, fs)) if e.get("image") == name]
+    )
 
     source_file = ""
     rotation_deg = 0
