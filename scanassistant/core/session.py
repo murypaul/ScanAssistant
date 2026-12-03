@@ -1629,6 +1629,7 @@ class CaptureSession:
             self.fs.rename(old_sidecar, self.paths.raw_dir / f"{new_name}.xmp")
 
         renamed_outputs = self._rename_derivatives(old_name, new_name)
+        print_override_moved = self._move_positive_override(old_name, new_name)
 
         if self._by_idno:
             # The row follows the image under its new name; `idno` and `kind`
@@ -1691,6 +1692,8 @@ class CaptureSession:
             "outputs_renamed": renamed_outputs,
             "cancelled_tasks": [c.kind for c in cancelled],
         }
+        if print_override_moved:
+            renamed_details["print_override_moved"] = True
         if self._by_idno:
             renamed_details["source_file"] = current.source_file
             row = self.inventory.row(new_name)
@@ -2513,6 +2516,17 @@ class CaptureSession:
         """Drops a manual print override: it belonged to the image that left the name."""
         if name in load_positive_overrides(self.paths, self.fs):
             write_positive_override(self.paths, self.fs, name, None)
+
+    def _move_positive_override(self, old_name: str, new_name: str) -> bool:
+        """Moves a manual print override with its image to its new name, so the next
+        image taking `old_name` does not inherit it. Written under the new name before
+        the old one is dropped: an interruption leaves a duplicate, never a loss."""
+        override = load_positive_overrides(self.paths, self.fs).get(old_name)
+        if override is None:
+            return False
+        write_positive_override(self.paths, self.fs, new_name, override)
+        write_positive_override(self.paths, self.fs, old_name, None)
+        return True
 
     # --- pause -----------------------------------------------------------------
 
