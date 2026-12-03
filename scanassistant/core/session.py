@@ -1665,17 +1665,19 @@ class CaptureSession:
         if exports_were_ready:
             self._exports_ready.add(new_name)
 
-        self.journal.log(
-            "NAMING",
-            "renamed",
-            image=new_name,
-            details={
-                "old": old_name,
-                "new": new_name,
-                "outputs_renamed": renamed_outputs,
-                "cancelled_tasks": [c.kind for c in cancelled],
-            },
-        )
+        renamed_details: dict[str, object] = {
+            "old": old_name,
+            "new": new_name,
+            "outputs_renamed": renamed_outputs,
+            "cancelled_tasks": [c.kind for c in cancelled],
+        }
+        if self._by_idno:
+            renamed_details["source_file"] = current.source_file
+            row = self.inventory.row(new_name)
+            renamed_details["idno"] = (row or {}).get(IDNO_COLUMN, "")
+            if (row or {}).get(KIND_COLUMN) == _CHART_KIND:
+                renamed_details["kind"] = _CHART_KIND
+        self.journal.log("NAMING", "renamed", image=new_name, details=renamed_details)
         events.append(ImageRenamed(old=old_name, new=new_name))
 
         events.extend(self._save_inventory())
