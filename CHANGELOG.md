@@ -49,7 +49,7 @@
 
 **Exports & Metadata**
 - The idno exactly as typed or scanned is written to the XMP field
-  `AOSourceInvNo` of the TIFF, JPEG master and JPEG positive files and of
+  `AOSourceInvNo` (exiftool: `ArtworkSourceInventoryNo`) of the TIFF, JPEG master and JPEG positive files and of
   the RAW sidecar.
 
 **Preferences & Shortcuts**

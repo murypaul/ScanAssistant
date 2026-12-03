@@ -213,7 +213,7 @@ revue ou en cours d'export : la valider ou attendre, puis réessayer. Si
 elle est interrompue, la répéter pour la terminer.
 
 L'idno brut, tel que saisi ou lu, est écrit dans le champ XMP
-`AOSourceInvNo` des fichiers TIFF, JPEG maître et JPEG positif et du
+`AOSourceInvNo` (affiché par exiftool sous le nom `ArtworkSourceInventoryNo`) des fichiers TIFF, JPEG maître et JPEG positif et du
 sidecar du RAW.
 
 ## Raccourcis clavier

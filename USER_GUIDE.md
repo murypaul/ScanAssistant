@@ -199,7 +199,7 @@ series is in review or still being exported — finalize it or wait, then
 try again. If it is interrupted, repeat it to finish.
 
 The raw idno, exactly as typed or scanned, is written to the XMP field
-`AOSourceInvNo` of the TIFF, JPEG master and JPEG positive files and of the
+`AOSourceInvNo` (shown by exiftool as `ArtworkSourceInventoryNo`) of the TIFF, JPEG master and JPEG positive files and of the
 RAW sidecar.
 
 ## Keyboard shortcuts
