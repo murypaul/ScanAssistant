@@ -39,9 +39,12 @@ Depuis l'écran d'accueil, **New campaign** ouvre un assistant en plusieurs
 2. **Dossiers** — emplacement de la campagne, et quel dossier surveiller
    pour les fichiers entrants (les fichiers qui y sont déposés sont
    déplacés dans la campagne une fois vérifiés).
-3. **CSV** — choisir le fichier d'inventaire ; l'application détecte son
-   format et vous demande de confirmer quelle colonne contient les noms,
-   avec un aperçu et un rapport de validation avant l'import.
+3. **Naming** : choisir d'où viennent les noms des images. **CSV list** :
+   choisir le fichier d'inventaire ; l'application détecte son format et
+   vous demande de confirmer quelle colonne contient les noms, avec un
+   aperçu et un rapport de validation avant l'import. **Idno labels** :
+   aucun fichier nécessaire, chaque série est nommée d'après l'idno lu sur
+   son étiquette, voir [Nommage par idno](#nommage-par-idno).
 4. **Prise de vue et recadrage** — orientation par défaut, mode de
    dimensions de sortie, marges, recadrage automatique activé ou non.
    C'est aussi ici que se choisit le **mode de capture** : *Full
@@ -65,8 +68,9 @@ Depuis l'écran d'accueil, **New campaign** ouvre un assistant en plusieurs
 Il s'ouvre en dehors du mode capture. Un bouton **Start capture** reste
 visible en permanence sous les onglets — plus rapide à atteindre que
 le menu ou le raccourci clavier. Onglets : **Summary**, **Folders**,
-**Capture**, **Framing**, **Exports**, **Metadata**, **CSV** (table de
-l'inventaire, avec recherche, filtre par statut, positionnement du
+**Capture**, **Framing**, **Exports**, **Metadata**, **CSV** (appelé
+**Images** pour une campagne idno, où il liste une ligne par image prise ;
+table de l'inventaire, avec recherche, filtre par statut, positionnement du
 curseur sur une ligne `todo`, ou clic droit sur une ligne `done` pour
 **Redo this image…** — la remet en attente d'une nouvelle prise sous le
 même nom, sans toucher aux fichiers déjà produits tant que la nouvelle
@@ -91,6 +95,10 @@ sont jamais supprimés — ils sont déplacés dans un dossier horodaté sous
 `BACKUP/`, de sorte que le dossier RAW redevienne vide et prêt pour de
 nouvelles prises sous les mêmes noms, sans jamais rien perdre. Les
 paramètres de la campagne eux-mêmes ne sont pas touchés.
+
+Pour une campagne idno, les réglages de nommage se trouvent dans l'onglet
+**Capture**, sous **Names from idno labels** ; ils sont en lecture seule
+pendant une capture.
 
 ## Mode capture
 
@@ -145,6 +153,69 @@ pour classer cette image sous ce nom, sans avoir à ajouter de ligne au
 CSV. Échap laisse l'image en attente ; le champ se rouvre à la prochaine
 tentative de capture.
 
+## Nommage par idno
+
+Une campagne idno n'a pas de liste CSV : les images sont nommées d'après
+l'**idno** (numéro d'inventaire) de l'objet photographié, lu sur son
+étiquette. Choisir **Idno labels** à l'étape **Naming** de l'assistant de
+nouvelle campagne. Les réglages, tous accompagnés d'un aperçu en direct
+des noms obtenus sur un **Example idno** :
+
+- **Name formula** : doit contenir `{idno}` et un seul compteur fait de
+  signes `#` ; par défaut `{idno}-###`, qui donne `2024_5_4-001`,
+  `2024_5_4-002`...
+- **First number** de la série.
+- **Character replacements** : par défaut, un `.` dans l'idno devient `_`.
+- **Expected idno pattern** : expression régulière facultative. Un idno qui
+  ne la respecte pas déclenche seulement un avertissement ; il est
+  accepté.
+- **Colour chart name** : par défaut `{idno}-000`, sans compteur.
+
+Sur l'écran de capture, un **champ idno** se trouve à côté du nom de
+l'image. Une douchette de codes-barres ou DataMatrix en mode clavier y
+tape simplement l'idno suivi d'Entrée ; on peut aussi appuyer sur `F2` et
+le taper. Entrée valide l'idno et **ne** valide **pas** l'image courante ;
+Échap remet l'idno précédent et n'arrête pas la capture. Sous le champ,
+**Next name** affiche le nom que recevra la prochaine image.
+
+- Chaque image prend l'idno en vigueur au moment de son arrivée : changer
+  d'idno pendant qu'un fichier attend ne change pas ce fichier.
+- Un fichier qui arrive avant toute saisie d'idno reste intact dans le
+  dossier surveillé, le bandeau demande l'idno, et le fichier est nommé
+  dès qu'on le saisit. Rien n'est perdu pendant l'attente.
+- Un idno qui a déjà des images continue au premier numéro libre, et le
+  bandeau indique combien d'images il compte déjà. Lire deux fois la même
+  étiquette ne change rien.
+- Un nom impossible à construire (à cause de la formule, par exemple)
+  laisse l'image en attente et le bandeau en donne la raison ; modifier
+  l'idno ou les réglages de nommage.
+- Une photo prise sous le mauvais idno se rejette (`R`) ; saisir le bon
+  idno et reprendre la photo. **Capture > Rename current image…**
+  fonctionne toujours et conserve l'idno de l'objet photographié.
+
+**Charte de couleurs.** Appuyer sur le bouton **Chart** (ou **Capture >
+Mark the next photo as a colour chart**) avant la première photo d'une
+série : la photo suivante est nommée `{idno}-000`, ne prend aucun numéro
+de la série, et est marquée `colour-chart` dans ses métadonnées. Appuyer
+de nouveau sur le bouton ou sur Échap pour la désarmer. C'est facultatif
+et aucune touche n'est attribuée par défaut (en choisir une dans les
+préférences si besoin).
+
+**Remise à 001.** Quand un idno a déjà des images, le bandeau propose
+**Restart at 001** ; la même action est dans **Capture > Restart
+numbering of the current idno**. Elle demande, dans le bandeau,
+« Restart ... at 001? n image(s) with all their files go to BACKUP. » :
+appuyer sur **Confirm restart** (ou **Cancel** ; la demande expire après
+30 secondes, et Entrée ne confirme pas). L'ancienne série, charte
+comprise, part dans `BACKUP/` et l'image suivante redevient `-001` ; rien
+n'est supprimé. L'action est refusée tant qu'une image de la série est en
+revue ou en cours d'export : la valider ou attendre, puis réessayer. Si
+elle est interrompue, la répéter pour la terminer.
+
+L'idno brut, tel que saisi ou lu, est écrit dans le champ XMP
+`AOSourceInvNo` des fichiers TIFF, JPEG maître et JPEG positif et du
+sidecar du RAW.
+
 ## Raccourcis clavier
 
 Tout ce qui suit se fait sans toucher la souris, qui reste disponible à
@@ -176,6 +247,8 @@ actif à la fois.
 | W | Choisir la balance des blancs sur un point neutre de l'aperçu (cliquer après avoir appuyé sur W) — s'applique au reste de la séance, aperçu et exports ; Échap annule |
 | F11 | Plein écran |
 | Échap | Arrêter la capture (retour à la préparation ; les exports continuent) |
+| F2 | Mettre le focus sur le champ idno et sélectionner son texte (campagnes idno seulement ; Entrée valide, Échap remet l'idno précédent) |
+| (aucune) | Marquer la prochaine photo comme charte de couleurs (campagnes idno seulement ; non attribuée par défaut, à choisir dans les préférences) |
 
 ### Ajuster le cadre
 

@@ -35,9 +35,12 @@ From the home screen, **New campaign** opens a short wizard:
 2. **Folders** — where the campaign lives, and which folder to watch for
    incoming files (files dropped there get moved into the campaign once
    verified).
-3. **CSV** — pick the inventory file; the app detects its dialect and lets
+3. **Naming** — choose where the names of the images come from. **CSV
+   list**: pick the inventory file; the app detects its dialect and lets
    you confirm which column holds the names, with a preview and a
-   validation report before anything is imported.
+   validation report before anything is imported. **Idno labels**: no
+   file is needed, each series is named after the idno read on its label
+   — see [Naming by idno](#naming-by-idno).
 4. **Capture & framing** — default orientation, output size mode, margins,
    whether automatic framing is on. Also where you pick the **capture
    mode**: *Full processing* (the workflow this guide describes) or
@@ -59,7 +62,8 @@ From the home screen, **New campaign** opens a short wizard:
 Opened outside capture mode. A **Start capture** button sits below the
 tabs at all times — faster to reach than the menu or the shortcut.
 Tabs: **Summary**, **Folders**, **Capture**, **Framing**, **Exports**,
-**Metadata**, **CSV** (a table of the inventory — search, filter by
+**Metadata**, **CSV** (called **Images** for an idno campaign, where it
+lists one row per image taken; a table of the inventory — search, filter by
 status, jump the cursor to a `todo` row, or right-click a `done` row and
 choose **Redo this image…** to send it back to waiting for a fresh
 capture under the same name — nothing already produced for it is touched
@@ -75,6 +79,9 @@ with a shortcut to the log folder).
 
 Every setting change is applied and saved immediately — there's no separate
 save step.
+
+For an idno campaign, the naming settings sit in the **Capture** tab under
+**Names from idno labels**; they are read-only while a capture is running.
 
 The **Summary** tab has a **Reset campaign…** button (confirmation
 required) to start the campaign over: every row goes back to todo, the
@@ -135,6 +142,66 @@ screen — type a name and press Enter to file that image under it, no
 need to add a row to the CSV and wait. Escape leaves it stuck waiting;
 it reopens on the next capture attempt.
 
+## Naming by idno
+
+An idno campaign has no CSV list: images are named after the **idno**
+(inventory number) of the object photographed, read from its label. Pick
+**Idno labels** in the **Naming** step of the new campaign wizard. The
+settings, all with a live preview of the resulting names on an **Example
+idno**:
+
+- **Name formula** — must contain `{idno}` and exactly one counter made of
+  `#` signs; default `{idno}-###`, which gives `2024_5_4-001`,
+  `2024_5_4-002`…
+- **First number** of the series.
+- **Character replacements** — by default a `.` in the idno becomes `_`.
+- **Expected idno pattern** — optional regular expression. An idno that
+  does not match only raises a warning; it is accepted.
+- **Colour chart name** — default `{idno}-000`, no counter.
+
+On the capture screen, an **idno field** sits next to the image name. A
+barcode or DataMatrix reader in keyboard mode simply types the idno into it
+followed by Enter; you can also press `F2` and type it. Enter validates
+the idno and does **not** accept the current image; Esc puts back the
+previous idno and does not stop the capture. Under the field, **Next
+name** shows the name the next image will get.
+
+- Each image takes the idno that was current when it arrived: changing the
+  idno while a file waits does not change that file.
+- A file that arrives before any idno was entered stays untouched in the
+  watched folder, the banner asks for the idno, and the file is named as
+  soon as you enter it. Nothing is lost while it waits.
+- An idno that already has images continues at the first free number, and
+  the banner tells how many images it already has. Scanning the same
+  label twice changes nothing.
+- A name that cannot be built (for example because of the formula) leaves
+  the image waiting and says why in the banner; edit the idno or the
+  naming settings.
+- A photo taken under the wrong idno is rejected (`R`); enter the right
+  idno and shoot again. **Capture ▸ Rename current image…** still
+  works and keeps the idno of the object photographed.
+
+**Colour chart.** Press the **Chart** button (or **Capture ▸ Mark the next
+photo as a colour chart**) before the first photo of a series: the next
+photo is named `{idno}-000`, takes no number of the series, and is marked
+`colour-chart` in its metadata. Press the button again or Esc to disarm.
+It is optional and has no default key (assign one in Preferences if you
+want).
+
+**Restart at 001.** When an idno already has images, the banner offers
+**Restart at 001**; the same action is in **Capture ▸ Restart numbering
+of the current idno**. Pressing it asks, in the banner, "Restart … at 001?
+n image(s) with all their files go to BACKUP." — press **Confirm restart**
+(or **Cancel**; it expires after 30 seconds, and Enter does not confirm).
+The old series, colour chart included, goes to `BACKUP/` and the next image
+is `-001` again; nothing is deleted. It is refused while an image of the
+series is in review or still being exported — finalize it or wait, then
+try again. If it is interrupted, repeat it to finish.
+
+The raw idno, exactly as typed or scanned, is written to the XMP field
+`AOSourceInvNo` of the TIFF, JPEG master and JPEG positive files and of the
+RAW sidecar.
+
 ## Keyboard shortcuts
 
 Everything below works without touching the mouse; the mouse remains
@@ -163,6 +230,8 @@ a time.
 | Space | Trigger a remote capture (tethered camera only, see [Tethered capture](#tethered-capture-live-view--remote-trigger) below) |
 | L | Toggle live view on/off (tethered camera only) |
 | W | Pick white balance from a neutral point in the preview (click after pressing W) — applies to the rest of the session, both the preview and the exports; Esc cancels |
+| F2 | Focus the idno field and select its text (idno campaigns only; Enter validates, Esc puts back the previous idno) |
+| (none) | Mark the next photo as a colour chart (idno campaigns only; unassigned by default, set it in Preferences) |
 | F11 | Full screen |
 | Esc | Stop capture (returns to preparation; exports keep processing) |
 

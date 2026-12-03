@@ -16,7 +16,8 @@ flat objects) run by a single operator over long, interruptible sessions.
 - **Folder watching** — detects new RAW files as soon as the camera/transfer
   tool writes them, waits for the copy to finish, then ingests them.
 - **Verified ingest & renaming** — each file is moved (never copied twice)
-  and renamed against the next entry of a CSV inventory, with integrity
+  and renamed against the next entry of a CSV inventory, or after the idno
+  (inventory number) typed or scanned from a label, with integrity
   verification and full traceability back to the original filename.
 - **Automatic framing** — OpenCV-based crop detection with a confidence
   score (reliable / needs review / impossible), plus fast manual correction.
@@ -173,7 +174,8 @@ et interruptibles.
   l'appareil ou l'outil de transfert les écrit, attend la fin de la copie,
   puis les ingère.
 - **Ingestion vérifiée et renommage** — chaque fichier est déplacé (jamais
-  dupliqué) et renommé selon la prochaine entrée d'un inventaire CSV, avec
+  dupliqué) et renommé selon la prochaine entrée d'un inventaire CSV, ou
+  d'après l'idno (numéro d'inventaire) saisi ou lu sur une étiquette, avec
   vérification d'intégrité et traçabilité complète vers le nom d'origine.
 - **Recadrage automatique** — détection du cadre par OpenCV avec un score
   de confiance (fiable / à vérifier / impossible), et correction manuelle

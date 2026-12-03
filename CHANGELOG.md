@@ -1,5 +1,78 @@
 # Changelog
 
+## 1.23.0 — 2026-12-03
+
+### New / Changed
+**Project & Campaign**
+- New kind of campaign: images named after an idno (an inventory number)
+  instead of an ordered CSV list. The new campaign wizard's third step is
+  now **Naming** and offers **CSV list** (the existing workflow, unchanged)
+  or **Idno labels**. With idno labels no CSV file is needed: each series
+  is named from the idno read on its label, with the formula `{idno}-###`
+  by default (for example `2024_5_4-001`, `2024_5_4-002`), a first number,
+  optional character replacements (a `.` becomes `_` by default), an
+  optional pattern the idno is expected to match, and an example idno that
+  previews the resulting names.
+- The naming settings of an idno campaign are editable on the project
+  screen (**Capture** tab, **Names from idno labels**) and locked while a
+  capture runs. The **CSV** tab becomes **Images** and lists one row per
+  image taken.
+
+**Capture**
+- Idno field on the capture screen of an idno campaign: scan the label with
+  a barcode or DataMatrix reader in keyboard mode, or press `F2` and type
+  the idno, then Enter. The reader needs no setup beyond sending the text
+  followed by Enter. Enter in the field validates the idno without
+  finalizing the current image, Esc restores the previous idno and gives
+  the focus back without stopping the capture, and the field never
+  triggers a shortcut. Below it, **Next name** shows the name the next
+  image will get.
+- An image is given the idno that was current when it arrived, so changing
+  the idno while a file waits does not affect that file. A file that
+  arrives before any idno was entered waits, untouched in the watched
+  folder, with a banner asking for the idno; it is named as soon as the
+  idno is entered.
+- An idno that already has images continues at the first free number and
+  the banner says so; scanning the same label twice changes nothing.
+- Colour chart photo: the **Chart** button (also **Capture ▸ Mark the next
+  photo as a colour chart**) makes the next photo a colour chart, named
+  `{idno}-000` without using a number of the series, and marked
+  `colour-chart` in its metadata. Pressing the button again or Esc
+  disarms it.
+- Restart at 001: from the banner (**Restart at 001**) or **Capture ▸
+  Restart numbering of the current idno**, the series of the current idno
+  goes back to `-001`. The images of the old series, with all their files,
+  go to `BACKUP/` after you press **Confirm restart** in the banner (it
+  expires after 30 seconds, Enter does not confirm). The restart is
+  refused while an image of the series is in review or still being
+  exported.
+
+**Exports & Metadata**
+- The idno exactly as typed or scanned is written to the XMP field
+  `AOSourceInvNo` of the TIFF, JPEG master and JPEG positive files and of
+  the RAW sidecar.
+
+**Preferences & Shortcuts**
+- New shortcuts in **File ▸ Preferences ▸ Shortcuts**: `F2` to focus the
+  idno field, and a shortcut (unassigned by default) to mark the next
+  photo as a colour chart. If you had already assigned `F2` to another
+  action, your choice is kept and the idno field shortcut is left
+  unassigned until you pick another key.
+
+### Bug Fixes
+**Project & Campaign**
+- After a crash, an image that had been renamed by hand now gets its
+  frame, rotation and idno back when the exports are rebuilt.
+- Moving a second `_OLD` file of the same name to `BACKUP/` (name
+  conflict, option to rename the existing file) no longer fails: the file
+  moved later gets a numeric suffix (`__2`). The same applies to a restart
+  at 001 repeated within the same second.
+- A manual print adjustment no longer carries over to a new image when the
+  old one is replaced or renamed aside because of a name conflict.
+- After you rename the current image by hand, its manual print adjustment
+  now follows it to the new name, so the next image that takes the old
+  name no longer starts with it.
+
 ## 1.22.6 — 2026-11-26
 
 ### New / Changed
