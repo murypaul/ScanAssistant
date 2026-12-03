@@ -637,7 +637,7 @@ STRINGS: dict[str, str] = {
         "2024_5_4-001, 2024_5_4-002. No CSV file is needed."
     ),
     "naming.locked_hint": "Naming settings cannot change during capture.",
-    "capture.idno_placeholder": "Scan the label or type the idno",
+    "capture.idno_placeholder": "Scan the label or press {shortcut} to type",
     "capture.idno_tooltip": "Idno of the object photographed next (press {shortcut} to type it)",
     "capture.idno_next_name": "Next name: {name}",
     "capture.idno_next_waiting": "Next name: (waiting for an idno)",

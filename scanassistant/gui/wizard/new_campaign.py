@@ -15,7 +15,7 @@ from __future__ import annotations
 import copy
 from pathlib import Path
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import QTimer, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -652,6 +652,16 @@ class NewCampaignWizard(QWizard):
         self.result_campaign: CreatedCampaign | None = None
         self._template: Campaign | None = None
         self.identity_page.template_loaded.connect(self._apply_template)
+        # The window keeps its opening size when a page needs more room (idno settings),
+        # which squeezes the page: grow it to what the current page asks for.
+        self.currentIdChanged.connect(self._fit_to_page)
+        self.naming_page.source_combo.currentIndexChanged.connect(self._fit_to_page)
+
+    def _fit_to_page(self, *_args: object) -> None:
+        QTimer.singleShot(0, self._grow_to_hint)
+
+    def _grow_to_hint(self) -> None:
+        self.resize(self.size().expandedTo(self.sizeHint()))
 
     @property
     def csv_page(self) -> NamingPage:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import cast
 
 from PySide6.QtGui import QColor, QPalette
@@ -28,6 +29,7 @@ ACCENT_WARNING_BG = "#3a2f1f"  # dark amber banner
 ACCENT_CRITICAL_BG = "#3a231f"  # dark red banner
 
 _MIN_TARGET_PX = 32
+_RESOURCES_DIR = Path(__file__).resolve().parent.parent / "resources"
 
 # ui.brightness: dims text/surfaces uniformly — never the preview
 # (PREVIEW_BACKGROUND is never passed to _scaled) nor the semantic accent
@@ -104,6 +106,32 @@ def _build_qss(brightness: str) -> str:
         padding: 4px;
         selection-background-color: {ACCENT};
         selection-color: {background};
+    }}
+    QSpinBox, QDoubleSpinBox {{
+        padding-right: 26px;
+    }}
+    QSpinBox::up-button, QDoubleSpinBox::up-button {{
+        subcontrol-origin: border;
+        subcontrol-position: top right;
+        width: 22px;
+        border-left: 1px solid {border_strong};
+        border-bottom: 1px solid {border};
+    }}
+    QSpinBox::down-button, QDoubleSpinBox::down-button {{
+        subcontrol-origin: border;
+        subcontrol-position: bottom right;
+        width: 22px;
+        border-left: 1px solid {border_strong};
+    }}
+    QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {{
+        image: url({_RESOURCES_DIR.joinpath("spin_up.png").as_posix()});
+        width: 10px;
+        height: 6px;
+    }}
+    QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{
+        image: url({_RESOURCES_DIR.joinpath("spin_down.png").as_posix()});
+        width: 10px;
+        height: 6px;
     }}
     QListView, QTreeView, QTableView {{
         background-color: {surface};
@@ -261,6 +289,9 @@ def _build_qss(brightness: str) -> str:
     QWidget[role="warning-bar"] {{
         background-color: {warning_bg};
     }}
+    QWidget[role="warning-bar"] QLabel {{
+        background-color: transparent;
+    }}
     QPushButton[role="warning-banner-action"] {{
         background-color: {warning_bg};
         color: {text_primary};
@@ -270,11 +301,12 @@ def _build_qss(brightness: str) -> str:
         margin: 4px;
     }}
     QLineEdit[role="idno"] {{
-        font-size: 20pt;
-        font-weight: bold;
+        font-size: 15pt;
+        padding: 6px 8px;
     }}
     QLineEdit[role="idno"][attention="true"] {{
         border: 2px solid {ACCENT_WARNING};
+        padding: 5px 7px;
     }}
     QPushButton[role="chart"]:checked {{
         background-color: {ACCENT_WARNING};

@@ -152,6 +152,8 @@ _FOCUS_CHECK_ZOOM_LEVEL = 3
 # Small and out of the way — a quick exposure/contrast glance, not a
 # precision tool worth more screen real estate.
 _HISTOGRAM_WIDTH_FRACTION = 0.09
+# Wide enough to read a 32-character idno at the idno field font size.
+_IDNO_FIELD_MIN_WIDTH = 440
 _HISTOGRAM_ASPECT = 2.2  # width / height
 
 _LEVEL_LABELS = {
@@ -626,6 +628,8 @@ class CaptureScreen(QWidget):
         self._frame_commit_timer.timeout.connect(self._commit_pending_frame)
 
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        # A banner appearing resizes the preview without resizing this screen: follow it.
+        self.preview_area.installEventFilter(self)
         self._reposition_live_view()
         self._reposition_histogram()
 
@@ -2009,6 +2013,12 @@ class CaptureScreen(QWidget):
         self._reposition_live_view()
         self._reposition_histogram()
 
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if watched is self.preview_area and event.type() in (QEvent.Type.Resize, QEvent.Type.Move):
+            self._reposition_live_view()
+            self._reposition_histogram()
+        return super().eventFilter(watched, event)
+
     # --- session history (correction side panel) ---------------------------
 
     def session_history(self) -> list[SessionHistoryEntry]:
@@ -2165,8 +2175,7 @@ class CaptureScreen(QWidget):
         self.idno_edit.setProperty("role", "idno")
         # Never reached by Tab (the screen keeps the focus); a click or F2 gives it the focus.
         self.idno_edit.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
-        self.idno_edit.setPlaceholderText(t("capture.idno_placeholder"))
-        self.idno_edit.setMinimumWidth(360)
+        self.idno_edit.setMinimumWidth(_IDNO_FIELD_MIN_WIDTH)
         self.idno_edit.returnPressed.connect(self._submit_idno)
         self.idno_edit.textEdited.connect(self._on_idno_edited)
         self.idno_edit.focus_lost.connect(self._on_idno_focus_lost)
@@ -2251,6 +2260,7 @@ class CaptureScreen(QWidget):
     def _refresh_idno_tooltip(self) -> None:
         key = self._shortcuts[CAPTURE]["focus_idno"]
         self.idno_edit.setToolTip(t("capture.idno_tooltip", shortcut=key))
+        self.idno_edit.setPlaceholderText(t("capture.idno_placeholder", shortcut=key))
 
     def _idno_field_focused(self) -> bool:
         return self._by_idno and self.idno_edit.hasFocus()
