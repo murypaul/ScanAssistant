@@ -16,12 +16,12 @@ STRINGS: dict[str, str] = {
     "cli.capture_idle": "Capture finished — no more names to assign, nothing pending.",
     "cli.capture_interrupted": "Capture interrupted — finalizing the current image…",
     "cli.capture_recovery_report": "Recovery after interruption:",
-    # --- CSV viewer (06 §6) ---
+    # --- CSV viewer ---
     "csv.column_line": "#",
     "csv.column_name": "Name",
     "csv.column_status": "Status",
     "csv.column_source_file": "Source file",
-    # --- Log tab (06 §5) ---
+    # --- Log tab ---
     "log.column_ts": "Time",
     "log.column_level": "Level",
     "log.column_type": "Type",
@@ -29,7 +29,7 @@ STRINGS: dict[str, str] = {
     "log.column_image": "Image",
     "log.column_details": "Details",
     "log.column_result": "Result",
-    # --- Home screen (06 §3) ---
+    # --- Home screen ---
     "home.title": "ScanAssistant",
     "home.new_campaign": "New campaign",
     "home.open_campaign": "Open campaign",
@@ -39,7 +39,7 @@ STRINGS: dict[str, str] = {
     "home.recent_unavailable": "{path}  —  unavailable",
     "home.recent_unknown_date": "unknown date",
     "home.open_failed_title": "Could not open the campaign",
-    # --- Menus (06 §12, normative labels) ---
+    # --- Menus (normative labels) ---
     "menu.file": "File",
     "menu.file_new": "New campaign",
     "menu.file_open": "Open…",
@@ -296,7 +296,7 @@ STRINGS: dict[str, str] = {
     "menu.help_shortcuts": "Keyboard shortcuts",
     "menu.help_check_updates": "Check for updates…",
     "menu.help_about": "About",
-    # --- Updates (I-102: manual or opt-in-at-startup only, never periodic) ---
+    # --- Updates (manual or opt-in-at-startup only, never periodic) ---
     "update.check_title": "Check for updates",
     "update.up_to_date": "ScanAssistant is up to date.",
     "update.not_git": (
@@ -314,7 +314,7 @@ STRINGS: dict[str, str] = {
     "home.update_available": (
         "An update is available ({local} → {remote}) — Help ▸ Check for updates."
     ),
-    # --- Capture screen (06 §8, M4) ---
+    # --- Capture screen ---
     "capture.preview_ready_next": "Ready — next: {name}",
     "capture.preview_copying": "{name} — copying…",
     "capture.preview_processing": "{name} — processing…",
@@ -373,7 +373,7 @@ STRINGS: dict[str, str] = {
     "live_view.expand_tooltip": "Click to check focus in detail",
     "live_view.collapse_tooltip": "Back to thumbnail",
     "live_view.close_tooltip": "Hide the live view panel (View menu to bring it back)",
-    # --- New campaign wizard (06 §4) ---
+    # --- New campaign wizard ---
     "wizard.title": "New campaign",
     "wizard.browse": "Browse…",
     "wizard.creation_failed_title": "Could not create the campaign",
@@ -467,7 +467,7 @@ STRINGS: dict[str, str] = {
     "wizard.step7.title": "Summary",
     "wizard.step7.subtitle": "Review before creating the campaign.",
     "wizard.step7.create_button": "Create campaign",
-    # --- Project screen (06 §5-6) ---
+    # --- Project screen ---
     "project.tab_summary": "Summary",
     "project.tab_folders": "Folders",
     "project.tab_capture": "Capture",
@@ -529,7 +529,7 @@ STRINGS: dict[str, str] = {
     "project.log_filter_all_types": "All types",
     "project.log_filter_all_levels": "All levels",
     "project.open_logs_folder": "Open LOGS folder",
-    # --- Error catalog (09_ERREURS_ET_ROBUSTESSE.md §3, normative wording) ---
+    # --- Error catalog (normative wording) ---
     "error.E-01_warning": "Low disk space: {free_gb:.1f} GB free.",
     "error.E-01_critical": (
         "Insufficient disk space ({free_gb:.1f} GB). "

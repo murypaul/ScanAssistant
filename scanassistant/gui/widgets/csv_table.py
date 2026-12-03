@@ -15,7 +15,7 @@ from scanassistant.project.inventory import SOURCE_FILE_COLUMN, STATUS_COLUMN
 
 
 def ordered_columns(fieldnames: list[str], name_column: str) -> list[str]:
-    """Ordre normatif : nom, statut, source_file, puis le reste (06 §6)."""
+    """Ordre normatif : nom, statut, source_file, puis le reste."""
     rest = [f for f in fieldnames if f not in (name_column, STATUS_COLUMN, SOURCE_FILE_COLUMN)]
     return [name_column, STATUS_COLUMN, SOURCE_FILE_COLUMN, *rest]
 

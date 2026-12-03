@@ -201,7 +201,7 @@ class MainWindow(QMainWindow):
 
         # Real background thread for exports: without it, regenerating a
         # slow export synchronously (manual crop confirm, rotation...)
-        # freezes the whole window (DECISIONS.md I-92/I-98). Two screens,
+        # freezes the whole window. Two screens,
         # built once and kept for the app's lifetime like everything else
         # here — which one `self.capture_screen` points to is decided per
         # campaign (`_on_start_capture`, on `campaign.mode`), not per class:
@@ -527,7 +527,7 @@ class MainWindow(QMainWindow):
         self._stack.setCurrentWidget(self.capture_screen)
         self.project_screen.set_naming_locked(True)  # capture and pause alike
         self.project_menu.setEnabled(False)
-        # No popup during capture (règle absolue 4): the update check result
+        # No blocking popup during capture: the update check result
         # is a `QMessageBox`, out of place here even on manual request.
         self.action_check_updates.setEnabled(False)
         self.action_preferences.setEnabled(False)

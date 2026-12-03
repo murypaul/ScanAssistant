@@ -1,6 +1,6 @@
 """Formats normative error/warning codes into their catalogued message.
 
-`09_ERREURS_ET_ROBUSTESSE.md` §3 defines an exact message per code, but
+The error catalog defines an exact message per code, but
 `core`/`project` never import `scanassistant.i18n` (they only carry a
 code + raw `details`, per their own module docstrings) — translating them
 into displayable text is this module's job, the only place in the GUI

@@ -56,8 +56,8 @@ class HomeScreen(QWidget):
         self._recent_list = QListWidget()
         self._recent_list.itemActivated.connect(self._on_recent_activated)
 
-        # Opt-in startup update check only (CLAUDE.md règle absolue 3,
-        # I-102) — discreet, never a popup, hidden unless there's actually
+        # Opt-in startup update check only (the one network exception) —
+        # discreet, never a popup, hidden unless there's actually
         # something to report.
         self._update_banner = QLabel()
         self._update_banner.setProperty("role", "secondary")

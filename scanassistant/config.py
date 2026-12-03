@@ -91,7 +91,7 @@ class CsvConfig(Persisted):
 
 @dataclass
 class UpdatesConfig(Persisted):
-    # Opt-in only (CLAUDE.md règle absolue 3, dérogation I-102): when true,
+    # Opt-in only (the one exception to the offline rule): when true,
     # a single `git fetch`-based check runs once at startup. Never
     # periodic, never silent about its result either way.
     check_enabled: bool = False

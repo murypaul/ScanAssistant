@@ -231,8 +231,7 @@ class CaptureSession:
         self.export_runner = export_runner
         # Inline (synchronous) by default: the CLI and every test rely on
         # this determinism. Only the live GUI wires in a `ThreadedExportExecutor`
-        # (`gui.main_window`), so a slow export never freezes the Qt thread
-        # (DECISIONS.md I-92/I-98).
+        # (`gui.main_window`), so a slow export never freezes the Qt thread.
         self.export_executor = export_executor or InlineExportExecutor()
         # Dedicated pool for jpeg_positive: measured at ~16.7s for a real
         # image (RAW decode + density-domain render) — routing it through
@@ -803,7 +802,7 @@ class CaptureSession:
 
         if deadline is None and wait:
             # Campaign shutdown: must wait for the queue to finish rather
-            # than abandon in-flight tasks (unchanged contract, I-83) —
+            # than abandon in-flight tasks (unchanged contract) —
             # unless the caller explicitly opted out (`wait=False`,
             # `processing.drain_on_exit`).
             self.export_executor.wait_idle()
@@ -1153,7 +1152,7 @@ class CaptureSession:
 
     def _log_positive_framing(self, name: str, content_frame: ContentFrameOutcome | None) -> None:
         """Logs `POSITIVE_FRAMING` on **every** `jpeg_positive` export, applied
-        or not (03 §4): a reviewer tool needs to tell "processed, nothing to
+        or not: a reviewer tool needs to tell "processed, nothing to
         flag" apart from "never processed", which it can't do from an absent
         entry alone. Also updates `state.json` for the image still current —
         once it's moved to history, the journal is the only durable copy."""
@@ -1357,11 +1356,10 @@ class CaptureSession:
         elif row is not None:
             before_status = row[STATUS_COLUMN]
             if before_status != "todo":
-                # Rejecting an image reopened via `reopen_for_correction`
-                # (I-88): its row is still `done`, untouched by the reopen
-                # itself. `go_to_name` below requires `todo`, and F-11 says
-                # a rejected name always returns to the reserve regardless
-                # of how it got here.
+                # Rejecting an image reopened via `reopen_for_correction`:
+                # its row is still `done`, untouched by the reopen itself.
+                # `go_to_name` below requires `todo`, and a rejected name
+                # always returns to the reserve regardless of how it got here.
                 self.inventory.set_status(name, "todo")
                 self.journal.log(
                     "CSV",
@@ -1413,7 +1411,7 @@ class CaptureSession:
 
         Doesn't touch the RAW/derivatives already on disk: unlike a reject,
         nothing is moved to `REJECTED/`/`BACKUP/` here. The next capture
-        ingested under `name` hits the existing name-conflict panel (§10)
+        ingested under `name` hits the existing name-conflict panel
         normally, letting the operator choose Replace/Rename against the
         old files instead of this action silently discarding them itself.
         """
@@ -1506,19 +1504,38 @@ class CaptureSession:
         `BACKUP/` — same non-negotiable as a rejection: a file already in
         `RAW/` is never modified or deleted, only moved. `destination_name`
         gives the backup an explicit name (`<name>_OLD`, operator-chosen);
-        without it, a timestamp prefix keeps it unique instead. Returns the
-        names the files carry in `BACKUP/`."""
+        without it, a timestamp prefix keeps it unique instead. When the
+        wanted names are already taken in `BACKUP/` (same second, or an
+        `_OLD` already there), the whole set gets the first free `__<n>`
+        suffix: nothing is overwritten and the move never fails on it.
+        Returns the names the files carry in `BACKUP/`."""
         stamp = self._now_wall.now().strftime("%Y%m%dT%H%M%S")
-        moved: list[str] = []
+        wanted: list[tuple[Path, Path]] = []
         for image_file in self._image_files(name, include_raw=True):
             destination = (
                 self.paths.backup_dir / image_file.renamed(destination_name)
                 if destination_name is not None
                 else self.paths.backup_dir / f"{stamp}__{image_file.path.name}"
             )
-            self.fs.rename(image_file.path, destination)
+            wanted.append((image_file.path, destination))
+        destinations = self._free_backup_destinations([dst for _, dst in wanted])
+        moved: list[str] = []
+        for (source, _), destination in zip(wanted, destinations, strict=True):
+            self.fs.rename(source, destination)
             moved.append(destination.name)
         return moved
+
+    def _free_backup_destinations(self, wanted: list[Path]) -> list[Path]:
+        """`wanted` unchanged if all are free, else with the first `__<n>` (n >= 2) free for all."""
+        number = 1
+        while True:
+            candidates = [
+                path if number == 1 else path.with_name(f"{path.stem}__{number}{path.suffix}")
+                for path in wanted
+            ]
+            if not any(self.fs.exists(path) for path in candidates):
+                return candidates
+            number += 1
 
     def rename_current(
         self,
@@ -1558,14 +1575,17 @@ class CaptureSession:
         conflict_path = self._find_conflicting_path(new_name)
         if conflict_path is not None:
             if replace_existing:
-                self._backup_matching_files(new_name)
+                backup_files = self._backup_matching_files(new_name)
             elif backup_existing_as is not None:
                 validate_name(backup_existing_as, max_name_length=self._max_name_length)
                 if self._find_conflicting_path(backup_existing_as) is not None:
                     raise ValueError(f"Name already in use: {backup_existing_as!r}")
-                self._backup_matching_files(new_name, destination_name=backup_existing_as)
+                backup_files = self._backup_matching_files(
+                    new_name, destination_name=backup_existing_as
+                )
             else:
                 raise NameConflictError(new_name, str(conflict_path))
+            self._forget_positive_override(new_name)
             if self._by_idno:
                 if self.inventory.row(new_name) is not None:
                     self._remove_inventory_row(new_name, cause="rename_conflict")
@@ -1575,7 +1595,7 @@ class CaptureSession:
                 "NAMING",
                 "rename_conflict_resolved",
                 image=new_name,
-                details={"backed_up_as": backup_existing_as},
+                details={"backed_up_as": backup_existing_as, "backup_files": backup_files},
             )
 
         if self._by_idno and self.inventory.row(new_name) is not None:
@@ -1619,7 +1639,7 @@ class CaptureSession:
                 self.inventory.add_free_name(new_name, current.source_file)
                 self.journal.log("CSV", "row_added_live", details={"name": new_name})
         else:
-            # Old row: vacated, exactly like a rejection (F-11) — the document
+            # Old row: vacated, exactly like a rejection — the document
             # hasn't actually been captured under this name after all.
             old_row = self.inventory.row(old_name)
             if old_row is not None:
@@ -1915,16 +1935,18 @@ class CaptureSession:
         return self._ingest_one(source_path, new_name, csv_row=None)
 
     def _resolve_conflict_replace_existing(self, conflict: _PendingConflict) -> list[SessionEvent]:
-        stamp = self._now_wall.now().strftime("%Y%m%dT%H%M%S")
-        for image_file in self._image_files(conflict.name, include_raw=True):
-            self.fs.rename(
-                image_file.path, self.paths.backup_dir / f"{stamp}__{image_file.path.name}"
-            )
+        backup_files = self._backup_matching_files(conflict.name)
+        self._forget_positive_override(conflict.name)
 
         self.journal.log(
             "NAMING",
             "conflict_resolved",
-            details={"option": 2, "old": conflict.name, "new": conflict.name},
+            details={
+                "option": 2,
+                "old": conflict.name,
+                "new": conflict.name,
+                "backup_files": backup_files,
+            },
         )
         events: list[SessionEvent] = [
             NameConflictResolved(option=2, old=conflict.name, new=conflict.name)
@@ -1946,13 +1968,18 @@ class CaptureSession:
         if self._find_conflicting_path(target) is not None:
             raise ValueError(f"Name already in use: {target!r}")
 
-        for image_file in self._image_files(conflict.name, include_raw=True):
-            self.fs.rename(image_file.path, self.paths.backup_dir / image_file.renamed(target))
+        backup_files = self._backup_matching_files(conflict.name, destination_name=target)
+        self._forget_positive_override(conflict.name)
 
         self.journal.log(
             "NAMING",
             "conflict_resolved",
-            details={"option": 3, "old": conflict.name, "new": target},
+            details={
+                "option": 3,
+                "old": conflict.name,
+                "new": target,
+                "backup_files": backup_files,
+            },
         )
         events: list[SessionEvent] = [NameConflictResolved(option=3, old=conflict.name, new=target)]
         events.extend(self._ingest_one(conflict.path, conflict.name, csv_row=conflict.name))

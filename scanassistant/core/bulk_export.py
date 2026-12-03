@@ -1,9 +1,8 @@
 """Bulk copy of already-produced derivatives to an external destination.
 
 Read-only on the campaign: copies out of `TIFF/`, `JPEG_MASTER/`,
-`JPEG_POSITIVE/` — never touches `RAW/` or the watched folder (absolute
-rule 1/2). No dependency on PySide6; the project screen wires this to a
-"Export copies" panel (Folders tab).
+`JPEG_POSITIVE/` — never touches `RAW/` or the watched folder. No dependency on
+PySide6; the project screen wires this to a "Export copies" panel (Folders tab).
 """
 
 from __future__ import annotations

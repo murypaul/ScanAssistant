@@ -28,8 +28,8 @@ from scanassistant.imaging.geometry import FrameGeometry
 # at a time, but `core.queue.PooledExportExecutor` deliberately runs up to
 # `processing.positive_finalize_workers` (default 3) of these
 # concurrently, each wanting every core for itself: real oversubscription,
-# not just theoretical (DECISIONS.md I-179 already flagged this exact risk
-# as "not yet verified empirically" when the pool was sized). Capped once
+# not just theoretical (this risk was flagged as "not yet verified
+# empirically" when the pool was sized). Capped once
 # here, at import time — this module is the actual heavy OpenCV consumer,
 # and every entry point (GUI, CLI, tests) imports it transitively before
 # any concurrent worker could start, so a single process-wide setting here

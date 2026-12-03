@@ -1,7 +1,7 @@
 """In-place update check/apply.
 
-The one narrow, documented exception to the offline rule (CLAUDE.md règle
-absolue 3, I-102, DECISIONS.md): every network call here is a plain
+The one narrow, documented exception to the offline rule (the application
+otherwise makes no network access): every network call here is a plain
 `git fetch`/`git pull` against whatever remote and branch the checkout
 already tracks — no hardcoded URL, no GitHub API, no telemetry. This
 module never decides *when* to run; the caller (GUI) only invokes it on an

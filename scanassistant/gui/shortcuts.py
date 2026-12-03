@@ -20,6 +20,8 @@ from __future__ import annotations
 from PySide6.QtCore import QKeyCombination, Qt
 from PySide6.QtGui import QKeyEvent, QKeySequence
 
+from scanassistant.journal.techlog import get_logger
+
 CAPTURE = "capture"
 NAME_CONFLICT = "name_conflict"
 GLOBAL = "global"
@@ -37,7 +39,7 @@ DEFAULT_SHORTCUTS: dict[str, dict[str, str]] = {
         "cycle_preview": "K",
         "go_to_name": "Ctrl+G",
         # Simple capture mode only (`gui.screens.capture_simple`) — full
-        # mode keeps rename menu-only, no shortcut (04 §7/06 §12).
+        # mode keeps rename menu-only, no shortcut.
         "rename_current": "N",
         "trigger_capture": "Space",
         "pause_resume": "Tab",
@@ -66,7 +68,7 @@ DEFAULT_SHORTCUTS: dict[str, dict[str, str]] = {
     },
 }
 
-# 07 §1: only named letters, digits, function keys, arrows, Enter/Escape/Space —
+# Only named letters, digits, function keys, arrows, Enter/Escape/Space —
 # never a position-dependent punctuation key (AZERTY/QWERTY independence).
 _ALLOWED_BASE_KEYS = (
     {Qt.Key(k) for k in range(Qt.Key.Key_A, Qt.Key.Key_Z + 1)}
@@ -185,24 +187,48 @@ def conflicting_action(
     return None
 
 
-def _drop_duplicate_overrides(context: str, actions: dict[str, str]) -> None:
-    """Reverts an *overridden* action if its key collides with another one in
+def _drop_duplicate_overrides(context: str, actions: dict[str, str], explicit: set[str]) -> None:
+    """Resolves key collisions inside one context.
 
-    the same context — defense in depth against a hand-edited or imported
-    `config.json`; the Preferences editor should never let a duplicate
-    through in the first place (`conflicting_action`). Untouched (still at
-    their default) actions are never reverted or reassigned: defaults are
-    pairwise collision-free within a context by construction, so claiming
-    them first guarantees a revert never has to touch one of them.
+    An *overridden* action (key different from its default) that collides with
+    another one is reverted to its default: defence in depth against a
+    hand-edited or imported `config.json`, the Preferences editor never lets a
+    duplicate through (`conflicting_action`). Actions still at their default
+    are claimed first, and defaults are pairwise collision-free, so a revert
+    never has to touch one of them.
+
+    Exception: a default that the configuration never mentioned (`explicit`
+    does not hold it: an action added by a later version) steps aside, left
+    unassigned, when an overridden action already uses its key. What the
+    operator chose earlier wins over a default they never saw.
     """
     defaults = DEFAULT_SHORTCUTS[context]
     overridden = [action for action, key in actions.items() if key != defaults[action]]
-    claimed = [QKeySequence(key) for action, key in actions.items() if action not in overridden]
+    claimed = [
+        QKeySequence(key)
+        for action, key in actions.items()
+        if action not in overridden and action in explicit
+    ]
+    unseen = [action for action in actions if action not in overridden and action not in explicit]
     for action in overridden:
         sequence = QKeySequence(actions[action])
         if any(sequence == other for other in claimed):
             actions[action] = defaults[action]
+        else:
+            for other_action in unseen:
+                other_key = actions[other_action]
+                if other_key and QKeySequence(other_key) == sequence:
+                    actions[other_action] = ""
+                    get_logger().warning(
+                        "Shortcut %r left unassigned in context %r: its default key %r"
+                        " is already used by %r",
+                        other_action,
+                        context,
+                        other_key,
+                        action,
+                    )
         claimed.append(QKeySequence(actions[action]))
+    claimed.extend(QKeySequence(actions[action]) for action in unseen)
 
 
 def merge_with_defaults(configured: dict[str, dict[str, str]]) -> dict[str, dict[str, str]]:
@@ -213,12 +239,14 @@ def merge_with_defaults(configured: dict[str, dict[str, str]]) -> dict[str, dict
     or imported file (falls back rather than crashing).
     """
     merged = default_shortcuts()
+    explicit: dict[str, set[str]] = {context: set() for context in merged}
     for context, actions in configured.items():
         if context not in merged:
             continue
         for action, key_string in actions.items():
             if action in merged[context] and is_allowed_key(key_string, context=context):
                 merged[context][action] = key_string
+                explicit[context].add(action)
     for context, actions in merged.items():
-        _drop_duplicate_overrides(context, actions)
+        _drop_duplicate_overrides(context, actions, explicit[context])
     return merged

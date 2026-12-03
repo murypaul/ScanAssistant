@@ -146,7 +146,7 @@ _CAMERA_RECONNECT_MAX_POLL_MS = 60000
 # "tight enough to actually judge focus by" step, not something the
 # operator picks: expanding is already the deliberate "let me check this"
 # gesture. Both 100% and 200% were confirmed off-center on the reference
-# D750 (operator report); kept at 100% (the original I-142 behavior) since
+# D750 (operator report); kept at 100% (the original behavior) since
 # switching to 200% didn't fix it and only tightened the crop further.
 _FOCUS_CHECK_ZOOM_LEVEL = 3
 # Small and out of the way — a quick exposure/contrast glance, not a
@@ -367,7 +367,7 @@ class CaptureScreen(QWidget):
         # what every test relies on): only `gui.main_window`'s real,
         # user-facing instantiation goes through `export_executor_factory`
         # below (a real `ThreadedExportExecutor`), so a slow export never
-        # freezes the Qt thread (DECISIONS.md I-92/I-98).
+        # freezes the Qt thread.
         self._export_executor_override = export_executor
         # A *factory*, not a stored instance: `stop()` (`drain_on_exit`)
         # shuts its single worker thread down for good on every "Stop
@@ -484,7 +484,7 @@ class CaptureScreen(QWidget):
         self.go_to_name_edit.setPlaceholderText(t("capture.go_to_name_placeholder"))
         self.go_to_name_edit.returnPressed.connect(self._submit_go_to_name)
 
-        # Capture ▸ Rename current image… (menu-only, no shortcut — 04 §7/06 §12).
+        # Capture ▸ Rename current image… (menu-only, no shortcut).
         self.rename_edit = QLineEdit()
         self.rename_edit.setVisible(False)
         self.rename_edit.returnPressed.connect(self._submit_rename)
@@ -1311,7 +1311,7 @@ class CaptureScreen(QWidget):
         background): `apply_geometry` already turns a degenerate frame into
         "crop = whole image" — dropping straight to `preview_pixels` here
         used to also skip the rotation, which is the one thing this preview
-        exists to show (DECISIONS.md I-99).
+        exists to show.
         """
         current = self.session.state.current_image if self.session is not None else None
         if current is None:
@@ -1782,8 +1782,8 @@ class CaptureScreen(QWidget):
         except IllegalTransitionError:
             return
         except ValueError as exc:
-            # Defense in depth (CLAUDE.md rule 4: no unhandled system error
-            # during capture) — shouldn't happen once the CSV row is reset
+            # Defense in depth (no unhandled system error during
+            # capture) — shouldn't happen once the CSV row is reset
             # to `todo` before the cursor move inside `reject_current()`.
             self._set_status(str(exc))
             return

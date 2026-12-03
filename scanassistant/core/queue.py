@@ -16,7 +16,7 @@ blocked by a slow export. A single worker, not a pool: (1)
 `MasterExportRunner` caches the developed RAW master on `self` across the
 three tasks of one image — safe only if a single thread ever calls
 `run()`; (2) one worker is enough to fix the UI freeze this was built for
-(DECISIONS.md I-92/I-98) without the added risk of a real worker pool.
+without the added risk of a real worker pool.
 """
 
 from __future__ import annotations

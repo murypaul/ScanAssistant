@@ -52,9 +52,9 @@ class ProjectAlreadyOpenError(ScanAssistantError):
 class MissingInventoryError(ScanAssistantError):
     """E-16: `inventory.csv` is missing when opening an existing campaign.
 
-    Not in the original catalog (09 §3, which stops at E-15): that table
+    Not in the original catalog (which stops at E-15): that table
     only covers failures during an active campaign, never a file missing
-    at open time — DECISIONS.md I-96.
+    at open time.
     """
 
     code = "E-16"

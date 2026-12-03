@@ -31,7 +31,7 @@ settings/crop change re-runs only the cheap density-math half
 (`render_print_from_linear`), never a second decode.
 
 A committed change is still not free, though (~1.8-2.8s on the cached
-array — density math + GrabCut, I-190): `PrintCalibrationPanel.live_changed`
+array — density math + GrabCut): `PrintCalibrationPanel.live_changed`
 (every tick while a slider is still being dragged) additionally drives a
 *further* downsampled re-render (`_on_print_settings_live`,
 `_LIVE_PREVIEW_MAX_DIM`), upscaled back to display resolution before
@@ -148,7 +148,7 @@ _THUMBNAIL_REFRESH_ATTEMPTS = 40  # ~16s at the interval above
 # (`PrintCalibrationPanel.live_changed`, fired on every slider-drag tick —
 # see that signal's own docstring for why it can never be wired straight to
 # the cached array: a full render there costs ~1.8-2.8s even on the disk
-# cache's already-downsampled 2200px array, I-190). Deliberately well under
+# cache's already-downsampled 2200px array). Deliberately well under
 # 1080p (this screen has no zoom — the preview area, itself narrower than
 # the full window, never actually displays more than roughly a 1920x1080
 # screen's worth of pixels regardless of the source array's own
@@ -961,7 +961,7 @@ class PositiveReviewScreen(QWidget):
         decode in flight at a time, never two at once — each step only
         starts the next once its own decode has actually finished): a
         `_LINEAR_CACHE_MAX`-sized cache and a single background decode
-        already dominates the machine enough on its own (I-179's own
+        already dominates the machine enough on its own (the
         finalize-pool sizing already accounts for exactly this kind of
         concurrent RAW decode cost) without a second one racing it purely
         for a look-ahead that isn't even on screen yet. Never sets `_busy`

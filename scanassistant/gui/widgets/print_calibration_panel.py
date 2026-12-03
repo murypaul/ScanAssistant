@@ -16,7 +16,7 @@ own docstring below) and leaves what to do with them to the caller.
 (`gui.screens.positive_review.PositiveReviewScreen`) must never wire this
 straight to a full-resolution `render_print_from_linear`: even on an
 already-decoded, cached array that render costs ~1.8-2.8s (density math +
-GrabCut, I-190) — one render per tick would fall further and further
+GrabCut) — one render per tick would fall further and further
 behind the drag itself, backing up a growing queue of renders the operator
 has already moved past by the time each one finishes, exactly the kind of
 per-tick full render this panel used to (deliberately) skip altogether.

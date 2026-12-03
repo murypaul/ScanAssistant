@@ -70,8 +70,8 @@ def _naming_summary(naming: NamingConfig) -> dict[str, Any]:
 
 
 class ProjectScreen(QWidget):
-    cursor_change_requested = Signal(str)  # « Set cursor here » (06 §6)
-    redo_requested = Signal(str)  # « Redo this image » on a `done` row (06 §6)
+    cursor_change_requested = Signal(str)  # « Set cursor here »
+    redo_requested = Signal(str)  # « Redo this image » on a `done` row
     start_capture_requested = Signal()  # button at the bottom of the screen —
     # `MainWindow` already validates entry conditions (`_on_start_capture`)
     # the same way as the menu action/shortcut; this is just a faster,
@@ -232,7 +232,7 @@ class ProjectScreen(QWidget):
             self.negative_format_edit.setText(self.campaign.negative_format)
 
     def show_settings_tab(self) -> None:
-        """Project ▸ Campaign settings… (06 §12)."""
+        """Project ▸ Campaign settings…"""
         self._tabs.setCurrentIndex(0)
         self.description_edit.setFocus()
 
@@ -984,7 +984,7 @@ class ProjectScreen(QWidget):
         self.campaign.iptc.keywords = after
         self._commit("iptc.keywords", before, after)
 
-    # --- CSV (06 §6) -------------------------------------------------------
+    # --- CSV ----------------------------------------------------------------
 
     def _build_csv_tab(self) -> QWidget:
         self.csv_search_edit = QLineEdit()
@@ -1056,7 +1056,7 @@ class ProjectScreen(QWidget):
         self.csv_search_edit.selectAll()
 
     def reload_csv(self) -> None:
-        """Project ▸ CSV ▸ Reload (03 §5.6, E-13)."""
+        """Project ▸ CSV ▸ Reload (E-13)."""
         if self.campaign is None or self.paths is None or self.journal is None:
             return
         self.inventory = load_inventory(self.paths.inventory_csv, self.campaign.naming.csv_column)
@@ -1065,7 +1065,7 @@ class ProjectScreen(QWidget):
         self._refresh_csv()
 
     def export_csv(self, destination: Path) -> None:
-        """Project ▸ CSV ▸ Export to… (03 §5.7)."""
+        """Project ▸ CSV ▸ Export to…"""
         if self.paths is None or self.journal is None:
             return
         export_inventory(self.paths.inventory_csv, destination)
@@ -1094,7 +1094,7 @@ class ProjectScreen(QWidget):
             action.triggered.connect(lambda: self.cursor_change_requested.emit(name))
         menu.exec(self.csv_table.viewport().mapToGlobal(pos))
 
-    # --- Log (06 §5) ------------------------------------------------------
+    # --- Log -----------------------------------------------------------------
 
     def _build_export_queue_tab(self) -> QWidget:
         """Same widget/data as the "Export queue" dock (`MainWindow.
@@ -1166,7 +1166,7 @@ class ProjectScreen(QWidget):
         )
 
     def show_log_tab(self) -> None:
-        """Project ▸ Today's log (06 §12)."""
+        """Project ▸ Today's log."""
         self._tabs.setCurrentIndex(self._tabs.indexOf(self._log_tab_widget))
 
     def _open_logs_folder(self) -> None:
@@ -1174,5 +1174,5 @@ class ProjectScreen(QWidget):
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.paths.logs_dir)))
 
     def open_campaign_folder(self) -> None:
-        """Project ▸ Open campaign folder (06 §12)."""
+        """Project ▸ Open campaign folder."""
         self._open_campaign_folder()
