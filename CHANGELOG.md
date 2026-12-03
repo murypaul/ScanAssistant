@@ -73,6 +73,11 @@
   now follows it to the new name, so the next image that takes the old
   name no longer starts with it.
 
+**Capture & Interface**
+- Number fields show their up and down arrows again in the dark theme.
+- The small histogram frame at the bottom left of the preview no longer
+  covers the beginning of a banner.
+
 ## 1.22.6 — 2026-11-26
 
 ### New / Changed
