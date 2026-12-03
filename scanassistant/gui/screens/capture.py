@@ -322,6 +322,11 @@ class _IdnoEdit(QLineEdit):
         return True
 
 
+# Warnings that describe the current idno (or the text refused for it): shown again for
+# a new idno, never kept once they stop being true.
+_IDNO_BOUND_WARNINGS = ("E-27", "E-28", "E-30", "A-10", "A-11", "A-12")
+
+
 def _idno_slot(action: str) -> Callable[[Callable[..., None]], Callable[..., None]]:
     """Slot of the idno field or banner: an exception is logged and shown, never lost.
 
@@ -1096,6 +1101,7 @@ class CaptureScreen(QWidget):
         self._update_confidence_label()
         self._set_mode(session.paused)
         self._refresh_idno_status()
+        self._refresh_idno_banner()
 
     def _update_confidence_label(self) -> None:
         frame = self._current_frame_result
@@ -2295,6 +2301,32 @@ class CaptureScreen(QWidget):
         self._set_idno_attention(status.files_without_idno > 0 or self._idno_refused)
         self._sync_chart_button(status.chart_armed)
 
+    def _refresh_idno_banner(self) -> None:
+        """Keeps a displayed idno banner true to the current idno.
+
+        A banner about another idno disappears. The "already has n images" banner follows
+        the series (count and next name), disappears when the series is empty, and replaces
+        a restart refusal once nothing blocks the restart any more (the button is back).
+        """
+        session = self.session
+        if session is None or not self._by_idno or self._last_warning is None:
+            return
+        if self.warning_banner_widget.isHidden():
+            return
+        code, details = self._last_warning
+        if code not in ("A-10", "A-11", "A-12", "E-30"):
+            return
+        status = session.idno_status()
+        if details.get("idno") != status.idno:
+            self._hide_warning_banner()
+        elif code in ("A-10", "E-30"):
+            if not status.existing or not status.next_name:
+                self._hide_warning_banner()
+            elif code == "A-10" or session.series_reset_blocker() is None:
+                fresh = {"idno": status.idno, "n": len(status.existing), "next": status.next_name}
+                if code != "A-10" or fresh != details:
+                    self._show_warning_banner("A-10", fresh)
+
     def _sync_chart_button(self, armed: bool) -> None:
         blocked = self.chart_button.blockSignals(True)
         self.chart_button.setChecked(armed)
@@ -2306,13 +2338,18 @@ class CaptureScreen(QWidget):
             self._idno_refused = False
             self._set_idno_attention(False)
             self.idno_edit.setText(event.idno)
-            # A new idno answers a waiting file, a refused name and a pending restart.
-            if self._last_warning is not None and self._last_warning[0] in ("E-27", "E-28"):
+            # A new idno answers a waiting file and a refused name, makes the previous
+            # idno's banners false and withdraws a pending restart. The warnings of the new
+            # idno follow in the same batch of events.
+            if self._last_warning is not None and self._last_warning[0] in _IDNO_BOUND_WARNINGS:
                 self._hide_warning_banner()
             self._reset_series_reset_banner(cancel_session=True)
             self._refresh_idno_status(force=True)
+            self._refresh_preview_state()  # "next: <name>" of the waiting preview
         elif isinstance(event, IdnoConfirmed):
             self.idno_edit.setText(event.idno)
+            if self._last_warning is not None and self._last_warning[0] == "E-28":
+                self._hide_warning_banner()  # the refused text is replaced by the current idno
             self.idno_next_label.setText(t("capture.idno_confirmed"))
             self._idno_flash_timer.start(_IDNO_CONFIRMED_FLASH_MS)
         elif isinstance(event, ChartArmedChanged):

@@ -2364,6 +2364,15 @@ class CaptureSession:
             return "exports of this series are not finished"
         return None
 
+    def series_reset_blocker(self) -> str | None:
+        """Why restarting the current idno would be refused now (E-30), or `None`.
+
+        Read-only: nothing is journaled. Lets the screen tell when a refusal has ended."""
+        self._require_idno_source()
+        idno = self.state.current_idno
+        names = self._series_of(idno, self._taken_names()) if idno else []
+        return self._reset_refusal(idno, names)
+
     def _refuse_reset(self, idno: str, reason: str) -> list[SessionEvent]:
         self.journal.log(
             "NAMING",
