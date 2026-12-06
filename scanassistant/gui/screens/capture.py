@@ -73,7 +73,11 @@ from scanassistant.core.queue import (
 )
 from scanassistant.core.session import CaptureSession, SessionHistoryEntry
 from scanassistant.gui.errors import format_critical, format_warning
-from scanassistant.gui.preview_worker import PreviewResult, PreviewWorker
+from scanassistant.gui.preview_worker import (
+    PreviewResult,
+    PreviewWorker,
+    wait_for_running_workers,
+)
 from scanassistant.gui.shortcuts import (
     CAPTURE,
     NAME_CONFLICT,
@@ -895,12 +899,12 @@ class CaptureScreen(QWidget):
         once `poll_export_progress()` has reached 0 (never blocks then);
         `False` abandons whatever is still in flight (Quit without waiting)."""
         # A still-running detection thread must never be abandoned here: if
-        # nothing keeps it referenced until it actually finishes, Qt aborts
-        # the whole process rather than raising a catchable error. Bounded,
-        # not indefinite — this only fires at the moment of quitting, not
-        # during capture.
-        if self._preview_worker is not None:
-            self._preview_worker.wait(_PREVIEW_WORKER_SHUTDOWN_TIMEOUT_MS)
+        # it is destroyed while running, Qt aborts the whole process rather
+        # than raising a catchable error. All of them are awaited, not only
+        # the current one (an older, slower detection may still be going).
+        # Bounded, not indefinite — this only fires at the moment of
+        # quitting, not during capture.
+        wait_for_running_workers(_PREVIEW_WORKER_SHUTDOWN_TIMEOUT_MS)
         if self.session is not None:
             if wait_for_exports:
                 self.session.shutdown_executors()

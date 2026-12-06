@@ -9,6 +9,7 @@ budget. `PreviewWorker` runs them one after the other in a dedicated
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -34,6 +35,20 @@ class PreviewResult:
 # process rather than raising a catchable error. Kept alive here,
 # independent of any widget's lifetime, until `finished` fires.
 _running_workers: set[PreviewWorker] = set()
+
+
+def wait_for_running_workers(timeout_ms: int) -> None:
+    """Attend tous les workers encore actifs, sous une borne globale.
+
+    Le worker courant d'un écran n'est pas le seul à tourner : un plus ancien,
+    dont la détection est plus lente, ne vit que dans le registre. Les workers
+    terminés sont retirés du registre sans attendre la file d'événements Qt.
+    """
+    deadline = time.monotonic() + timeout_ms / 1000
+    for worker in list(_running_workers):
+        remaining_ms = max(0, int((deadline - time.monotonic()) * 1000))
+        if worker.wait(remaining_ms) or not worker.isRunning():
+            _running_workers.discard(worker)
 
 
 class PreviewWorker(QThread):
