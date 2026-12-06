@@ -31,9 +31,17 @@ class SuffixDecoder:
         return self.decoder_for(path).read_full_preview(path, user_wb=user_wb)
 
     def develop(
-        self, path: Path, *, user_wb: list[float] | None = None, linear: bool = False
+        self,
+        path: Path,
+        *,
+        user_wb: list[float] | None = None,
+        linear: bool = False,
+        gamma: tuple[float, float] | None = None,
     ) -> RawDevelopment:
-        return self.decoder_for(path).develop(path, user_wb=user_wb, linear=linear)
+        decoder = self.decoder_for(path)
+        if gamma is None:
+            return decoder.develop(path, user_wb=user_wb, linear=linear)
+        return decoder.develop(path, user_wb=user_wb, linear=linear, gamma=gamma)
 
 
 def default_decoder() -> SuffixDecoder:

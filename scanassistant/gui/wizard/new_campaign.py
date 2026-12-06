@@ -42,10 +42,16 @@ from scanassistant.gui.widgets.naming_settings import NamingSettingsWidget
 from scanassistant.i18n import t
 from scanassistant.imaging import framing as framing_module
 from scanassistant.project.campaign import (
+    DEFAULT_CHART_TEMPLATE,
+    MODE_FULL,
+    MODE_MASTER,
+    MODE_SIMPLE,
     Campaign,
     CreatedCampaign,
+    MasterConfig,
     NamingConfig,
     create_campaign,
+    is_negative,
     load_campaign,
 )
 from scanassistant.project.errors import InvalidCampaignError, InvalidCsvError, ScanAssistantError
@@ -82,10 +88,12 @@ class IdentityPage(QWizardPage):
         # Structural, locked once capture starts (like `media_type`) — decides
         # whether the Framing/Exports steps are even shown (`nextId()`).
         self.mode_combo = QComboBox()
-        self.mode_combo.addItem(t("wizard.step1.mode_full"), "full")
-        self.mode_combo.addItem(t("wizard.step1.mode_simple"), "simple")
-        self.mode_combo.currentIndexChanged.connect(lambda _: self.mode_changed.emit())
-        self.mode_hint = QLabel(t("wizard.step1.mode_hint"))
+        # The negative mode is written "full" (campaign files stay readable by earlier versions).
+        self.mode_combo.addItem(t("wizard.step1.mode_negative"), MODE_FULL)
+        self.mode_combo.addItem(t("wizard.step1.mode_master"), MODE_MASTER)
+        self.mode_combo.addItem(t("wizard.step1.mode_simple"), MODE_SIMPLE)
+        self.mode_combo.currentIndexChanged.connect(self._on_mode_changed)
+        self.mode_hint = QLabel()
         self.mode_hint.setProperty("role", "secondary")
         self.mode_hint.setWordWrap(True)
 
@@ -107,6 +115,11 @@ class IdentityPage(QWizardPage):
         form.addRow("", self.mode_hint)
         form.addRow("", clone_button)
         form.addRow("", self.clone_label)
+        self._on_mode_changed()
+
+    def _on_mode_changed(self, _index: int = 0) -> None:
+        self.mode_hint.setText(t(f"wizard.step1.hint_{self.mode_combo.currentData()}"))
+        self.mode_changed.emit()
 
     def isComplete(self) -> bool:
         return bool(self.name_edit.text().strip())
@@ -459,6 +472,26 @@ class FramingPage(QWizardPage):
         self._update_dimensions_enabled()
 
 
+class MasterFramingPage(QWizardPage):
+    """Step 4 of a `master` campaign: the square frame (replaces the framing page)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setTitle(t("wizard.master.title"))
+        self.setSubTitle(t("wizard.master.subtitle"))
+        self.square_side_spin = QDoubleSpinBox()
+        self.square_side_spin.setRange(20, 100)
+        self.square_side_spin.setDecimals(1)
+        self.square_side_spin.setSuffix(" %")
+        self.square_side_spin.setValue(MasterConfig().square_side_pct)
+        form = QFormLayout(self)
+        form.addRow(t("wizard.master.square_side"), self.square_side_spin)
+
+    def apply_template(self, template: Campaign) -> None:
+        if template.mode == MODE_MASTER:
+            self.square_side_spin.setValue(template.master.square_side_pct)
+
+
 class ExportsPage(QWizardPage):
     """Step 5: exports."""
 
@@ -485,8 +518,8 @@ class ExportsPage(QWizardPage):
         tiff_form.addRow(t("wizard.step5.bits"), self.tiff_bits)
         tiff_form.addRow(t("wizard.step5.compression"), self.tiff_compression)
         tiff_form.addRow(t("wizard.step5.colorspace"), self.tiff_colorspace)
-        tiff_group = QGroupBox(t("wizard.step5.tiff_group"))
-        tiff_group.setLayout(tiff_form)
+        self.tiff_group = QGroupBox(t("wizard.step5.tiff_group"))
+        self.tiff_group.setLayout(tiff_form)
 
         self.jpeg_master_enabled = QCheckBox(t("wizard.step5.enabled"))
         self.jpeg_master_enabled.setChecked(True)
@@ -502,8 +535,8 @@ class ExportsPage(QWizardPage):
         jpeg_master_form.addRow(self.jpeg_master_enabled)
         jpeg_master_form.addRow(t("wizard.step5.quality"), self.jpeg_master_quality)
         jpeg_master_form.addRow(t("wizard.step5.long_edge"), self.jpeg_master_long_edge)
-        jpeg_master_group = QGroupBox(t("wizard.step5.jpeg_master_group"))
-        jpeg_master_group.setLayout(jpeg_master_form)
+        self.jpeg_master_group = QGroupBox(t("wizard.step5.jpeg_master_group"))
+        self.jpeg_master_group.setLayout(jpeg_master_form)
 
         self.jpeg_positive_enabled = QCheckBox(t("wizard.step5.enabled"))
         self.jpeg_positive_enabled.setChecked(True)
@@ -522,13 +555,27 @@ class ExportsPage(QWizardPage):
         jpeg_positive_form.addRow(t("wizard.step5.quality"), self.jpeg_positive_quality)
         jpeg_positive_form.addRow(t("wizard.step5.long_edge"), self.jpeg_positive_long_edge)
         jpeg_positive_form.addRow(self.jpeg_positive_flip)
-        jpeg_positive_group = QGroupBox(t("wizard.step5.jpeg_positive_group"))
-        jpeg_positive_group.setLayout(jpeg_positive_form)
+        self.jpeg_positive_group = QGroupBox(t("wizard.step5.jpeg_positive_group"))
+        self.jpeg_positive_group.setLayout(jpeg_positive_form)
 
         layout = QVBoxLayout(self)
-        layout.addWidget(tiff_group)
-        layout.addWidget(jpeg_master_group)
-        layout.addWidget(jpeg_positive_group)
+        layout.addWidget(self.tiff_group)
+        layout.addWidget(self.jpeg_master_group)
+        layout.addWidget(self.jpeg_positive_group)
+        self._master_defaults = False
+
+    def set_master(self, master: bool) -> None:
+        """`master` mode: TIFF and JPEG master only, uncompressed TIFF, full-size JPEG."""
+        self.jpeg_positive_group.setVisible(not master)
+        self.tiff_enabled.setVisible(not master)
+        self.jpeg_master_enabled.setVisible(not master)
+        if master and not self._master_defaults:
+            self._master_defaults = True
+            self.tiff_compression.setCurrentIndex(self.tiff_compression.findData("none"))
+            self.jpeg_master_long_edge.setValue(0)
+        elif not master and self._master_defaults:
+            self._master_defaults = False
+            self.tiff_compression.setCurrentIndex(self.tiff_compression.findData("lzw"))
 
     def apply_template(self, template: Campaign) -> None:
         exports = template.exports
@@ -605,11 +652,7 @@ class SummaryPage(QWizardPage):
 
     def initializePage(self) -> None:
         w = self._owner()
-        mode_label = (
-            t("wizard.step1.mode_simple")
-            if w.identity_page.mode_combo.currentData() == "simple"
-            else t("wizard.step1.mode_full")
-        )
+        mode_label = w.identity_page.mode_combo.currentText()
         lines = [
             f"{t('wizard.step1.name')}: {w.identity_page.name_edit.text()}",
             f"{t('wizard.step1.mode')}: {mode_label}",
@@ -644,6 +687,7 @@ class NewCampaignWizard(QWizard):
         self.folders_page = FoldersPage(self.identity_page)
         self.naming_page = NamingPage(max_name_length=max_name_length)
         self.framing_page = FramingPage()
+        self.master_page = MasterFramingPage()
         self.exports_page = ExportsPage()
         self.metadata_page = MetadataPage()
 
@@ -651,6 +695,7 @@ class NewCampaignWizard(QWizard):
         self.addPage(self.folders_page)
         self._naming_page_id = self.addPage(self.naming_page)
         self._framing_page_id = self.addPage(self.framing_page)
+        self._master_page_id = self.addPage(self.master_page)
         self._exports_page_id = self.addPage(self.exports_page)
         self._metadata_page_id = self.addPage(self.metadata_page)
         self.addPage(SummaryPage())
@@ -658,6 +703,8 @@ class NewCampaignWizard(QWizard):
         self.result_campaign: CreatedCampaign | None = None
         self._template: Campaign | None = None
         self.identity_page.template_loaded.connect(self._apply_template)
+        self.identity_page.mode_changed.connect(self._on_mode_changed)
+        self._on_mode_changed()
         # The window keeps its opening size when a page needs more room (idno settings),
         # which squeezes the page: grow it to what the current page asks for.
         self.currentIdChanged.connect(self._fit_to_page)
@@ -674,15 +721,25 @@ class NewCampaignWizard(QWizard):
         """The naming page under its former name (it still holds the CSV controls)."""
         return self.naming_page
 
+    @property
+    def mode(self) -> str:
+        return self.identity_page.mode_combo.currentData()
+
+    def _on_mode_changed(self) -> None:
+        self.exports_page.set_master(self.mode == MODE_MASTER)
+
     def nextId(self) -> int:
         # Simple mode has no use for Framing/Exports (both stay forced off,
         # see `_build_campaign`) — skipped outright rather than shown
-        # disabled, per Règle 4 (peu d'écrans, peu de clics).
-        if (
-            self.currentId() == self._naming_page_id
-            and self.identity_page.mode_combo.currentData() == "simple"
-        ):
-            return self._metadata_page_id
+        # disabled. Master mode swaps the framing page for the square-frame one.
+        current = self.currentId()
+        if current == self._naming_page_id:
+            if self.mode == MODE_SIMPLE:
+                return self._metadata_page_id
+            if self.mode == MODE_MASTER:
+                return self._master_page_id
+        elif current in (self._framing_page_id, self._master_page_id):
+            return self._exports_page_id
         return super().nextId()
 
     def _apply_template(self, template: Campaign) -> None:
@@ -693,10 +750,13 @@ class NewCampaignWizard(QWizard):
         """
         self._template = template
         self.identity_page.mode_combo.setCurrentIndex(
-            self.identity_page.mode_combo.findData(template.mode)
+            self.identity_page.mode_combo.findData(
+                MODE_FULL if is_negative(template.mode) else template.mode
+            )
         )
         self.naming_page.apply_template(template)
         self.framing_page.apply_template(template)
+        self.master_page.apply_template(template)
         self.exports_page.apply_template(template)
         self.metadata_page.apply_template(template)
 
@@ -774,8 +834,22 @@ class NewCampaignWizard(QWizard):
         campaign.iptc.collection = self.metadata_page.collection_edit.text().strip()
         campaign.iptc.keywords = self.metadata_page.keywords
 
-        campaign.mode = self.identity_page.mode_combo.currentData()
-        if campaign.mode == "simple":
+        campaign.mode = self.mode
+        if campaign.mode == MODE_MASTER:
+            # Same single-source-of-truth rule as "simple" below, whatever the pages hold.
+            campaign.framing.enabled = True
+            campaign.framing.size_mode = "native"
+            campaign.exports.tiff.enabled = True
+            campaign.exports.jpeg_master.enabled = True
+            campaign.exports.jpeg_positive.enabled = False
+            campaign.master.square_side_pct = self.master_page.square_side_spin.value()
+            # `{idno}-000` is the assembled view's name: the chart takes another one.
+            if (
+                campaign.master.assembly.enabled
+                and campaign.naming.chart_template == DEFAULT_CHART_TEMPLATE
+            ):
+                campaign.naming.chart_template = "{idno}-C"
+        if campaign.mode == MODE_SIMPLE:
             # Forced regardless of what the (possibly skipped, possibly
             # template-inherited) Framing/Exports pages hold — `mode` is the
             # single source of truth `Campaign.validate()` checks against.

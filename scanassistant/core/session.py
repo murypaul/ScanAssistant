@@ -85,10 +85,16 @@ from scanassistant.core.queue import (
     PooledExportExecutor,
 )
 from scanassistant.core.recovery import read_journal_entries, rebuild_export_context
+from scanassistant.core.square_frame import (
+    clamp_square,
+    initial_square,
+    to_fractions,
+)
+from scanassistant.core.square_frame import from_fractions as square_from_fractions
 from scanassistant.journal.journal import Journal
 from scanassistant.journal.techlog import get_logger
 from scanassistant.metadata.xmp_sidecar import render_raw_sidecar
-from scanassistant.project.campaign import IDNO_COLUMN, KIND_COLUMN, Campaign
+from scanassistant.project.campaign import IDNO_COLUMN, KIND_COLUMN, MODE_MASTER, Campaign
 from scanassistant.project.inventory import (
     MAX_NAME_LENGTH,
     STATUS_COLUMN,
@@ -1810,8 +1816,14 @@ class CaptureSession:
         journal_action: str,  # auto | manual | raw | recomputed
         components: dict[str, float] | None = None,
         level: str | None = None,
+        image_size: tuple[int, int] | None = None,
     ) -> list[SessionEvent]:
         """Records a detected/recomputed/edited frame for the current image.
+
+        In `master` mode the frame is forced square (side = the larger of
+        the two requested sides, kept inside the image when `image_size`,
+        the reference width and height, is given) with no deskew, and
+        becomes the frame proposed for the next image.
 
         Knows nothing about `imaging.framing` (primitive types only — `core`
         stays independent from the imaging pipeline); the caller (GUI)
@@ -1825,6 +1837,15 @@ class CaptureSession:
         current = self.state.current_image
         if current is None or current.assigned_name != name or current.state != "IN_REVIEW":
             raise IllegalTransitionError(current.state if current else "NONE", "framing")
+
+        square = self.campaign.mode == MODE_MASTER
+        if square:
+            side = max(width, height)
+            if image_size is not None:
+                x, y, side = clamp_square(x, y, side, image_size)
+                self.state.last_frame = to_fractions(x, y, side, image_size)
+            width = height = side
+            angle_deg = 0.0
 
         current.framing = FramingState(
             x=x,
@@ -1848,6 +1869,8 @@ class CaptureSession:
             "angle_deg": angle_deg,
             "confidence": confidence,
         }
+        if square:
+            details["side_px"] = width
         if components:
             details["components"] = components
         self.journal.log("FRAMING", journal_action, image=name, details=details)
@@ -1858,6 +1881,19 @@ class CaptureSession:
 
         self._persist_state()
         return events
+
+    def master_square(
+        self, image_size: tuple[int, int], *, initial: bool = False
+    ) -> tuple[int, int, int]:
+        """`(x, y, side)` in pixels proposed for a new image in `master` mode.
+
+        The last applied frame, or the centered initial square when there is
+        none yet or when `initial` asks for it.
+        """
+        last = self.state.last_frame
+        if initial or last is None:
+            return initial_square(image_size, self.campaign.master.square_side_pct)
+        return square_from_fractions(last, image_size)
 
     # --- name conflict -----------------------------------------------------
 

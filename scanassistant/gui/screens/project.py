@@ -46,7 +46,7 @@ from scanassistant.gui.widgets.naming_settings import NamingSettingsWidget
 from scanassistant.i18n import t
 from scanassistant.imaging import framing
 from scanassistant.journal.journal import Journal
-from scanassistant.project.campaign import Campaign, NamingConfig, save_campaign
+from scanassistant.project.campaign import MODE_MASTER, Campaign, NamingConfig, save_campaign
 from scanassistant.project.errors import InvalidCampaignError
 from scanassistant.project.inventory import (
     STATUS_COLUMN,
@@ -654,6 +654,10 @@ class ProjectScreen(QWidget):
             )
         self.width_spin.setEnabled(f.size_mode == "fixed")
         self.height_spin.setEnabled(f.size_mode == "fixed")
+        # `master` needs its framing as is (square frame, native size).
+        master = self.campaign.mode == MODE_MASTER
+        self.framing_enabled_check.setEnabled(not master)
+        self.size_mode_combo.setEnabled(not master)
 
     def _on_framing_enabled_changed(self, checked: bool) -> None:
         if self.campaign is None:
@@ -835,6 +839,14 @@ class ProjectScreen(QWidget):
             self.jpeg_positive_long_edge_spin.setValue(e.jpeg_positive.long_edge_px)
             self.jpeg_positive_flip_check.setChecked(e.jpeg_positive.horizontal_flip)
             self.jpeg_positive_suffix_edit.setText(e.jpeg_positive.suffix)
+        # `master`: the two masters stay on and there is no positive.
+        master = self.campaign.mode == MODE_MASTER
+        for w in (
+            self.tiff_enabled_check,
+            self.jpeg_master_enabled_check,
+            self.jpeg_positive_enabled_check,
+        ):
+            w.setEnabled(not master)
 
     def _on_tiff_enabled_changed(self, checked: bool) -> None:
         self._commit_export_field("tiff.enabled", "tiff", "enabled", bool(checked))

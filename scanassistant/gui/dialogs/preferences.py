@@ -412,6 +412,10 @@ class PreferencesDialog(QDialog):
         self._camera_install_worker = worker
         worker.start()
 
+    def camera_install_running(self) -> bool:
+        worker = self._camera_install_worker
+        return worker is not None and worker.isRunning()
+
     def _on_camera_install_finished(self, result: UpdateApplyResult) -> None:
         self._camera_install_worker = None
         self.camera_enabled_check.setEnabled(True)

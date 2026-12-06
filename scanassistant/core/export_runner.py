@@ -31,12 +31,22 @@ from scanassistant.imaging.raw import RawDecoder
 from scanassistant.journal.journal import Journal
 from scanassistant.metadata.writer import MetadataWriter
 from scanassistant.project import positive_linear_cache
-from scanassistant.project.campaign import Campaign
+from scanassistant.project.campaign import MODE_MASTER, Campaign
 from scanassistant.project.layout import CampaignPaths
 
 _CacheKey = tuple[
-    str, str, tuple[int, int, int, int, float], str, str, tuple[int, int], tuple[float, ...] | None
+    str,
+    str,
+    tuple[int, int, int, int, float],
+    str,
+    str,
+    tuple[int, int],
+    tuple[float, ...] | None,
+    tuple[float, float] | None,
 ]
+# Exact sRGB curve (power, toe slope). LibRaw's default is BT.709, which leaves a
+# file tagged sRGB 8 to 16 codes (of 255) darker than it should be.
+SRGB_GAMMA = (2.4, 12.92)
 _WRITE_ATTEMPTS = 2  # E-06: two attempts, then the image is flagged ERROR
 
 
@@ -159,6 +169,11 @@ class MasterExportRunner:
                 path,
                 quality=self._campaign.exports.jpeg_master.quality,
                 long_edge_px=self._campaign.exports.jpeg_master.long_edge_px,
+                subsampling=(
+                    self._campaign.master.jpeg_subsampling
+                    if self._campaign.mode == MODE_MASTER
+                    else None
+                ),
             )
             return path, None
 
@@ -286,6 +301,8 @@ class MasterExportRunner:
         framing = self._campaign.framing
         exports = self._campaign.exports
         white_balance = self._campaign.imaging.white_balance
+        # The exact sRGB curve only for `master`: the other modes keep their rendering.
+        gamma = SRGB_GAMMA if self._campaign.mode == MODE_MASTER else None
         key: _CacheKey = (
             name,
             context.rotation_deg,
@@ -294,6 +311,7 @@ class MasterExportRunner:
             framing.size_mode,
             _final_dimensions(framing.final_dimensions_px),
             tuple(white_balance) if white_balance is not None else None,
+            gamma,
         )
         if self._cache_key == key and self._cached_master is not None:
             return self._cached_master
@@ -314,6 +332,7 @@ class MasterExportRunner:
             final_dimensions_px=_final_dimensions(framing.final_dimensions_px),
             colorspace=exports.tiff.colorspace,
             user_wb=white_balance,
+            gamma=gamma,
         )
         self._cache_key = key
         self._cached_master = master

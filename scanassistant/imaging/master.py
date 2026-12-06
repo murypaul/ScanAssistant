@@ -41,9 +41,17 @@ def develop_master(
     final_dimensions_px: tuple[int, int],
     colorspace: str,
     user_wb: list[float] | None = None,
+    gamma: tuple[float, float] | None = None,
 ) -> DevelopedMaster:
-    """RAW 16-bit development + geometry."""
-    development = decoder.develop(raw_path, user_wb=user_wb)
+    """RAW 16-bit development + geometry.
+
+    `gamma` is passed to the decoder only when given, so a decoder that does
+    not know the parameter keeps working for the other modes.
+    """
+    if gamma is None:
+        development = decoder.develop(raw_path, user_wb=user_wb)
+    else:
+        development = decoder.develop(raw_path, user_wb=user_wb, gamma=gamma)
     geometry = apply_geometry(
         development.pixels,
         frame,
@@ -80,14 +88,21 @@ def write_tiff(master: DevelopedMaster, path: Path, *, bits: int, compression: s
 
 
 def write_jpeg_master(
-    master: DevelopedMaster, path: Path, *, quality: int, long_edge_px: int
+    master: DevelopedMaster,
+    path: Path,
+    *,
+    quality: int,
+    long_edge_px: int,
+    subsampling: str | None = None,
 ) -> None:
     """Writes `JPEG_MASTER/<NAME>.jpg`."""
     colorspace = "gray" if master.pixels.ndim == 2 else "srgb"
     pixels8 = _reduce_bits(master.pixels, 8)
     image = Image.fromarray(pixels8, mode="L" if pixels8.ndim == 2 else "RGB")
     image = resize_long_edge(image, long_edge_px)
-    write_jpeg_atomic(image, path, quality=quality, icc_profile=icc_bytes(colorspace))
+    write_jpeg_atomic(
+        image, path, quality=quality, icc_profile=icc_bytes(colorspace), subsampling=subsampling
+    )
 
 
 def _to_luminance16(pixels: np.ndarray) -> np.ndarray:

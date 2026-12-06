@@ -37,6 +37,8 @@ class Preview:
     width: int
     height: int
     scale_factor: float  # reference_width / preview_width
+    reference_width: int = 0  # full-resolution size of the developed image
+    reference_height: int = 0
 
 
 def extract_preview(
@@ -58,8 +60,14 @@ def extract_preview(
     reference_width = thumb.reference_width or pixels.shape[1]
     scale_factor = reference_width / pixels.shape[1] if pixels.shape[1] else 1.0
 
+    reference_height = thumb.reference_height or round(pixels.shape[0] * scale_factor)
     return Preview(
-        pixels=pixels, width=pixels.shape[1], height=pixels.shape[0], scale_factor=scale_factor
+        pixels=pixels,
+        width=pixels.shape[1],
+        height=pixels.shape[0],
+        scale_factor=scale_factor,
+        reference_width=reference_width,
+        reference_height=reference_height,
     )
 
 

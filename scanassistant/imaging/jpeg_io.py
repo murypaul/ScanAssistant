@@ -35,11 +35,28 @@ def resize_long_edge(image: Image.Image, long_edge_px: int) -> Image.Image:
     return image.resize(new_size, Image.Resampling.LANCZOS)
 
 
-def write_jpeg_atomic(image: Image.Image, path: Path, *, quality: int, icc_profile: bytes) -> None:
-    """Writes a JPEG via a temp file + replace."""
+_SUBSAMPLING_MODES = {"4:4:4": 0, "4:2:2": 1, "4:2:0": 2}
+
+
+def write_jpeg_atomic(
+    image: Image.Image,
+    path: Path,
+    *,
+    quality: int,
+    icc_profile: bytes,
+    subsampling: str | None = None,
+) -> None:
+    """Writes a JPEG via a temp file + replace.
+
+    `subsampling` ("4:4:4", "4:2:2", "4:2:0"): chroma subsampling; `None`
+    leaves Pillow's default (4:2:0 for a color image).
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = path.with_name(path.name + ".tmp")
-    image.save(tmp_path, format="JPEG", quality=quality, icc_profile=icc_profile)
+    options: dict[str, int] = {}
+    if subsampling is not None:
+        options["subsampling"] = _SUBSAMPLING_MODES[subsampling]
+    image.save(tmp_path, format="JPEG", quality=quality, icc_profile=icc_profile, **options)
     tmp_path.replace(path)
 
 

@@ -92,13 +92,14 @@ from scanassistant.imaging.framing import (
     FrameResult,
 )
 from scanassistant.imaging.geometry import FrameGeometry, apply_geometry
+from scanassistant.imaging.preview import Preview
 from scanassistant.imaging.raw import RawDecoder
 from scanassistant.imaging.white_balance import sample_white_balance
 from scanassistant.journal.journal import Journal
 from scanassistant.journal.techlog import get_logger
 from scanassistant.metadata.writer import ExifToolMetadataWriter
 from scanassistant.metadata.writer import is_available as is_exiftool_available
-from scanassistant.project.campaign import Campaign, save_campaign
+from scanassistant.project.campaign import MODE_MASTER, Campaign, save_campaign
 from scanassistant.project.errors import InvalidCampaignError
 from scanassistant.project.inventory import MAX_NAME_LENGTH, STATUS_COLUMN, Inventory
 from scanassistant.project.layout import CampaignPaths
@@ -171,6 +172,14 @@ def _set_role(widget: QWidget, role: str) -> None:
     style = widget.style()
     style.unpolish(widget)
     style.polish(widget)
+
+
+def _reference_size(preview: Preview) -> tuple[int, int]:
+    """Full-resolution (width, height) of the image a preview stands for."""
+    return (
+        preview.reference_width or round(preview.width * preview.scale_factor),
+        preview.reference_height or round(preview.height * preview.scale_factor),
+    )
 
 
 def _to_reference_space(frame: FrameResult, scale_factor: float) -> FrameResult:
@@ -399,6 +408,7 @@ class CaptureScreen(QWidget):
         self._current_frame_result: FrameResult | None = None
         self._current_preview_pixels: np.ndarray | None = None
         self._current_preview_scale_factor: float = 1.0
+        self._current_reference_size: tuple[int, int] = (0, 0)  # width, height
         self._master_preview_active = False
         self._pending_conflict: NameConflictDetected | None = None
         # Same conflict panel, reused for a `rename_current` conflict (an
@@ -1108,9 +1118,18 @@ class CaptureScreen(QWidget):
         if frame is None:
             self.confidence_label.setText("")
             return
+        if self._is_master:
+            side_px = round(frame.width * self._current_preview_scale_factor)
+            self.confidence_label.setText(t("capture.frame_square", side=side_px))
+            _set_role(self.confidence_label, "ok")
+            return
         key, role = _LEVEL_LABELS[frame.level]
         self.confidence_label.setText(t(key, score=f"{frame.confidence:.2f}"))
         _set_role(self.confidence_label, role)
+
+    @property
+    def _is_master(self) -> bool:
+        return self.session is not None and self.session.campaign.mode == MODE_MASTER
 
     def _refresh_preview_state(self) -> None:
         session = self.session
@@ -1157,6 +1176,8 @@ class CaptureScreen(QWidget):
             raw_path,
             self._decoder,
             self.session.campaign.framing,
+            # `master`: the frame comes from the previous image, nothing to detect.
+            skip_detection=self._is_master,
             user_wb=self.session.campaign.imaging.white_balance,
         )
         # Target name is bound into the connection closure, not re-read from
@@ -1194,6 +1215,10 @@ class CaptureScreen(QWidget):
         self._current_frame_result = result.frame
         self._current_preview_pixels = result.preview.pixels
         self._current_preview_scale_factor = result.preview.scale_factor
+        self._current_reference_size = _reference_size(result.preview)
+        if self._is_master:
+            self._apply_master_frame(name, "reused")
+            return
         self._display_current_preview()
         self._update_confidence_label()
         if result.frame is not None:
@@ -1247,6 +1272,7 @@ class CaptureScreen(QWidget):
             return  # image already changed before extraction finished
         self._current_preview_pixels = result.preview.pixels
         self._current_preview_scale_factor = result.preview.scale_factor
+        self._current_reference_size = _reference_size(result.preview)
         # `framing` is in full-resolution (reference) space, same as what
         # `_to_reference_space` produces — inverted here to redraw the
         # overlay at preview resolution.
@@ -1371,11 +1397,61 @@ class CaptureScreen(QWidget):
             )
         self._dispatch(events)
 
+    def _apply_master_frame(self, name: str, journal_action: str, *, initial: bool = False) -> None:
+        """`master`: the frame proposed by the session (previous frame, or the initial
+        square when `initial`), applied and shown."""
+        session = self.session
+        if session is None or self._current_preview_pixels is None:
+            return
+        size = self._current_reference_size
+        x, y, side = session.master_square(size, initial=initial)
+        events: list[SessionEvent] = []
+        with contextlib.suppress(IllegalTransitionError):
+            events = session.apply_frame(
+                name,
+                x=x,
+                y=y,
+                width=side,
+                height=side,
+                angle_deg=0.0,
+                confidence=1.0,
+                source="reused",
+                journal_action=journal_action,
+                level="reused",
+                image_size=size,
+            )
+        self._dispatch(events)
+        self._show_session_frame(name, level="reused")
+
+    def _show_session_frame(self, name: str, *, level: str) -> None:
+        """Shows the frame the session holds for `name` (it may have squared or bounded it)."""
+        current = self.session.state.current_image if self.session is not None else None
+        if current is None or current.assigned_name != name:
+            return
+        framing = current.framing
+        scale = self._current_preview_scale_factor
+        self._current_frame_result = FrameResult(
+            x=round(framing.x / scale),
+            y=round(framing.y / scale),
+            width=round(framing.width / scale),
+            height=round(framing.height / scale),
+            angle_deg=framing.angle_deg,
+            confidence=framing.confidence,
+            level=level,
+            components=ConfidenceComponents(0.0, 0.0, 0.0, 0.0, 0.0),
+        )
+        self._display_current_preview()
+        self._update_confidence_label()
+
     def recompute_frame(self) -> None:
-        """C key: reruns automatic frame detection."""
+        """C key: reruns automatic frame detection (`master`: back to the initial square)."""
         session = self.session
         current = session.state.current_image if session is not None else None
         if session is None or current is None:
+            return
+        if self._is_master:
+            self._flush_pending_edits()
+            self._apply_master_frame(current.assigned_name, "recomputed", initial=True)
             return
         self._load_preview(current.assigned_name, current.extension, journal_action="recomputed")
 
@@ -1597,8 +1673,8 @@ class CaptureScreen(QWidget):
         self._start_frame_edit(new_frame)
 
     def _rotate_frame(self, delta_deg: float) -> None:
-        if self._current_frame_result is None:
-            return
+        if self._current_frame_result is None or self._is_master:
+            return  # the square frame has no deskew
         self._ensure_negative_view_for_editing()
         frame = self._current_frame_result
         new_angle = max(-45.0, min(45.0, frame.angle_deg + delta_deg))
@@ -1741,8 +1817,12 @@ class CaptureScreen(QWidget):
                 source="manual",
                 journal_action="manual",
                 level=None,
+                image_size=self._current_reference_size if self._is_master else None,
             )
         self._dispatch(events)
+        if self._is_master:
+            self._show_session_frame(current.assigned_name, level="manual")
+            return
         manual_frame = replace(frame, level="manual")
         self._current_frame_result = manual_frame
         rotation_deg = self._effective_rotation_deg()

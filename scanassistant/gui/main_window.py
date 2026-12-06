@@ -68,7 +68,7 @@ from scanassistant.imaging.decoders import default_decoder
 from scanassistant.journal.journal import Journal
 from scanassistant.metadata.writer import ExifToolMetadataWriter
 from scanassistant.metadata.writer import is_available as is_exiftool_available
-from scanassistant.project.campaign import Campaign, open_campaign
+from scanassistant.project.campaign import MODE_MASTER, MODE_SIMPLE, Campaign, open_campaign
 from scanassistant.project.errors import ScanAssistantError
 from scanassistant.project.inventory import Inventory
 from scanassistant.project.layout import CampaignPaths
@@ -518,6 +518,9 @@ class MainWindow(QMainWindow):
         self._stack.setCurrentWidget(self.project_screen)
         self.project_screen.set_naming_locked(False)
         self.project_menu.setEnabled(True)
+        # A `master` campaign has no positive to review.
+        campaign = self.project_screen.campaign
+        self.action_positive_review.setEnabled(campaign is None or campaign.mode != MODE_MASTER)
         self.action_start_capture.setEnabled(True)
         self.action_check_updates.setEnabled(True)
         self.action_preferences.setEnabled(True)
@@ -603,6 +606,10 @@ class MainWindow(QMainWindow):
             parent=self,
         )
         dialog.exec()
+        # Freed with the window otherwise; kept while the camera dependency install
+        # still runs, whose thread and result slot belong to the dialog.
+        if not dialog.camera_install_running():
+            dialog.deleteLater()
         self._apply_shortcuts()
 
     def _apply_shortcuts(self) -> None:
@@ -982,7 +989,9 @@ class MainWindow(QMainWindow):
             return
 
         self.capture_screen = (
-            self._simple_capture_screen if campaign.mode == "simple" else self._full_capture_screen
+            self._simple_capture_screen
+            if campaign.mode == MODE_SIMPLE
+            else self._full_capture_screen  # `master` uses the full screen too
         )
         self.capture_screen.start(
             campaign=campaign,

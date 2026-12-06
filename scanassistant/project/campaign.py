@@ -52,6 +52,20 @@ SCHEMA_VERSION = 1
 # Steps bringing an older `campaign.json` to `SCHEMA_VERSION`; none yet.
 MIGRATIONS = SchemaMigrations(SCHEMA_VERSION)
 
+MODE_FULL = "full"
+MODE_NEGATIVE = "negative"
+MODE_SIMPLE = "simple"
+MODE_MASTER = "master"
+# `negative` is read as a synonym of `full` and written back as it was read:
+# a new negative campaign is written `full`, so an older version still opens it.
+CAMPAIGN_MODES = (MODE_FULL, MODE_NEGATIVE, MODE_SIMPLE, MODE_MASTER)
+
+
+def is_negative(mode: str) -> bool:
+    """True for the inverted-positive mode, under either of its two spellings."""
+    return mode in (MODE_FULL, MODE_NEGATIVE)
+
+
 DEFAULT_RAW_EXTENSIONS = [".nef", ".nrw", ".cr2", ".cr3", ".arw", ".dng", ".raf", ".orf", ".rw2"]
 
 _INVALID_FOLDER_NAME_CHARS = re.compile(r'[\x00-\x1f<>:"/\\|?*]')
@@ -161,6 +175,30 @@ class FramingConfig(Persisted):
     final_dimensions_px: list[int] = field(default_factory=lambda: [6016, 4016])
 
 
+JPEG_SUBSAMPLINGS = ("4:4:4", "4:2:0")
+DEFAULT_ASSEMBLY_TEMPLATE = "{idno}-000"
+_ASSEMBLY_FIELD = "master.assembly.template"
+
+
+@dataclass
+class AssemblyConfig(Persisted):
+    """Obverse + reverse view of an object; read and kept, not acted on yet."""
+
+    enabled: bool = False
+    template: str = DEFAULT_ASSEMBLY_TEMPLATE
+    quality: int = 90  # JPEG quality of the assembled view
+
+
+@dataclass
+class MasterConfig(Persisted):
+    """Settings of the `master` mode; written to `campaign.json` only in that mode."""
+
+    # Side of the initial square frame, % of the short side of the developed image.
+    square_side_pct: float = 100.0
+    jpeg_subsampling: str = "4:4:4"  # 4:4:4 | 4:2:0
+    assembly: AssemblyConfig = field(default_factory=AssemblyConfig)
+
+
 @dataclass
 class TiffExportConfig(Persisted):
     enabled: bool = True
@@ -233,8 +271,10 @@ class Campaign(Persisted):
     # behavior). "simple": watch → stabilize → assign name → move the RAW
     # as-is, nothing else — enforced by validate() forcing framing/exports
     # off below rather than trusting every caller to have set them
-    # consistently.
-    mode: str = "full"  # full | simple
+    # consistently. "master": TIFF + JPEG master of an object, no inversion,
+    # square frame carried over from one image to the next. "negative" is
+    # read as "full" (see `CAMPAIGN_MODES`).
+    mode: str = MODE_FULL  # full | negative | simple | master
     equipment: EquipmentConfig = field(default_factory=EquipmentConfig)
     capture: CaptureConfig = field(default_factory=CaptureConfig)
     naming: NamingConfig = field(default_factory=NamingConfig)
@@ -243,6 +283,8 @@ class Campaign(Persisted):
     iptc: IptcConfig = field(default_factory=IptcConfig)
     options: OptionsConfig = field(default_factory=OptionsConfig)
     imaging: ImagingConfig = field(default_factory=ImagingConfig)
+    # Written only when `mode` is "master" (`_to_dict`).
+    master: MasterConfig = field(default_factory=MasterConfig)
 
     def validate(self) -> None:
         """Validates `campaign.json`. Raises `InvalidCampaignError` (E-10)."""
@@ -253,9 +295,13 @@ class Campaign(Persisted):
         if not self.name or _INVALID_FOLDER_NAME_CHARS.search(self.name):
             raise InvalidCampaignError("name", f"not a valid folder name: {self.name!r}")
 
-        if self.mode not in {"full", "simple"}:
-            raise InvalidCampaignError("mode", f"must be one of full, simple: {self.mode!r}")
-        if self.mode == "simple":
+        if not isinstance(self.mode, str) or self.mode not in CAMPAIGN_MODES:
+            raise InvalidCampaignError(
+                "mode", f"must be one of {', '.join(CAMPAIGN_MODES)}: {self.mode!r}"
+            )
+        if self.mode == MODE_MASTER:
+            _validate_master(self)
+        if self.mode == MODE_SIMPLE:
             if self.framing.enabled:
                 raise InvalidCampaignError("framing.enabled", "must be false when mode is 'simple'")
             if (
@@ -367,6 +413,70 @@ class Campaign(Persisted):
                 )
 
 
+def _validate_master(self: Campaign) -> None:
+    """E-10 unless a `master` campaign has its fixed framing and exports."""
+    if not self.framing.enabled:
+        raise InvalidCampaignError("framing.enabled", "must be true when mode is 'master'")
+    if self.framing.size_mode != "native":
+        raise InvalidCampaignError("framing.size_mode", "must be 'native' when mode is 'master'")
+    if not (self.exports.tiff.enabled and self.exports.jpeg_master.enabled):
+        raise InvalidCampaignError(
+            "exports", "the TIFF and JPEG master exports must be enabled when mode is 'master'"
+        )
+    if self.exports.jpeg_positive.enabled:
+        raise InvalidCampaignError(
+            "exports.jpeg_positive.enabled", "must be false when mode is 'master'"
+        )
+    master = self.master
+    _require_type("master.square_side_pct", master.square_side_pct, (int, float))
+    if not 20 <= master.square_side_pct <= 100:
+        raise InvalidCampaignError("master.square_side_pct", "must be within [20, 100]")
+    if not isinstance(master.jpeg_subsampling, str) or master.jpeg_subsampling not in (
+        JPEG_SUBSAMPLINGS
+    ):
+        raise InvalidCampaignError(
+            "master.jpeg_subsampling",
+            f"must be one of {', '.join(JPEG_SUBSAMPLINGS)}: {master.jpeg_subsampling!r}",
+        )
+    assembly = master.assembly
+    _require_type("master.assembly.enabled", assembly.enabled, bool)
+    _require_type("master.assembly.quality", assembly.quality, int)
+    if not 50 <= assembly.quality <= 100:
+        raise InvalidCampaignError("master.assembly.quality", "must be within [50, 100]")
+    template = _parse_idno_template(_ASSEMBLY_FIELD, assembly.template, counters=0)
+    if self.naming.source == "idno":
+        _check_assembly_template(self.naming, template, assembly.enabled)
+    elif assembly.enabled:
+        raise InvalidCampaignError(
+            "master.assembly.enabled", "needs names built from an idno (naming.source 'idno')"
+        )
+
+
+def _check_assembly_template(naming: NamingConfig, assembly: NamingTemplate, enabled: bool) -> None:
+    """The assembled view's name is never a series name, nor the chart's once it is enabled."""
+    transforms = naming.build_transforms()
+    series = naming.build_template()
+    chart = naming.build_chart_template()
+    for idno in _CHART_PROBE_IDNOS:
+        context = NamingContext(values={_IDNO_FIELD: idno})
+        try:
+            name = render(assembly, context, transforms=transforms).name
+            chart_name = render(chart, context, transforms=transforms).name
+        except NamingError as exc:
+            raise InvalidCampaignError(_ASSEMBLY_FIELD, exc.reason) from exc
+        if is_series_name(series, name_base(idno, transforms), name):
+            raise InvalidCampaignError(
+                _ASSEMBLY_FIELD,
+                f"gives {name!r} for idno {idno!r}, a name the series counter can produce",
+            )
+        if enabled and name == chart_name:
+            raise InvalidCampaignError(
+                _ASSEMBLY_FIELD,
+                f"gives {name!r} for idno {idno!r}, the name of the chart image "
+                "(set naming.chart_template to another name)",
+            )
+
+
 def _validate_naming(naming: NamingConfig) -> None:
     """E-10 on an invalid `naming` section; the idno settings only count for "idno"."""
     if not isinstance(naming.source, str) or naming.source not in NAMING_SOURCES:
@@ -390,9 +500,10 @@ def _validate_naming(naming: NamingConfig) -> None:
     _check_chart_template(naming, transforms)
 
 
-def _require_type(field_name: str, value: Any, kind: type) -> None:
-    if isinstance(value, bool) or not isinstance(value, kind):
-        raise InvalidCampaignError(field_name, f"must be of type {kind.__name__}: {value!r}")
+def _require_type(field_name: str, value: Any, kind: type | tuple[type, ...]) -> None:
+    if (isinstance(value, bool) and kind is not bool) or not isinstance(value, kind):
+        names = " or ".join(k.__name__ for k in (kind if isinstance(kind, tuple) else (kind,)))
+        raise InvalidCampaignError(field_name, f"must be of type {names}: {value!r}")
 
 
 def _check_regex(field_name: str, pattern: str) -> None:
@@ -635,6 +746,8 @@ def _to_dict(campaign: Campaign) -> dict[str, Any]:
     if campaign.naming.source == "csv":
         for key in _IDNO_NAMING_KEYS:
             data["naming"].pop(key, None)
+    if campaign.mode != MODE_MASTER:
+        data.pop("master", None)
     return data
 
 
@@ -642,7 +755,7 @@ _CAMPAIGN_KEYS = frozenset(
     {
         "name", "schema_version", "description", "created", "operator", "institution",
         "media_type", "negative_format", "mode", "equipment", "capture", "naming",
-        "framing", "exports", "iptc", "options", "imaging",
+        "framing", "exports", "iptc", "options", "imaging", "master",
     }
 )  # fmt: skip
 
@@ -659,7 +772,7 @@ def _from_dict(data: dict[str, Any], reader: Reader | None = None) -> Campaign:
             institution=data.get("institution", ""),
             media_type=data.get("media_type", "photo_negative"),
             negative_format=data.get("negative_format", ""),
-            mode=data.get("mode", "full"),
+            mode=data.get("mode", MODE_FULL),
             equipment=reader.build(EquipmentConfig, data.get("equipment", {}), "equipment"),
             capture=reader.build(CaptureConfig, data.get("capture", {}), "capture"),
             naming=reader.build(NamingConfig, data.get("naming", {}), "naming"),
@@ -668,6 +781,7 @@ def _from_dict(data: dict[str, Any], reader: Reader | None = None) -> Campaign:
             iptc=reader.build(IptcConfig, data.get("iptc", {}), "iptc"),
             options=reader.build(OptionsConfig, data.get("options", {}), "options"),
             imaging=reader.build(ImagingConfig, data.get("imaging", {}), "imaging"),
+            master=_master_from_dict(data.get("master", {}), reader),
         )
     except KeyError as exc:
         raise InvalidCampaignError("(file)", f"missing required field: {exc}") from exc
@@ -678,6 +792,16 @@ def _from_dict(data: dict[str, Any], reader: Reader | None = None) -> Campaign:
             campaign.unknown_fields[key] = value
             reader.report(key)
     return campaign
+
+
+def _master_from_dict(data: Any, reader: Reader) -> MasterConfig:
+    if not isinstance(data, dict):
+        raise TypeError("master: expected an object")
+    master = reader.build(
+        MasterConfig, {k: v for k, v in data.items() if k != "assembly"}, "master"
+    )
+    master.assembly = reader.build(AssemblyConfig, data.get("assembly", {}), "master.assembly")
+    return master
 
 
 def _exports_from_dict(data: dict[str, Any], reader: Reader) -> ExportsConfig:

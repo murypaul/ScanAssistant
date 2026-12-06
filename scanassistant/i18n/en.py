@@ -355,6 +355,7 @@ STRINGS: dict[str, str] = {
     "capture.confidence_review": "● TO CHECK {score}",
     "capture.confidence_impossible": "● IMPOSSIBLE {score}",
     "capture.confidence_manual": "● MANUAL",
+    "capture.frame_square": "Square frame {side} px",
     "capture.cannot_start_title": "Cannot start capture",
     "capture.error_csv_exhausted": (
         "No name left in the inventory. Add rows to the CSV or finish the campaign."
@@ -388,12 +389,17 @@ STRINGS: dict[str, str] = {
     "wizard.step1.institution": "Institution",
     "wizard.step1.negative_format": "Negative format (documentary label)",
     "wizard.step1.mode": "Capture mode",
-    "wizard.step1.mode_full": "Full processing",
+    "wizard.step1.mode_negative": "Negative (inverted positive)",
+    "wizard.step1.mode_master": "Master (TIFF + JPEG, no inversion)",
     "wizard.step1.mode_simple": "Simple (RAW only)",
-    "wizard.step1.mode_hint": (
-        "Simple mode only renames and files incoming RAWs — no crop detection, "
-        "no positive, no TIFF/JPEG exports. The Framing and Exports steps are "
-        "skipped."
+    "wizard.step1.hint_full": "Frame detection, inverted positive, TIFF and JPEG exports.",
+    "wizard.step1.hint_master": (
+        "Objects, coins: TIFF and JPEG masters, no inversion. A square frame carries over "
+        "from one image to the next."
+    ),
+    "wizard.step1.hint_simple": (
+        "Only renames and files the RAWs: no frame, no positive, no exports. "
+        "The Framing and Exports steps are skipped."
     ),
     "wizard.step1.clone_button": "Clone settings from an existing campaign…",
     "wizard.step1.clone_browse_title": "Select an existing campaign folder",
@@ -421,6 +427,9 @@ STRINGS: dict[str, str] = {
     "wizard.step3.validation_ok": "{rows} row(s) ready to import.",
     "wizard.step3.validation_warnings": " ({count} warning(s))",
     "wizard.step3.validation_errors": "{count} problem(s) found — fix the CSV and retry:",
+    "wizard.master.title": "Square frame",
+    "wizard.master.subtitle": "Every image starts from the previous frame; C resets it.",
+    "wizard.master.square_side": "Square side (% of the short side)",
     "wizard.step4.title": "Shooting and cropping",
     "wizard.step4.subtitle": "Default orientation and cropping behavior for this campaign.",
     "wizard.step4.framing_enabled": "Automatic frame detection enabled",

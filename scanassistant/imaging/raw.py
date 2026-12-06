@@ -65,9 +65,19 @@ class RawDecoder(Protocol):
         ...
 
     def develop(
-        self, path: Path, *, user_wb: list[float] | None = None, linear: bool = False
+        self,
+        path: Path,
+        *,
+        user_wb: list[float] | None = None,
+        linear: bool = False,
+        gamma: tuple[float, float] | None = None,
     ) -> RawDevelopment:
         """Full development (`rawpy.postprocess`).
+
+        `gamma`: `(power, toe slope)` of the output curve; `None` keeps
+        LibRaw's default (BT.709, which renders an sRGB-tagged file
+        8 to 16 codes darker than the sRGB curve, `(2.4, 12.92)`). Ignored
+        with `linear`.
 
         `user_wb`: `[R, G1, B, G2]` multipliers overriding the camera's own
         white balance (`use_camera_wb=True`) when given.
@@ -170,7 +180,12 @@ class RawpyDecoder:
             )
 
     def develop(
-        self, path: Path, *, user_wb: list[float] | None = None, linear: bool = False
+        self,
+        path: Path,
+        *,
+        user_wb: list[float] | None = None,
+        linear: bool = False,
+        gamma: tuple[float, float] | None = None,
     ) -> RawDevelopment:
         import rawpy
 
@@ -181,6 +196,6 @@ class RawpyDecoder:
                 no_auto_bright=True,
                 output_bps=16,
                 output_color=rawpy.ColorSpace.raw if linear else rawpy.ColorSpace.sRGB,
-                **({"gamma": (1, 1)} if linear else {}),
+                **({"gamma": (1, 1)} if linear else {"gamma": gamma} if gamma else {}),
             )
             return RawDevelopment(pixels=rgb)

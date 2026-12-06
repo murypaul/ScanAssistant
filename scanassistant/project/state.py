@@ -31,6 +31,18 @@ class FramingState(Persisted):
 
 
 @dataclass
+class LastFrameState(Persisted):
+    """Last square frame of a `master` campaign, as fractions of the reference image.
+
+    `x` and `y` over the width and the height; `side` over the short side.
+    """
+
+    x: float = 0.0
+    y: float = 0.0
+    side: float = 0.0
+
+
+@dataclass
 class ContentFramingState(Persisted):
     """Content frame within the support frame (`imaging.content_framing`),
     for the reading positive only — never applied to the master."""
@@ -113,10 +125,17 @@ class ProjectState(Persisted):
     current_idno: str = ""
     chart_armed: bool = False
     file_marks: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # `master` mode: the frame proposed for the next image; omitted while unset.
+    last_frame: LastFrameState | None = None
 
 
 # Keys omitted from the file while at their default value, with that default.
-_OMITTED_AT_DEFAULT: dict[str, Any] = {"current_idno": "", "chart_armed": False, "file_marks": {}}
+_OMITTED_AT_DEFAULT: dict[str, Any] = {
+    "current_idno": "",
+    "chart_armed": False,
+    "file_marks": {},
+    "last_frame": None,
+}
 
 
 def load_state(path: Path) -> ProjectState:
@@ -154,7 +173,7 @@ _STATE_KEYS = frozenset(
     {
         "schema_version", "mode", "csv_cursor", "current_image", "export_queue",
         "ignored_files", "pause_queue", "error_images", "current_idno", "chart_armed",
-        "file_marks",
+        "file_marks", "last_frame",
     }
 )  # fmt: skip
 
@@ -209,12 +228,26 @@ def _from_dict(data: dict[str, Any], reader: Reader | None = None) -> ProjectSta
         current_idno=_typed(data, "current_idno", str, ""),
         chart_armed=_typed(data, "chart_armed", bool, False),
         file_marks=_file_marks(data.get("file_marks", {})),
+        last_frame=_last_frame(data.get("last_frame"), reader),
     )
     for key, value in data.items():
         if key not in _STATE_KEYS:
             state.unknown_fields[key] = value
             reader.report(key)
     return state
+
+
+def _last_frame(value: Any, reader: Reader) -> LastFrameState | None:
+    """Tolerant read: anything but a usable frame means "none yet" (initial frame)."""
+    if not isinstance(value, dict):
+        return None
+    frame = reader.build(LastFrameState, value, "last_frame")
+    numbers = (frame.x, frame.y, frame.side)
+    if not all(isinstance(n, (int, float)) and not isinstance(n, bool) for n in numbers):
+        return None
+    if not (0 <= frame.x <= 1 and 0 <= frame.y <= 1 and 0 < frame.side <= 1):
+        return None
+    return frame
 
 
 def _typed(data: dict[str, Any], key: str, kind: type, default: Any) -> Any:

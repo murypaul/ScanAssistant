@@ -350,8 +350,14 @@ class RasterDecoder:
         )
 
     def develop(
-        self, path: Path, *, user_wb: list[float] | None = None, linear: bool = False
+        self,
+        path: Path,
+        *,
+        user_wb: list[float] | None = None,
+        linear: bool = False,
+        gamma: tuple[float, float] | None = None,
     ) -> RawDevelopment:
+        # `gamma` is ignored: the file already carries its own tone curve.
         source = _read_source(path)
         pixels = _finish(source.pixels, source.icc, user_wb=user_wb, linear=linear)
         return RawDevelopment(pixels=np.ascontiguousarray(_orient(pixels, source.orientation)))
