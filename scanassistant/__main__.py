@@ -76,7 +76,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(t("app.version_line", version=__version__))
         return 0
 
-    techlog.setup_logging(debug=args.debug)
+    log_path = techlog.setup_logging(debug=args.debug)
+    techlog.enable_faulthandler(log_path.parent)
     techlog.install_excepthook()
     logger = techlog.get_logger()
     logger.info("SYSTEM/started version=%s", __version__)

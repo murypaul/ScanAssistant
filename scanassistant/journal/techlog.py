@@ -9,6 +9,7 @@ in the user log directory (`platformdirs`); once a campaign opens,
 
 from __future__ import annotations
 
+import faulthandler
 import logging
 import logging.handlers
 import os
@@ -17,6 +18,7 @@ import threading
 from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
+from typing import TextIO
 
 import platformdirs
 
@@ -87,6 +89,33 @@ def install_excepthook() -> None:
 
     sys.excepthook = _log_main_thread
     threading.excepthook = _log_thread
+
+
+FAULTHANDLER_FILE = "faulthandler.log"
+_faulthandler_file: TextIO | None = None
+
+
+def enable_faulthandler(log_dir: Path | None = None) -> Path | None:
+    """Dumps the Python stack of every thread to `<log_dir>/faulthandler.log` on a
+    native crash (SIGSEGV, SIGABRT, SIGBUS, SIGFPE, SIGILL), which `debug.log`
+    cannot record. The file stays open for the whole process: the handler writes
+    to its descriptor from the signal handler. Returns the path, or `None` when
+    the file cannot be opened (logged, never raised).
+    """
+    global _faulthandler_file
+    log_dir = log_dir or default_log_dir()
+    path = log_dir / FAULTHANDLER_FILE
+    try:
+        log_dir.mkdir(parents=True, exist_ok=True)
+        handle = open(path, "a", buffering=1, encoding="utf-8")  # noqa: SIM115 - kept open on purpose
+        faulthandler.enable(file=handle, all_threads=True)
+    except (OSError, RuntimeError, ValueError):
+        get_logger().warning("could not enable faulthandler", exc_info=True)
+        return None
+    previous, _faulthandler_file = _faulthandler_file, handle
+    if previous is not None:
+        previous.close()
+    return path
 
 
 # --- open file descriptors ----------------------------------------------------

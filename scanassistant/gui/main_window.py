@@ -631,6 +631,7 @@ class MainWindow(QMainWindow):
         wizard = NewCampaignWizard(self, max_name_length=self.context.config.csv.max_name_length)
         if wizard.exec() == QDialog.DialogCode.Accepted and wizard.result_campaign:
             self._open_project(wizard.result_campaign.paths.root)
+        wizard.deleteLater()
 
     def _on_open_campaign(self) -> None:
         path = QFileDialog.getExistingDirectory(self, t("home.open_campaign"))

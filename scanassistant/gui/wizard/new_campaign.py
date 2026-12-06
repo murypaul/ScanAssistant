@@ -587,9 +587,8 @@ class MetadataPage(QWizardPage):
 class SummaryPage(QWizardPage):
     """Step 7: summary → creation."""
 
-    def __init__(self, wizard: NewCampaignWizard) -> None:
+    def __init__(self) -> None:
         super().__init__()
-        self._wizard = wizard
         self.setTitle(t("wizard.step7.title"))
         self.setSubTitle(t("wizard.step7.subtitle"))
         self.summary_label = QLabel()
@@ -597,8 +596,15 @@ class SummaryPage(QWizardPage):
         layout = QVBoxLayout(self)
         layout.addWidget(self.summary_label)
 
+    def _owner(self) -> NewCampaignWizard:
+        """The wizard comes from Qt (`wizard()`): a Python attribute holding it would
+        form a reference cycle that the garbage collector frees in a worker thread."""
+        owner = self.wizard()
+        assert isinstance(owner, NewCampaignWizard)
+        return owner
+
     def initializePage(self) -> None:
-        w = self._wizard
+        w = self._owner()
         mode_label = (
             t("wizard.step1.mode_simple")
             if w.identity_page.mode_combo.currentData() == "simple"
@@ -620,7 +626,7 @@ class SummaryPage(QWizardPage):
         self.summary_label.setText("\n".join(lines))
 
     def validatePage(self) -> bool:
-        return self._wizard.create_campaign_now()
+        return self._owner().create_campaign_now()
 
 
 class NewCampaignWizard(QWizard):
@@ -647,7 +653,7 @@ class NewCampaignWizard(QWizard):
         self._framing_page_id = self.addPage(self.framing_page)
         self._exports_page_id = self.addPage(self.exports_page)
         self._metadata_page_id = self.addPage(self.metadata_page)
-        self.addPage(SummaryPage(self))
+        self.addPage(SummaryPage())
 
         self.result_campaign: CreatedCampaign | None = None
         self._template: Campaign | None = None
