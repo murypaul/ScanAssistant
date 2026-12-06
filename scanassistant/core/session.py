@@ -23,6 +23,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 
+from scanassistant.core.assembly import AssemblyCoordinator, AssemblyTask
 from scanassistant.core.errors import (
     IllegalTransitionError,
     IntegrityCheckFailedError,
@@ -309,6 +310,19 @@ class CaptureSession:
         self._waiting_notified: set[str] = set()  # files already flagged E-27 or E-28
         self._reset_request: _SeriesResetRequest | None = None
         self._pump_failures_notified: set[str] = set()
+        # Obverse + reverse view (`master` mode, enabled): no-op otherwise.
+        self._assembly = AssemblyCoordinator(
+            campaign=campaign,
+            paths=paths,
+            fs=fs,
+            journal=journal,
+            inventory=inventory,
+            executor=self.export_executor,
+            runner=export_runner,
+            export_queue=self.export_queue,
+            exports_pending=lambda name: name in self._export_pending_kinds,
+            on_failure=lambda action, exc, key: self._internal_failure(action, exc, key=key),
+        )
         self._reconcile_export_queue_context()
 
     def _reconcile_export_queue_context(self) -> None:
@@ -384,7 +398,9 @@ class CaptureSession:
         events.extend(
             self._drain_pending_ingest(deadline, before_finalize_current=before_finalize_current)
         )
-        if self._suspended_code is None and len(self.export_queue):
+        if self._suspended_code is None:
+            events.extend(self._assembly.resume())
+        if self._suspended_code is None and (len(self.export_queue) or self._assembly.busy):
             events.extend(self._drain_exports(deadline))
         events.extend(self._check_queue_growth())
         return events
@@ -716,6 +732,8 @@ class CaptureSession:
         in a row before the first one's exports finish) — so the tracker is
         set to that count, not incremented by it, to avoid double-counting.
         """
+        if "tiff" in kinds:
+            self._assembly.drop_of(name, "re-exported")
         in_flight = self.export_queue.in_flight_count(name)
         if in_flight > self._stale_completions.get(name, 0):
             self._stale_completions[name] = in_flight
@@ -783,7 +801,7 @@ class CaptureSession:
         merely still running (`ExportQueue.to_state_entries()`).
 
         """
-        events: list[SessionEvent] = []
+        events: list[SessionEvent] = self._assembly.take_events()
         if self._suspended_code is not None:
             # Critical suspension: the queue stays as-is, resumed on the next
             # non-suspended `pump()` (or explicitly via `resume_from_critical`).
@@ -819,6 +837,9 @@ class CaptureSession:
         if self._positive_finalize_executor is not None:
             completed += self._positive_finalize_executor.collect_completed()
         for task, result in completed:
+            if isinstance(task, AssemblyTask):
+                events.extend(self._assembly.finish(task, result))
+                continue
             self.export_queue.complete(task)
             stale_count = self._stale_completions.get(task.name)
             if stale_count:
@@ -860,6 +881,7 @@ class CaptureSession:
             if remaining:
                 continue
             del self._export_pending_kinds[task.name]
+            self._assembly.on_exports_complete(task.name)
             if task.name in self._awaiting_export:
                 self._awaiting_export.discard(task.name)
                 events.append(
@@ -867,6 +889,13 @@ class CaptureSession:
                 )
             else:
                 self._exports_ready.add(task.name)
+        if deadline is None and wait and self._assembly.busy:
+            # Shutdown: the views queued by the exports just collected finish too.
+            self.export_executor.wait_idle()
+            for task, result in self.export_executor.collect_completed():
+                if isinstance(task, AssemblyTask):
+                    events.extend(self._assembly.finish(task, result))
+        events.extend(self._assembly.take_events())
         self.state.export_queue = self.export_queue.to_state_entries()
         return events
 
@@ -1328,6 +1357,7 @@ class CaptureSession:
         name = current.assigned_name
         events: list[SessionEvent] = []
 
+        self._assembly.drop_of(name, "rejected")
         cancelled = self.export_queue.cancel(name)
         in_flight = self.export_queue.in_flight_count(name)
         if in_flight:
@@ -1429,6 +1459,7 @@ class CaptureSession:
         if row[STATUS_COLUMN] != "done":
             raise ValueError(f"{name!r} is not done — nothing to redo")
 
+        self._assembly.drop_of(name, "redo")
         self.inventory.set_status(name, "todo")
         self.inventory.set_source_file(name, "")
         before_cursor = self.inventory.cursor
@@ -1474,6 +1505,7 @@ class CaptureSession:
         Never looks in `RAW/`: a RAW is only ever moved, not deleted.
         """
         deleted: list[str] = []
+        self._assembly.drop_of(name, "derivatives_deleted")
         for image_file in self._image_files(name, include_raw=False):
             self.fs.remove(image_file.path)
             deleted.append(str(image_file.path))
@@ -1515,6 +1547,7 @@ class CaptureSession:
         `_OLD` already there), the whole set gets the first free `__<n>`
         suffix: nothing is overwritten and the move never fails on it.
         Returns the names the files carry in `BACKUP/`."""
+        self._assembly.drop_of(name, "moved_to_backup")
         stamp = self._now_wall.now().strftime("%Y%m%dT%H%M%S")
         wanted: list[tuple[Path, Path]] = []
         for image_file in self._image_files(name, include_raw=True):
@@ -1691,6 +1724,10 @@ class CaptureSession:
         current.assigned_name = new_name
         if exports_were_ready:
             self._exports_ready.add(new_name)
+        # The new name may be a face of its idno (a reverse renamed into place).
+        self._assembly.drop_of(new_name, "renamed")
+        if exports_were_ready:
+            self._assembly.on_exports_complete(new_name)
 
         renamed_details: dict[str, object] = {
             "old": old_name,
@@ -1717,6 +1754,7 @@ class CaptureSession:
         """Moves already-produced (never regenerated) derivatives for
         `old_name` to `new_name`, positive JPEG suffix included."""
         renamed: list[str] = []
+        self._assembly.drop_of(old_name, "renamed")
         for image_file in self._image_files(old_name, include_raw=False):
             destination = image_file.directory / image_file.renamed(new_name)
             self.fs.rename(image_file.path, destination)
@@ -2482,6 +2520,7 @@ class CaptureSession:
         events: list[SessionEvent] = []
         moved_names: list[str] = []
         moved_files = 0
+        self._assembly.drop(idno, "series_reset")
         try:
             for name in names:
                 self._remove_inventory_row(name, cause="series_reset", save_events=events)
@@ -2761,6 +2800,7 @@ class CaptureSession:
         if not self.fs.exists(raw_path):
             raise ValueError(f"RAW file for {name!r} is missing")
 
+        self._assembly.drop_of(name, "reopened")
         if not self.paused:
             self.pause()
             self._correction_auto_paused = True
@@ -2882,6 +2922,12 @@ class CaptureSession:
         """Releases both background executors' worker thread(s), if any —
         `self.export_executor` and, when configured, the print_engine
         finalize pool. Call after `stop()`."""
+        if self._assembly.busy:
+            # A view still running when the capture closes is journaled, not left unreported.
+            self.export_executor.wait_idle()
+            for task, result in self.export_executor.collect_completed():
+                if isinstance(task, AssemblyTask):
+                    self._assembly.finish(task, result)
         self.export_executor.shutdown()
         if self._positive_finalize_executor is not None:
             self._positive_finalize_executor.shutdown()

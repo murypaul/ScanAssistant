@@ -15,6 +15,7 @@ from pathlib import Path
 
 import numpy as np
 
+from scanassistant.core.assembly import AssemblyTask, run_assembly
 from scanassistant.core.metadata_step import MetadataOutcome, write_derivative_metadata
 from scanassistant.core.queue import (
     ContentFrameOutcome,
@@ -76,6 +77,14 @@ class MasterExportRunner:
         self._cached_master: master_pipeline.DevelopedMaster | None = None
 
     def run(self, task: ExportTask) -> ExportResult | ExportFailure | None:
+        if isinstance(task, AssemblyTask):
+            return run_assembly(
+                task,
+                campaign=self._campaign,
+                paths=self._paths,
+                metadata_writer=self._metadata_writer,
+                journal=self._journal,
+            )
         context = task.context
         if context is None:
             # `CaptureSession` rebuilds every queued task's context from the

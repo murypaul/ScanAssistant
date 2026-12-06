@@ -55,6 +55,12 @@ class CampaignPaths:
         return self.root / "JPEG_POSITIVE"
 
     @property
+    def assembly_dir(self) -> Path:
+        """Obverse + reverse views (`master` mode): regenerable, not part of
+        `SUBDIRECTORIES` since only a campaign with the view enabled has one."""
+        return self.root / "ASSEMBLY"
+
+    @property
     def rejected_dir(self) -> Path:
         return self.root / "REJECTED"
 

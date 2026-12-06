@@ -430,6 +430,11 @@ STRINGS: dict[str, str] = {
     "wizard.master.title": "Square frame",
     "wizard.master.subtitle": "Every image starts from the previous frame; C resets it.",
     "wizard.master.square_side": "Square side (% of the short side)",
+    "wizard.master.assembly": "Obverse + reverse view",
+    "wizard.master.assembly_tooltip": (
+        "One JPEG per idno with the first two images side by side, in ASSEMBLY. "
+        "Needs naming from an idno."
+    ),
     "wizard.step4.title": "Shooting and cropping",
     "wizard.step4.subtitle": "Default orientation and cropping behavior for this campaign.",
     "wizard.step4.framing_enabled": "Automatic frame detection enabled",
@@ -612,6 +617,13 @@ STRINGS: dict[str, str] = {
         "Idno {idno} gives the same name as {other}. Check the character transformations."
     ),
     "error.A-12": "Idno {idno} does not match the expected pattern {pattern}.",
+    "error.A-15": (
+        "No obverse + reverse view for {idno}: the two faces have different frame sizes."
+    ),
+    "error.E-31": (
+        "The obverse + reverse view of {idno} could not be written: {reason}. "
+        "The two faces are safe."
+    ),
     # --- naming by idno ---
     "naming.template": "Name formula",
     "naming.template_tooltip": (

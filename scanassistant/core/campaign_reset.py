@@ -3,7 +3,7 @@
 Never deletes a captured negative: `RAW/` and `REJECTED/` are archived into
 a timestamped `BACKUP/<stamp>/` subfolder instead, same as any other
 conflict-resolution move elsewhere in the project. `TIFF/`, `JPEG_MASTER/`,
-`JPEG_POSITIVE/` are fully regenerable from the RAW + campaign settings, so
+`JPEG_POSITIVE/` and `ASSEMBLY/` are fully regenerable from the RAW + campaign settings, so
 their contents are deleted outright. Campaign settings (`campaign.json`)
 are never touched — only the inventory/state that tracks *progress*
 through the campaign.
@@ -22,7 +22,7 @@ from scanassistant.project.layout import CampaignPaths
 from scanassistant.project.state import ProjectState, save_state
 
 _ARCHIVED_DIRS = ("raw_dir", "rejected_dir")
-_REGENERABLE_DIRS = ("tiff_dir", "jpeg_master_dir", "jpeg_positive_dir")
+_REGENERABLE_DIRS = ("tiff_dir", "jpeg_master_dir", "jpeg_positive_dir", "assembly_dir")
 
 
 @dataclass(frozen=True)

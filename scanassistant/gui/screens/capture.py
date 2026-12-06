@@ -1650,7 +1650,9 @@ class CaptureScreen(QWidget):
         self._ensure_negative_view_for_editing()
         dx, dy = _rotate_delta_to_canonical(dx, dy, self._effective_rotation_deg())
         frame = self._current_frame_result
-        scale = self._current_preview_scale_factor
+        # The frame and a step are both in preview pixels. The negative modes have always
+        # moved it by `scale` preview pixels per step; the master mode moves it by one.
+        scale = 1.0 if self._is_master else self._current_preview_scale_factor
         new_frame = replace(frame, x=round(frame.x + dx * scale), y=round(frame.y + dy * scale))
         self._start_frame_edit(new_frame)
 

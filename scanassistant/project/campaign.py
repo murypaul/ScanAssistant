@@ -182,7 +182,7 @@ _ASSEMBLY_FIELD = "master.assembly.template"
 
 @dataclass
 class AssemblyConfig(Persisted):
-    """Obverse + reverse view of an object; read and kept, not acted on yet."""
+    """Obverse + reverse view of an object (`imaging.assembly`)."""
 
     enabled: bool = False
     template: str = DEFAULT_ASSEMBLY_TEMPLATE
@@ -679,6 +679,8 @@ def create_campaign(
         inventory = imported.inventory
 
     paths = create_campaign_tree(root)
+    if campaign.mode == MODE_MASTER and campaign.master.assembly.enabled:
+        paths.assembly_dir.mkdir(exist_ok=True)
     save_campaign(campaign, paths.campaign_json)
     inventory.save(paths.inventory_csv)
 

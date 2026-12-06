@@ -51,6 +51,9 @@ _WARNING_KEYS = {
     "A-10": "error.A-10",
     "A-11": "error.A-11",
     "A-12": "error.A-12",
+    # Master mode, obverse + reverse view: the faces are never affected.
+    "A-15": "error.A-15",
+    "E-31": "error.E-31",
 }
 
 _CRITICAL_KEYS = {

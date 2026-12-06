@@ -484,12 +484,25 @@ class MasterFramingPage(QWizardPage):
         self.square_side_spin.setDecimals(1)
         self.square_side_spin.setSuffix(" %")
         self.square_side_spin.setValue(MasterConfig().square_side_pct)
+        self.assembly_check = QCheckBox(t("wizard.master.assembly"))
+        self.assembly_check.setToolTip(t("wizard.master.assembly_tooltip"))
         form = QFormLayout(self)
         form.addRow(t("wizard.master.square_side"), self.square_side_spin)
+        form.addRow("", self.assembly_check)
+
+    def initializePage(self) -> None:
+        # The view is named from an idno: not offered with a CSV (the wizard comes from Qt,
+        # not from an attribute, to avoid a reference cycle).
+        owner = self.wizard()
+        by_idno = not isinstance(owner, NewCampaignWizard) or owner.naming_page.source == "idno"
+        self.assembly_check.setEnabled(by_idno)
+        if not by_idno:
+            self.assembly_check.setChecked(False)
 
     def apply_template(self, template: Campaign) -> None:
         if template.mode == MODE_MASTER:
             self.square_side_spin.setValue(template.master.square_side_pct)
+            self.assembly_check.setChecked(template.master.assembly.enabled)
 
 
 class ExportsPage(QWizardPage):
@@ -843,6 +856,10 @@ class NewCampaignWizard(QWizard):
             campaign.exports.jpeg_master.enabled = True
             campaign.exports.jpeg_positive.enabled = False
             campaign.master.square_side_pct = self.master_page.square_side_spin.value()
+            campaign.master.assembly.enabled = (
+                self.master_page.assembly_check.isEnabled()
+                and self.master_page.assembly_check.isChecked()
+            )
             # `{idno}-000` is the assembled view's name: the chart takes another one.
             if (
                 campaign.master.assembly.enabled

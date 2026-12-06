@@ -30,6 +30,8 @@ def write_derivative_metadata(
     name: str,
     context: ExportContext,
     derivative_path: Path,
+    relation: tuple[str, ...] = (),
+    object_type: str = "",
 ) -> MetadataOutcome:
     """Writes `derivative_path`'s metadata and journals the outcome.
 
@@ -38,7 +40,12 @@ def write_derivative_metadata(
     the writer's own diagnostics (exiftool `stderr`, errno) otherwise.
     """
     production = ProductionInfo(
-        name=name, source_file=context.source_file, idno=context.idno, chart=context.chart
+        name=name,
+        source_file=context.source_file,
+        idno=context.idno,
+        chart=context.chart,
+        relation=relation,
+        object_type=object_type,
     )
     try:
         writer.write(context.raw_path, derivative_path, iptc=iptc, production=production)

@@ -1,7 +1,7 @@
 """Bulk copy of already-produced derivatives to an external destination.
 
 Read-only on the campaign: copies out of `TIFF/`, `JPEG_MASTER/`,
-`JPEG_POSITIVE/` — never touches `RAW/` or the watched folder. No dependency on
+`JPEG_POSITIVE/`, `ASSEMBLY/` — never touches `RAW/` or the watched folder. No dependency on
 PySide6; the project screen wires this to a "Export copies" panel (Folders tab).
 """
 
@@ -20,6 +20,7 @@ _KIND_DIRS = (
     ("tiff_dir", "TIFF"),
     ("jpeg_master_dir", "JPEG_MASTER"),
     ("jpeg_positive_dir", "JPEG_POSITIVE"),
+    ("assembly_dir", "ASSEMBLY"),
 )
 
 

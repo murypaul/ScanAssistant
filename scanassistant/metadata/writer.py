@@ -96,6 +96,7 @@ def _is_out_of_descriptors(exc: BaseException) -> bool:
 
 
 CHART_TYPE = "colour-chart"
+ASSEMBLY_TYPE = "obverse-reverse"
 _STRUCT_SPECIAL = "|,{}[]"
 
 
@@ -114,6 +115,10 @@ class ProductionInfo:
     # the image is the colour chart photo.
     idno: str = ""
     chart: bool = False
+    # Obverse + reverse view: names of the two faces (`XMP-dc:Relation`) and
+    # the `XMP-dc:Type` that tells it from a face or a chart.
+    relation: tuple[str, ...] = ()
+    object_type: str = ""
 
 
 class MetadataWriter(Protocol):
@@ -262,6 +267,10 @@ def _tags(iptc: IptcConfig, production: ProductionInfo) -> dict[str, object]:
         )
     if production.chart:
         tags["XMP-dc:Type"] = CHART_TYPE
+    elif production.object_type:
+        tags["XMP-dc:Type"] = production.object_type
+    if production.relation:
+        tags["XMP-dc:Relation"] = list(production.relation)
     if iptc.creator:
         tags["IPTC:By-line"] = iptc.creator
         tags["XMP-dc:Creator"] = iptc.creator
