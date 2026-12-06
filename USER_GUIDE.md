@@ -31,7 +31,11 @@ files that have been safely ingested.
 
 From the home screen, **New campaign** opens a short wizard:
 
-1. **Identity** — name, description, operator, institution, medium.
+1. **Identity** — name, description, operator, institution, medium, and
+   the **Capture mode**: **Negative (inverted positive)** (the workflow
+   most of this guide describes), **Master (TIFF + JPEG, no inversion)**
+   for objects such as coins (see [Master mode](#master-mode-objects-coins)),
+   or **Simple (RAW only)**.
 2. **Folders** — where the campaign lives, and which folder to watch for
    incoming files (files dropped there get moved into the campaign once
    verified).
@@ -42,11 +46,10 @@ From the home screen, **New campaign** opens a short wizard:
    file is needed, each series is named after the idno read on its label
    — see [Naming by idno](#naming-by-idno).
 4. **Capture & framing** — default orientation, output size mode, margins,
-   whether automatic framing is on. Also where you pick the **capture
-   mode**: *Full processing* (the workflow this guide describes) or
-   *Simple* — RAW only, files renamed and moved with no crop detection
-   and no TIFF/JPEG/positive exports at all; the Framing and Exports
-   wizard steps are skipped for it, since neither applies.
+   whether automatic framing is on. In *Simple* mode (RAW only, files
+   renamed and moved with no crop detection and no TIFF/JPEG/positive
+   exports at all) the Framing and Exports wizard steps are skipped, since
+   neither applies. In *Master* mode this step becomes **Square frame**.
 5. **Exports** — settings for TIFF, JPEG master, and JPEG positive. The
    positive is rendered by a density-domain engine that reconstructs the
    darkroom print process (film base, then film response, then paper
@@ -202,6 +205,52 @@ The raw idno, exactly as typed or scanned, is written to the XMP field
 `AOSourceInvNo` (shown by exiftool as `ArtworkSourceInventoryNo`) of the TIFF, JPEG master and JPEG positive files and of the
 RAW sidecar.
 
+## Master mode (objects, coins)
+
+For objects photographed face up, such as coins and medals, not negatives.
+Nothing is inverted and no frame is detected. Each image gives a
+16-bit TIFF (uncompressed), a full-size JPEG master (4:4:4, exact sRGB
+curve) and no positive.
+
+**Photographing coins, step by step**
+
+1. **New campaign**. On the first page, set **Capture mode** to **Master
+   (TIFF + JPEG, no inversion)**.
+2. **Naming**: pick **Idno labels** (see [Naming by idno](#naming-by-idno)).
+   With the default `{idno}-###`, the obverse is `-001` and the reverse
+   `-002`: the order you shoot them in.
+3. **Square frame** page: **Square side (% of the short side)** sets the
+   first frame (default 100). Tick **Obverse + reverse view** if you want
+   the combined image (below). The **Exports** page only offers the TIFF
+   and the JPEG master.
+4. Start capture. Enter the idno, shoot the obverse, turn the coin, shoot
+   the reverse. Enter the next idno for the next coin. Optional: press
+   **Chart** before the first photo to shoot a colour chart.
+
+**Square frame.** Each image starts with the frame of the previous one;
+nothing is detected. Adjust it only when the coin moved: arrows move it by
+1 preview pixel (Shift: 10), `+` / `-` resize it, and you can drag it or
+its borders. It always stays square. `C` puts back the initial square,
+centred. Frame rotation (Ctrl+arrows)
+is off; `V` still rotates the image.
+
+**Obverse + reverse view.** With the box ticked, once `-001` and `-002` of
+an idno are exported, `ASSEMBLY/{idno}-000.jpg` is written: obverse on the
+left, reverse on the right, at the same scale, with no background added
+and no rotation. It is redone automatically when a face is rejected,
+renamed, redone or re-exported. The colour chart photo is then named
+`{idno}-C` (not `{idno}-000`). Only `-001` and `-002` are used. The file
+records both faces in its metadata.
+
+If the two frames have a different size, no view is made and a banner says
+"No obverse + reverse view for <idno>: the two faces have different frame
+sizes." Give both faces the same frame size, then redo one of them. If the
+file cannot be written, the banner says "The obverse + reverse view of
+<idno> could not be written: <reason>. The two faces are safe."
+
+On the project screen, framing and exports are locked in this mode. A
+version older than 1.23.0 refuses to open a master campaign.
+
 ## Keyboard shortcuts
 
 Everything below works without touching the mouse; the mouse remains
@@ -223,7 +272,7 @@ a time.
 | R | Reject the current image |
 | V | Rotate 90° (cycles 0°→90°→180°→270°) — Shift+V rotates the other way |
 | Ctrl+G | Go to an existing pending name (autocompletes as you type) |
-| C | Recompute the frame (rerun automatic detection) |
+| C | Recompute the frame (rerun automatic detection). In master mode: back to the initial square frame |
 | T | Toggle master (applied-crop) preview |
 | K | Cycle preview (negative → master), same toggle as T — Shift+K cycles the other way |
 | Tab | Pause / resume |
@@ -255,6 +304,8 @@ from whatever crop you've settled on, when you move on to the next image
 or accept/reject the current one. Adjusting a crop several times before
 moving on never produces more than that one final export. If an edit goes
 wrong, drag it back or press `C` to fall back to the automatic detection.
+In [master mode](#master-mode-objects-coins) the frame stays square and
+carries over from one image to the next; Ctrl+← / Ctrl+→ do nothing.
 
 ### White balance
 
@@ -525,6 +576,9 @@ campaign shows a short recovery report: the image that was in progress
 gets finalized, orphaned temporary files are cleaned up, and any export
 that didn't finish is queued again — automatically, nothing to redo by
 hand.
+
+If the app closes abruptly, a crash report, `faulthandler.log`, is written
+in the application's log folder, next to `debug.log`.
 
 Closing normally while exports are still processing shows a small
 "Finalizing: N export(s) pending" panel instead of freezing the window —

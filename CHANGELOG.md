@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.23.0 — 2026-12-03
+## 1.23.0 — 2026-12-06
 
 ### New / Changed
 **Project & Campaign**
@@ -17,6 +17,23 @@
   screen (**Capture** tab, **Names from idno labels**) and locked while a
   capture runs. The **CSV** tab becomes **Images** and lists one row per
   image taken.
+- New **Master (TIFF + JPEG, no inversion)** campaign mode, for objects
+  such as coins, chosen as the **Capture mode** on the first page of the
+  new campaign wizard. Nothing is inverted: each image gives a 16-bit
+  uncompressed TIFF and a full-size JPEG master (4:4:4 chroma, exact sRGB
+  curve), and no positive. The Framing page is replaced by **Square
+  frame** (**Square side (% of the short side)**) and the Exports page only
+  offers the TIFF and the JPEG master.
+- The negative mode is now shown as **Negative (inverted positive)**;
+  existing campaigns are unchanged. On the project screen, framing and
+  exports are locked for a master campaign. A version older than 1.23.0
+  refuses to open a master campaign.
+
+**Framing**
+- In master mode the frame is always square and carries over from one
+  image to the next, with no detection. Adjust it with the arrows (1
+  preview pixel, Shift: 10), `+` / `-`, or by dragging; `C` goes back to
+  the initial square. Frame rotation is off; `V` still rotates the image.
 
 **Capture**
 - Idno field on the capture screen of an idno campaign: scan the label with
@@ -51,6 +68,18 @@
 - The idno exactly as typed or scanned is written to the XMP field
   `AOSourceInvNo` (exiftool: `ArtworkSourceInventoryNo`) of the TIFF, JPEG master and JPEG positive files and of
   the RAW sidecar.
+- New **Obverse + reverse view** option (**Square frame** page, needs idno
+  naming): once `-001` (obverse) and `-002` (reverse) of an idno are
+  exported, `ASSEMBLY/{idno}-000.jpg` is written with the obverse on the
+  left and the reverse on the right, at the same scale, with no background
+  added and no rotation. It is redone automatically when a face is
+  rejected, renamed, redone or re-exported, and records both faces in its
+  metadata. With this option the colour chart photo is named `{idno}-C`.
+- If the two faces have different frame sizes, no view is made and a banner
+  says "No obverse + reverse view for <idno>: the two faces have different
+  frame sizes." If the file cannot be written, the banner says "The
+  obverse + reverse view of <idno> could not be written: <reason>. The two
+  faces are safe."
 
 **Preferences & Shortcuts**
 - New shortcuts in **File ▸ Preferences ▸ Shortcuts**: `F2` to focus the
@@ -72,6 +101,9 @@
 - After you rename the current image by hand, its manual print adjustment
   now follows it to the new name, so the next image that takes the old
   name no longer starts with it.
+- The application could close abruptly a few seconds after a campaign was
+  created with the wizard, during a preview or an export. Fixed. A crash
+  report, `faulthandler.log`, is now written next to the technical log.
 
 **Capture**
 - Number fields show their up and down arrows again in the dark theme.

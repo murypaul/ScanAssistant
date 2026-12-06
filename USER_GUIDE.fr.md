@@ -35,7 +35,11 @@ que des fichiers déjà ingérés en toute sécurité.
 Depuis l'écran d'accueil, **New campaign** ouvre un assistant en plusieurs
 étapes :
 
-1. **Identité** — nom, description, opérateur, institution, support.
+1. **Identité** : nom, description, opérateur, institution, support, et le
+   **Capture mode** : **Negative (inverted positive)** (le déroulé que
+   décrit surtout ce guide), **Master (TIFF + JPEG, no inversion)** pour
+   des objets comme les monnaies (voir [Mode master](#mode-master-objets-monnaies)),
+   ou **Simple (RAW only)**.
 2. **Dossiers** — emplacement de la campagne, et quel dossier surveiller
    pour les fichiers entrants (les fichiers qui y sont déposés sont
    déplacés dans la campagne une fois vérifiés).
@@ -47,12 +51,10 @@ Depuis l'écran d'accueil, **New campaign** ouvre un assistant en plusieurs
    son étiquette, voir [Nommage par idno](#nommage-par-idno).
 4. **Prise de vue et recadrage** — orientation par défaut, mode de
    dimensions de sortie, marges, recadrage automatique activé ou non.
-   C'est aussi ici que se choisit le **mode de capture** : *Full
-   processing* (le déroulé décrit dans ce guide) ou *Simple* — RAW
-   seulement, les fichiers sont renommés et déplacés sans détection de
-   cadre ni aucun export TIFF/JPEG/positif ; les étapes Recadrage et
-   Exports de l'assistant sont alors sautées, aucune des deux ne
-   s'appliquant.
+   En mode *Simple* (RAW seulement, fichiers renommés et déplacés sans
+   détection de cadre ni aucun export TIFF/JPEG/positif), les étapes
+   Recadrage et Exports de l'assistant sont sautées, aucune des deux ne
+   s'appliquant. En mode *Master*, cette étape devient **Square frame**.
 5. **Exports** — réglages pour le TIFF, le JPEG maître et le JPEG positif.
    Le positif est produit par un moteur en domaine de densité qui
    reconstitue le procédé de tirage argentique (base du film, puis réponse
@@ -137,7 +139,7 @@ entièrement dans l'écran dédié [Calibrage positif](#calibrage-positif),
 après la capture — voir plus bas. La capture elle-même se juge sur le
 négatif brut et son histogramme.
 
-**Capture ▸ Rename current image…** renomme l'image en cours de revue —
+**Capture > Rename current image…** renomme l'image en cours de revue —
 son RAW, son sidecar et tout export déjà produit sont déplacés ensemble,
 en place. En mode *Simple*, où renommer à la volée est le principal
 moyen de corriger un nom, cette action est liée à une touche dédiée (`N`)
@@ -216,12 +218,60 @@ L'idno brut, tel que saisi ou lu, est écrit dans le champ XMP
 `AOSourceInvNo` (affiché par exiftool sous le nom `ArtworkSourceInventoryNo`) des fichiers TIFF, JPEG maître et JPEG positif et du
 sidecar du RAW.
 
+## Mode master (objets, monnaies)
+
+Pour des objets photographiés à plat, comme les monnaies et les médailles,
+pas pour des négatifs. Rien n'est inversé et aucun cadre n'est détecté.
+Chaque image donne un TIFF 16 bits (sans compression), un JPEG maître pleine
+taille (4:4:4, courbe sRGB exacte) et aucun positif.
+
+**Photographier des monnaies, pas à pas**
+
+1. **New campaign**. À la première page, régler **Capture mode** sur
+   **Master (TIFF + JPEG, no inversion)**.
+2. **Naming** : choisir **Idno labels** (voir [Nommage par idno](#nommage-par-idno)).
+   Avec `{idno}-###` par défaut, l'avers est `-001` et le revers `-002` :
+   l'ordre de prise de vue.
+3. Page **Square frame** : **Square side (% of the short side)** règle le
+   premier cadre (100 par défaut). Cocher **Obverse + reverse view** pour
+   obtenir l'image combinée (ci-dessous). La page **Exports** ne propose
+   que le TIFF et le JPEG maître.
+4. Lancer la capture. Saisir l'idno, photographier l'avers, retourner la
+   monnaie, photographier le revers. Saisir l'idno suivant pour la monnaie
+   suivante. Facultatif : appuyer sur **Chart** avant la première photo pour
+   photographier une charte de couleurs.
+
+**Cadre carré.** Chaque image démarre avec le cadre de la précédente ;
+rien n'est détecté. Ne l'ajuster que si la monnaie a bougé : les flèches le
+déplacent d'1 pixel d'aperçu (Maj : 10), `+` / `-` le redimensionnent, et on
+peut le glisser, lui ou ses bords. Il reste toujours carré. `C` remet le
+carré initial, centré. La rotation
+du cadre (Ctrl+flèches) est inactive ; `V` fait toujours tourner l'image.
+
+**Vue avers + revers.** Case cochée, dès que `-001` et `-002` d'un idno sont
+exportés, `ASSEMBLY/{idno}-000.jpg` est écrit : avers à gauche, revers à
+droite, à la même échelle, sans fond ajouté ni rotation. Il est refait
+automatiquement quand une face est rejetée, renommée, refaite ou réexportée.
+La photo de charte s'appelle alors `{idno}-C` (et non `{idno}-000`). Seuls
+`-001` et `-002` sont utilisés. Le fichier garde la relation aux deux faces
+dans ses métadonnées.
+
+Si les deux cadres n'ont pas la même taille, aucune vue n'est faite et un
+bandeau indique « No obverse + reverse view for <idno>: the two faces have
+different frame sizes. » Donner le même cadre aux deux faces, puis refaire
+l'une d'elles. Si le fichier ne peut pas être écrit, le bandeau indique
+« The obverse + reverse view of <idno> could not be written: <reason>. The
+two faces are safe. » (les deux faces sont intactes).
+
+Sur l'écran projet, le cadrage et les exports sont verrouillés dans ce mode.
+Une version antérieure à 1.23.0 refuse d'ouvrir une campagne master.
+
 ## Raccourcis clavier
 
 Tout ce qui suit se fait sans toucher la souris, qui reste disponible à
 tout moment. Les raccourcis reposent sur des lettres (indépendants de la
 disposition du clavier). Ce sont les valeurs par défaut — modifiez-les
-depuis **File ▸ Preferences ▸ Shortcuts** (cliquez sur la touche actuelle,
+depuis **File > Preferences > Shortcuts** (cliquez sur la touche actuelle,
 puis appuyez sur la nouvelle). Les déplacements et la rotation du cadre
 (flèches, +/−, Ctrl+flèches) restent fixes — c'est un geste spatial, pas un
 raccourci à choisir — de même que le rôle d'Échap comme annulation dans le
@@ -238,7 +288,7 @@ actif à la fois.
 | R | Rejeter l'image courante |
 | V | Rotation 90° (cycle 0°→90°→180°→270°) — Maj+V tourne dans l'autre sens |
 | Ctrl+G | Aller à un nom déjà en attente (autocomplétion à la saisie) |
-| C | Recalculer le cadre (relance la détection automatique) |
+| C | Recalculer le cadre (relance la détection automatique). En mode master : retour au carré initial |
 | T | Basculer l'aperçu maître (cadre appliqué) |
 | K | Cycler l'aperçu (négatif → maître), même bascule que T — Maj+K cycle dans l'autre sens |
 | Tab | Pause / reprendre |
@@ -271,7 +321,8 @@ moment de passer à l'image suivante ou d'accepter/rejeter l'image en
 cours. Retoucher un cadrage plusieurs fois avant de passer à la suite ne
 produit jamais plus qu'un seul export final. En cas d'erreur, glissez le
 cadre en arrière ou appuyez sur `C` pour revenir à la détection
-automatique.
+automatique. En [mode master](#mode-master-objets-monnaies), le cadre reste
+carré et passe d'une image à la suivante ; Ctrl+flèches gauche et droite sont sans effet.
 
 ### Balance des blancs
 
@@ -330,7 +381,7 @@ la grille.
 
 ## Capture tethered (live view et déclenchement à distance)
 
-Optionnel, désactivé par défaut (à activer dans **File ▸ Preferences ▸
+Optionnel, désactivé par défaut (à activer dans **File > Preferences >
 Camera** — prend effet au prochain démarrage de l'application). Le
 firmware Nikon éteint l'écran arrière de l'appareil tant qu'il est
 connecté en USB : impossible de voir ce qu'on cadre sur l'appareil
@@ -343,7 +394,7 @@ flux en direct et le déclenchement sont concernés.
 Le **Nikon D750** est le premier boîtier pris en charge (USB/PTP). Avant
 de connecter l'appareil :
 
-- Sur l'appareil, régler **menu Setup ▸ USB** sur **PTP/MTP** (pas
+- Sur l'appareil, régler **menu Setup > USB** sur **PTP/MTP** (pas
   *Mass Storage*) — sinon l'OS le monte comme un simple disque USB au
   lieu d'un appareil photo.
 - Sur Linux Mint (et les autres bureaux Cinnamon/GNOME), le service
@@ -410,7 +461,7 @@ complétude et sa régénération).
 ## Calibrage positif
 
 Pas d'aperçu positif pendant la capture — le jugement de tonalité se fait
-entièrement après coup, dans **Project ▸ Positive calibration** (aussi
+entièrement après coup, dans **Project > Positive calibration** (aussi
 accessible en dehors de la capture), un écran dédié qui prend toute la
 fenêtre principale, comme le mode capture plutôt qu'une fenêtre flottante
 à part. La capture elle-même se juge sur le négatif brut et son
@@ -426,7 +477,7 @@ papier (exposition, contraste, point noir, compression douce des hautes
 lumières). Un décodage RAW dédié et un rendu réel (de quelques secondes à
 plusieurs dizaines de secondes par image selon la machine) — pendant la
 capture, il tourne sur un bassin d'ouvriers séparé, dimensionné par
-**Préférences ▸ Traitement ▸ Ouvriers de finalisation du positif**, pour ne
+**Préférences > Traitement > Ouvriers de finalisation du positif**, pour ne
 jamais ralentir l'export TIFF/JPEG maître.
 
 Le positif de lecture exclut aussi automatiquement la bordure non exposée
@@ -566,16 +617,20 @@ de la campagne affiche un court rapport de reprise : l'image en cours est
 finalisée, les fichiers temporaires orphelins sont nettoyés, et tout export
 inachevé est remis en file — automatiquement, rien à refaire à la main.
 
+Si l'application se ferme brutalement, un rapport de plantage,
+`faulthandler.log`, est écrit dans le dossier des journaux de l'application,
+à côté de `debug.log`.
+
 Une fermeture normale pendant que des exports sont encore en cours affiche
 un petit panneau « Finalizing: N export(s) pending » plutôt que de geler la
 fenêtre — patientez, ou cliquez sur **Quit without waiting** pour fermer
 immédiatement (ces exports reprennent automatiquement à la prochaine
 ouverture de la campagne, comme après un crash). Ce comportement se règle
-dans File ▸ Preferences ▸ Processing.
+dans File > Preferences > Processing.
 
 ## Statistiques et complétude
 
-**Project ▸ Statistics** (aussi disponible hors capture, dès qu'une
+**Project > Statistics** (aussi disponible hors capture, dès qu'une
 campagne a des entrées) affiche les totaux, le nombre d'images faites, en
 attente, rejetées ou en erreur, et une **vérification de complétude** :
 pour chaque ligne marquée faite, elle confirme que le RAW renommé et
@@ -588,7 +643,7 @@ Les réglages de campagne sont stockés dans `campaign.json`, à l'intérieur
 du dossier de campagne, et se modifient depuis l'écran projet — aucune
 édition manuelle n'est nécessaire.
 
-Les préférences propres à la machine se règlent depuis **File ▸
+Les préférences propres à la machine se règlent depuis **File >
 Preferences** (désactivé pendant la capture, comme la plupart des menus),
 appliquées et enregistrées dès le changement :
 

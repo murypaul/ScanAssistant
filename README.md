@@ -35,6 +35,10 @@ flat objects) run by a single operator over long, interruptible sessions.
   — grid view, per-image or batch adjustment, undo/redo — for the cases it
   isn't or that need a manual touch — the archival master files always keep
   the full framed negative.
+- **Master mode for objects** — for coins and other flat objects: 16-bit
+  TIFF and full-size JPEG master with no inversion, a square frame carried
+  over from one image to the next, and an optional obverse + reverse view
+  per idno.
 - **Metadata** — EXIF preserved, IPTC/XMP written from campaign settings,
   ICC profiles embedded.
 - **Keyboard-first capture mode** — every action during capture (accept,
@@ -196,6 +200,10 @@ et interruptibles.
   annulation/rétablissement — pour les cas où elle ne l'est pas ou qui
   demandent une retouche manuelle — les fichiers maîtres archivistiques
   gardent toujours le négatif entier.
+- **Mode master pour les objets** — pour les monnaies et autres objets à
+  plat : TIFF 16 bits et JPEG maître pleine taille sans inversion, cadre
+  carré repris d'une image à l'autre, et vue avers + revers facultative
+  par idno.
 - **Métadonnées** — EXIF conservé, IPTC/XMP écrits à partir des réglages
   de campagne, profils ICC intégrés.
 - **Mode capture tout au clavier** — chaque action pendant la capture
