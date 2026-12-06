@@ -581,6 +581,7 @@ class CaptureScreen(QWidget):
         self.critical_banner.setProperty("role", "critical-banner")
         self.critical_banner.setLayout(critical_row)
         self.critical_banner.setVisible(False)
+        self._critical_code: str | None = None
 
         self.status_label = QLabel()
         self.status_label.setProperty("role", "secondary")
@@ -1065,6 +1066,10 @@ class CaptureScreen(QWidget):
 
     def _show_critical_banner(self, code: str, details: dict[str, object] | None = None) -> None:
         self.critical_banner_label.setText(format_critical(code, details or {}))
+        self._critical_code = code
+        self.resume_button.setText(
+            t("capture.overwrite_inventory" if code == "E-13" else "capture.resume_processing")
+        )
         self.critical_banner.setVisible(True)
         self.resume_button.setFocus()
 
@@ -1072,11 +1077,18 @@ class CaptureScreen(QWidget):
         self.critical_banner.setVisible(False)
 
     def _on_resume_processing(self) -> None:
-        """Resume-processing button — Enter also triggers it (default button)."""
+        """Critical banner button — Enter also triggers it (default button).
+
+        E-13 (inventory modified elsewhere): overwrites the file with the
+        session's state; the other codes resume the suspended processing.
+        """
         session = self.session
         if session is None:
             return
-        self._dispatch(session.resume_from_critical())
+        if self._critical_code == "E-13":
+            self._dispatch(session.force_overwrite_inventory())
+        else:
+            self._dispatch(session.resume_from_critical())
         self._hide_critical_banner()
         self._refresh_banner()
         self._refresh_preview_state()

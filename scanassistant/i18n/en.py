@@ -346,6 +346,7 @@ STRINGS: dict[str, str] = {
     "capture.status_white_balance_error": "Could not read that RAW to set white balance",
     "capture.camera_release_status": "Released camera from file manager, reconnecting…",
     "capture.resume_processing": "Resume processing",
+    "capture.overwrite_inventory": "Overwrite CSV with current state",
     "capture.recovery_report_title": "Recovery after interruption",
     "capture.go_to_name_placeholder": "Go to name… (Enter to jump, Escape to cancel)",
     "capture.exhaustion_name_placeholder": (

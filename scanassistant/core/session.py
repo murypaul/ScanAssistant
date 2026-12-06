@@ -1624,17 +1624,20 @@ class CaptureSession:
                 )
             else:
                 raise NameConflictError(new_name, str(conflict_path))
-            self._forget_positive_override(new_name)
+            override_dropped = self._forget_positive_override(new_name)
             if self._by_idno:
                 if self.inventory.row(new_name) is not None:
                     self._remove_inventory_row(new_name, cause="rename_conflict")
             else:
                 self._vacate_row(new_name)
+            conflict_details: dict[str, object] = {
+                "backed_up_as": backup_existing_as,
+                "backup_files": backup_files,
+            }
+            if override_dropped:
+                conflict_details["print_override_dropped"] = True
             self.journal.log(
-                "NAMING",
-                "rename_conflict_resolved",
-                image=new_name,
-                details={"backed_up_as": backup_existing_as, "backup_files": backup_files},
+                "NAMING", "rename_conflict_resolved", image=new_name, details=conflict_details
             )
 
         if self._by_idno and self.inventory.row(new_name) is not None:
@@ -2013,18 +2016,16 @@ class CaptureSession:
 
     def _resolve_conflict_replace_existing(self, conflict: _PendingConflict) -> list[SessionEvent]:
         backup_files = self._backup_matching_files(conflict.name)
-        self._forget_positive_override(conflict.name)
+        details: dict[str, object] = {
+            "option": 2,
+            "old": conflict.name,
+            "new": conflict.name,
+            "backup_files": backup_files,
+        }
+        if self._forget_positive_override(conflict.name):
+            details["print_override_dropped"] = True
 
-        self.journal.log(
-            "NAMING",
-            "conflict_resolved",
-            details={
-                "option": 2,
-                "old": conflict.name,
-                "new": conflict.name,
-                "backup_files": backup_files,
-            },
-        )
+        self.journal.log("NAMING", "conflict_resolved", details=details)
         events: list[SessionEvent] = [
             NameConflictResolved(option=2, old=conflict.name, new=conflict.name)
         ]
@@ -2046,18 +2047,16 @@ class CaptureSession:
             raise ValueError(f"Name already in use: {target!r}")
 
         backup_files = self._backup_matching_files(conflict.name, destination_name=target)
-        self._forget_positive_override(conflict.name)
+        details: dict[str, object] = {
+            "option": 3,
+            "old": conflict.name,
+            "new": target,
+            "backup_files": backup_files,
+        }
+        if self._forget_positive_override(conflict.name):
+            details["print_override_dropped"] = True
 
-        self.journal.log(
-            "NAMING",
-            "conflict_resolved",
-            details={
-                "option": 3,
-                "old": conflict.name,
-                "new": target,
-                "backup_files": backup_files,
-            },
-        )
+        self.journal.log("NAMING", "conflict_resolved", details=details)
         events: list[SessionEvent] = [NameConflictResolved(option=3, old=conflict.name, new=target)]
         events.extend(self._ingest_one(conflict.path, conflict.name, csv_row=conflict.name))
         return events
@@ -2596,10 +2595,14 @@ class CaptureSession:
         self.journal.log("CSV", "row_removed", image=name, details={"name": name, "cause": cause})
         return True
 
-    def _forget_positive_override(self, name: str) -> None:
-        """Drops a manual print override: it belonged to the image that left the name."""
+    def _forget_positive_override(self, name: str) -> bool:
+        """Drops a manual print override: it belonged to the image that left the name.
+
+        Returns True when an override existed and was dropped."""
         if name in load_positive_overrides(self.paths, self.fs):
             write_positive_override(self.paths, self.fs, name, None)
+            return True
+        return False
 
     def _move_positive_override(self, old_name: str, new_name: str) -> bool:
         """Moves a manual print override with its image to its new name, so the next
@@ -2744,13 +2747,33 @@ class CaptureSession:
         return []
 
     def force_overwrite_inventory(self) -> list[SessionEvent]:
-        """Overwrites the external modification with the app's own state."""
+        """Overwrites the external modification with the app's own state.
+
+        The externally modified file is first copied to `BACKUP/`; if that copy
+        fails, nothing is overwritten and the suspension stays.
+        """
         if not self._csv_write_suspended:
             return []
+        stamp = self._now_wall.now().strftime("%Y%m%dT%H%M%S")
+        (backup,) = self._free_backup_destinations(
+            [self.paths.backup_dir / f"{stamp}__{self.paths.inventory_csv.name}"]
+        )
+        try:
+            self.fs.copy_verified(self.paths.inventory_csv, backup)
+        except OSError as exc:
+            get_logger().exception("E-13: could not back up the modified inventory")
+            self.journal.log(
+                "SYSTEM",
+                "error",
+                level="error",
+                details={"code": "E-13", "backup_failed": str(exc)},
+                result="error",
+            )
+            return [CriticalError(code="E-13")]
         self._csv_write_suspended = False
         self.inventory.save(self.paths.inventory_csv)
         self._inventory_mtime = self._safe_mtime(self.paths.inventory_csv)
-        self.journal.log("SYSTEM", "resumed", details={"code": "E-13"})
+        self.journal.log("SYSTEM", "resumed", details={"code": "E-13", "backup": backup.name})
         return [CriticalResolved(code="E-13")]
 
     # --- session history (correction side panel) --------------------------
