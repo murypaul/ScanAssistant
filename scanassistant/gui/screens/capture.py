@@ -151,8 +151,9 @@ _CAMERA_RECONNECT_MAX_POLL_MS = 60000
 # "tight enough to actually judge focus by" step, not something the
 # operator picks: expanding is already the deliberate "let me check this"
 # gesture. Both 100% and 200% were confirmed off-center on the reference
-# D750 (operator report); kept at 100% (the original behavior) since
-# switching to 200% didn't fix it and only tightened the crop further.
+# D750 (operator report); kept at level 3, the camera's 100% step (the
+# original behavior), since level 4 (200%) didn't fix it and only
+# tightened the crop further.
 _FOCUS_CHECK_ZOOM_LEVEL = 3
 # Small and out of the way — a quick exposure/contrast glance, not a
 # precision tool worth more screen real estate.
