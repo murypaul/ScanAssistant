@@ -56,8 +56,8 @@ MODE_FULL = "full"
 MODE_NEGATIVE = "negative"
 MODE_SIMPLE = "simple"
 MODE_MASTER = "master"
-# `negative` is read as a synonym of `full` and written back as it was read:
-# a new negative campaign is written `full`, so an older version still opens it.
+# `full` is the former spelling of `negative`: still read, and written back as
+# it was read. A new negative campaign is written `negative`.
 CAMPAIGN_MODES = (MODE_FULL, MODE_NEGATIVE, MODE_SIMPLE, MODE_MASTER)
 
 
@@ -267,14 +267,14 @@ class Campaign(Persisted):
     institution: str = ""
     media_type: str = "photo_negative"
     negative_format: str = ""
-    # "full": crop detection + positive + TIFF/JPEG exports (the original
-    # behavior). "simple": watch → stabilize → assign name → move the RAW
+    # "negative": crop detection + positive + TIFF/JPEG exports (the original
+    # behavior, formerly written "full"). "simple": watch → stabilize → assign name → move the RAW
     # as-is, nothing else — enforced by validate() forcing framing/exports
     # off below rather than trusting every caller to have set them
     # consistently. "master": TIFF + JPEG master of an object, no inversion,
-    # square frame carried over from one image to the next. "negative" is
-    # read as "full" (see `CAMPAIGN_MODES`).
-    mode: str = MODE_FULL  # full | negative | simple | master
+    # square frame carried over from one image to the next. "full" is still
+    # read as "negative" (see `CAMPAIGN_MODES`).
+    mode: str = MODE_NEGATIVE  # negative | simple | master (| full, read only)
     equipment: EquipmentConfig = field(default_factory=EquipmentConfig)
     capture: CaptureConfig = field(default_factory=CaptureConfig)
     naming: NamingConfig = field(default_factory=NamingConfig)
@@ -774,7 +774,7 @@ def _from_dict(data: dict[str, Any], reader: Reader | None = None) -> Campaign:
             institution=data.get("institution", ""),
             media_type=data.get("media_type", "photo_negative"),
             negative_format=data.get("negative_format", ""),
-            mode=data.get("mode", MODE_FULL),
+            mode=data.get("mode", MODE_NEGATIVE),
             equipment=reader.build(EquipmentConfig, data.get("equipment", {}), "equipment"),
             capture=reader.build(CaptureConfig, data.get("capture", {}), "capture"),
             naming=reader.build(NamingConfig, data.get("naming", {}), "naming"),

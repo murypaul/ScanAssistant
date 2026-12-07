@@ -90,8 +90,14 @@ class ProjectScreen(QWidget):
         self.start_capture_button.setProperty("role", "primary-action")
         self.start_capture_button.clicked.connect(self.start_capture_requested.emit)
 
+        self.notice_label = QLabel()
+        self.notice_label.setProperty("role", "warning")
+        self.notice_label.setWordWrap(True)
+        self.notice_label.setVisible(False)
+
         self._tabs = QTabWidget()
         layout = QVBoxLayout(self)
+        layout.addWidget(self.notice_label)
         layout.addWidget(self._tabs)
         layout.addWidget(self.start_capture_button)
 
@@ -115,12 +121,15 @@ class ProjectScreen(QWidget):
         inventory: Inventory,
         paths: CampaignPaths,
         journal: Journal,
+        notice: str = "",
     ) -> None:
         self.campaign = campaign
         self.state = state
         self.inventory = inventory
         self.paths = paths
         self.journal = journal
+        self.notice_label.setText(notice)
+        self.notice_label.setVisible(bool(notice))
         self._refresh_all()
 
     def refresh(self) -> None:

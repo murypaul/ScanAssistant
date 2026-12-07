@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from scanassistant.journal.journal import Journal
 from scanassistant.project.errors import ProjectAlreadyOpenError
 from scanassistant.utils.atomic import atomic_write_text
 
@@ -29,6 +30,9 @@ class ProjectLock:
     was_stale: bool = False
     """True if a lock left by a dead PID was recovered: triggers crash
     recovery (`core.crash_recovery`)."""
+    foreign_lock: LockInfo | None = None
+    """The lock taken over from another host (it cannot be arbitrated locally:
+    the other process may still be running), else None. Always with `was_stale`."""
     _released: bool = False
 
     def release(self) -> None:
@@ -49,24 +53,27 @@ def acquire_lock(path: Path) -> ProjectLock:
     """Acquires a campaign's `.lock` file.
 
     Raises `ProjectAlreadyOpenError` (E-14) if a live PID on the same host
-    already holds it. A lock with a dead PID (or a different host — a
-    network case that can't be arbitrated locally) is recovered silently,
-    with `ProjectLock.was_stale = True`: this triggers full crash recovery
-    (`core.crash_recovery`).
+    already holds it. A lock with a dead PID is recovered silently, with
+    `ProjectLock.was_stale = True`: this triggers full crash recovery
+    (`core.crash_recovery`). A lock left by another host is recovered the same
+    way, and also reported in `ProjectLock.foreign_lock` for the caller to warn.
     """
     path = Path(path)
     hostname = socket.gethostname()
     was_stale = False
+    foreign_lock: LockInfo | None = None
 
     if path.exists():
         existing = _read_lock(path)
         if existing.host == hostname and _is_pid_alive(existing.pid):
             raise ProjectAlreadyOpenError(existing.host, existing.pid)
         was_stale = True
+        if existing.host != hostname:
+            foreign_lock = existing
 
     info = LockInfo(pid=os.getpid(), host=hostname, ts=datetime.now().isoformat(timespec="seconds"))
     atomic_write_text(path, json.dumps(info.__dict__, indent=2) + "\n")
-    return ProjectLock(path=path, info=info, was_stale=was_stale)
+    return ProjectLock(path=path, info=info, was_stale=was_stale, foreign_lock=foreign_lock)
 
 
 def _read_lock(path: Path) -> LockInfo:
@@ -98,3 +105,16 @@ def _is_pid_alive_windows(pid: int) -> bool:  # pragma: no cover — requires Wi
         return False
     ctypes.windll.kernel32.CloseHandle(handle)  # type: ignore[attr-defined]
     return True
+
+
+def log_foreign_lock(journal: Journal, lock: ProjectLock) -> None:
+    """Journals the takeover of a lock left by another host (no-op otherwise)."""
+    foreign = lock.foreign_lock
+    if foreign is None:
+        return
+    journal.log(
+        "PROJECT",
+        "foreign_lock_taken",
+        level="warn",
+        details={"host": foreign.host, "pid": foreign.pid, "lock_ts": foreign.ts},
+    )

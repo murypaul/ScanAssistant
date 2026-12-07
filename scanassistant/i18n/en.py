@@ -393,7 +393,7 @@ STRINGS: dict[str, str] = {
     "wizard.step1.mode_negative": "Negative (inverted positive)",
     "wizard.step1.mode_master": "Master (TIFF + JPEG, no inversion)",
     "wizard.step1.mode_simple": "Simple (RAW only)",
-    "wizard.step1.hint_full": "Frame detection, inverted positive, TIFF and JPEG exports.",
+    "wizard.step1.hint_negative": "Frame detection, inverted positive, TIFF and JPEG exports.",
     "wizard.step1.hint_master": (
         "Objects, coins: TIFF and JPEG masters, no inversion. A square frame carries over "
         "from one image to the next."
@@ -573,6 +573,9 @@ STRINGS: dict[str, str] = {
     ),
     "error.E-13": "The inventory was modified by another program.",
     "error.E-14": "This campaign is already open (host {host}, PID {pid}).",
+    "project.foreign_lock": (
+        "This campaign was open on {host}. Check that it is closed there before capturing."
+    ),
     "error.E-15": "The processing queue is growing ({queue_size} pending).",
     "error.E-16": "The inventory file (inventory.csv) is missing from this campaign folder.",
     "error.E-16_backup_hint": (

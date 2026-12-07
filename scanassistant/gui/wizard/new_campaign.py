@@ -43,8 +43,8 @@ from scanassistant.i18n import t
 from scanassistant.imaging import framing as framing_module
 from scanassistant.project.campaign import (
     DEFAULT_CHART_TEMPLATE,
-    MODE_FULL,
     MODE_MASTER,
+    MODE_NEGATIVE,
     MODE_SIMPLE,
     Campaign,
     CreatedCampaign,
@@ -88,8 +88,7 @@ class IdentityPage(QWizardPage):
         # Structural, locked once capture starts (like `media_type`) — decides
         # whether the Framing/Exports steps are even shown (`nextId()`).
         self.mode_combo = QComboBox()
-        # The negative mode is written "full" (campaign files stay readable by earlier versions).
-        self.mode_combo.addItem(t("wizard.step1.mode_negative"), MODE_FULL)
+        self.mode_combo.addItem(t("wizard.step1.mode_negative"), MODE_NEGATIVE)
         self.mode_combo.addItem(t("wizard.step1.mode_master"), MODE_MASTER)
         self.mode_combo.addItem(t("wizard.step1.mode_simple"), MODE_SIMPLE)
         self.mode_combo.currentIndexChanged.connect(self._on_mode_changed)
@@ -764,7 +763,7 @@ class NewCampaignWizard(QWizard):
         self._template = template
         self.identity_page.mode_combo.setCurrentIndex(
             self.identity_page.mode_combo.findData(
-                MODE_FULL if is_negative(template.mode) else template.mode
+                MODE_NEGATIVE if is_negative(template.mode) else template.mode
             )
         )
         self.naming_page.apply_template(template)

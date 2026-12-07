@@ -72,7 +72,7 @@ from scanassistant.project.campaign import MODE_MASTER, MODE_SIMPLE, Campaign, o
 from scanassistant.project.errors import ScanAssistantError
 from scanassistant.project.inventory import Inventory
 from scanassistant.project.layout import CampaignPaths
-from scanassistant.project.lock import ProjectLock, acquire_lock
+from scanassistant.project.lock import ProjectLock, acquire_lock, log_foreign_lock
 from scanassistant.updater import UpdateApplyResult, UpdateCheckResult, list_local_changes
 from scanassistant.watcher.monitor import FolderMonitor
 
@@ -672,6 +672,7 @@ class MainWindow(QMainWindow):
         self._lock_was_stale = lock.was_stale  # consumed once by `_on_start_capture`
         journal = Journal(opened.paths.logs_dir)
         journal.log("PROJECT", "opened", details={"name": opened.campaign.name})
+        log_foreign_lock(journal, lock)
         self._journal = journal
 
         self.project_screen.load(
@@ -680,6 +681,11 @@ class MainWindow(QMainWindow):
             inventory=opened.inventory,
             paths=opened.paths,
             journal=journal,
+            notice=(
+                t("project.foreign_lock", host=lock.foreign_lock.host)
+                if lock.foreign_lock is not None
+                else ""
+            ),
         )
         self._remember_recent(str(root))
         self._show_project()

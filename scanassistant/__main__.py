@@ -40,7 +40,7 @@ from scanassistant.journal.journal import Journal
 from scanassistant.metadata.writer import ExifToolMetadataWriter
 from scanassistant.project.campaign import Campaign, OpenedCampaign, create_campaign, open_campaign
 from scanassistant.project.errors import ScanAssistantError
-from scanassistant.project.lock import acquire_lock
+from scanassistant.project.lock import ProjectLock, acquire_lock, log_foreign_lock
 from scanassistant.watcher.monitor import FolderMonitor
 from scanassistant.watcher.stability import poll_interval_s
 
@@ -125,12 +125,12 @@ def _run_capture(args: argparse.Namespace) -> int:
         return 1
 
     try:
-        return _drive_capture(args, opened, was_stale=lock.was_stale)
+        return _drive_capture(args, opened, lock=lock)
     finally:
         lock.release()
 
 
-def _drive_capture(args: argparse.Namespace, opened: OpenedCampaign, *, was_stale: bool) -> int:
+def _drive_capture(args: argparse.Namespace, opened: OpenedCampaign, *, lock: ProjectLock) -> int:
     watched_folder = args.watched_folder or (
         Path(opened.campaign.capture.watched_folder)
         if opened.campaign.capture.watched_folder
@@ -168,7 +168,10 @@ def _drive_capture(args: argparse.Namespace, opened: OpenedCampaign, *, was_stal
             journal=journal,
         ),
     )
-    if was_stale:
+    log_foreign_lock(journal, lock)
+    if lock.foreign_lock is not None:
+        print(t("project.foreign_lock", host=lock.foreign_lock.host))
+    if lock.was_stale:
         report = perform_crash_recovery(session)
         print(t("cli.capture_recovery_report"))
         for line in report.summary_lines():
