@@ -15,13 +15,14 @@ from __future__ import annotations
 import time
 from collections import deque
 
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import (
     QColor,
     QImage,
     QMouseEvent,
     QPainter,
     QPaintEvent,
+    QPen,
     QPixmap,
     QResizeEvent,
     QShowEvent,
@@ -65,6 +66,53 @@ _ZOOM_MIN, _ZOOM_MAX = 1.0, 6.0
 _ZOOM_STEP = 1.15
 _LIVE_DOT_COLOR = QColor("#e2685c")
 _MIN_OPACITY_PERCENT = 15
+_GUIDE_COLORS = {
+    "red": QColor("#ff2a2a"),
+    "yellow": QColor("#ffe83a"),
+    "green": QColor("#3aff5c"),
+    "cyan": QColor("#3af0ff"),
+    "white": QColor("#ffffff"),
+}
+_GUIDE_HALO = QColor(0, 0, 0, 170)
+_GUIDE_RETICLE_GAP = 5  # px left empty around the centre of the reticle
+_GUIDE_RETICLE_MIN_ARM = 14
+_GUIDE_DOT_RADIUS = 3
+
+
+def _draw_guide(painter: QPainter, rect: QRectF, symbol: str, color_name: str) -> None:
+    """Centering symbol at the middle of `rect`: 1 px lines over a dark halo,
+    readable on bright and dark images alike. Lines sit on the centre pixel."""
+    color = _GUIDE_COLORS.get(color_name, _GUIDE_COLORS["red"])
+    cx = int(rect.center().x())
+    cy = int(rect.center().y())
+    left, right = int(rect.left()), int(rect.right())
+    top, bottom = int(rect.top()), int(rect.bottom())
+    painter.save()
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+    if symbol == "dot":
+        centre = QPoint(cx, cy)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(_GUIDE_HALO)
+        painter.drawEllipse(centre, _GUIDE_DOT_RADIUS + 2, _GUIDE_DOT_RADIUS + 2)
+        painter.setBrush(color)
+        painter.drawEllipse(centre, _GUIDE_DOT_RADIUS, _GUIDE_DOT_RADIUS)
+    else:
+        if symbol == "reticle":
+            arm = max(_GUIDE_RETICLE_MIN_ARM, int(min(rect.width(), rect.height()) * 0.1))
+            gap = _GUIDE_RETICLE_GAP
+            segments = [
+                (cx - gap - arm, cy, cx - gap, cy),
+                (cx + gap, cy, cx + gap + arm, cy),
+                (cx, cy - gap - arm, cx, cy - gap),
+                (cx, cy + gap, cx, cy + gap + arm),
+            ]
+        else:
+            segments = [(left, cy, right, cy), (cx, top, cx, bottom)]
+        for pen in (QPen(_GUIDE_HALO, 3), QPen(color, 1)):
+            painter.setPen(pen)
+            for x1, y1, x2, y2 in segments:
+                painter.drawLine(x1, y1, x2, y2)
+    painter.restore()
 
 
 def image_from_live_view_frame(frame: LiveViewFrame) -> QImage:
@@ -110,9 +158,12 @@ class _LiveViewStage(QWidget):
     panelDragMoved = Signal(QPointF)  # delta from the press point, global pixels
     panelDragFinished = Signal()
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None, guide: CameraConfig | None = None) -> None:
         super().__init__(parent)
         self._pixmap: QPixmap | None = None
+        # Read at each paint (three attribute reads): a change made in
+        # Preferences or by the shortcut shows without any further wiring.
+        self._guide = guide
         self.expanded = False
         self._zoom = 1.0
         self._pan = QPointF(0.5, 0.5)  # normalized center of the visible crop
@@ -268,6 +319,16 @@ class _LiveViewStage(QWidget):
             x = (self.width() - scaled.width()) / 2
             y = (self.height() - scaled.height()) / 2
             painter.drawPixmap(int(x), int(y), scaled)
+        guide = self._guide
+        if guide is not None and guide.live_view_guide_visible:
+            # Middle of the displayed area: unaffected by the 180 degree flip,
+            # and still the middle of the zoomed crop at hardware zoom.
+            _draw_guide(
+                painter,
+                QRectF(self.rect()),
+                guide.live_view_guide_symbol,
+                guide.live_view_guide_color,
+            )
 
 
 class LiveViewWidget(QWidget):
@@ -292,7 +353,7 @@ class LiveViewWidget(QWidget):
         self._capturing = False
         self._drag_start_widget_pos: QPointF | None = None
 
-        self.stage = _LiveViewStage()
+        self.stage = _LiveViewStage(guide=camera_config)
         self.stage.setToolTip(t("live_view.expand_tooltip"))
         self.stage.clicked.connect(self._on_stage_clicked)
         self.stage.panelDragMoved.connect(self._on_panel_drag_moved)
@@ -441,6 +502,13 @@ class LiveViewWidget(QWidget):
                 if measured is not None
                 else t("live_view.fps_measured_pending")
             )
+
+    def toggle_guide(self) -> bool:
+        """Shows/hides the centering symbol; returns the new state."""
+        config = self._camera_config
+        config.live_view_guide_visible = not config.live_view_guide_visible
+        self.stage.update()
+        return config.live_view_guide_visible
 
     def set_live(self, live: bool) -> None:
         self._live = live

@@ -207,6 +207,18 @@ STRINGS: dict[str, str] = {
         " setup) — only affects the on-screen live view image, never the RAW file"
         " itself."
     ),
+    "preferences.camera_guide_visible": "Live view centering symbol",
+    "preferences.camera_guide_visible_tooltip": "Drawn at the centre of the live view.",
+    "preferences.camera_guide_symbol": "Symbol",
+    "preferences.camera_guide_symbol_cross": "Cross",
+    "preferences.camera_guide_symbol_reticle": "Reticle (empty centre)",
+    "preferences.camera_guide_symbol_dot": "Dot",
+    "preferences.camera_guide_color": "Colour",
+    "preferences.camera_guide_color_red": "Red",
+    "preferences.camera_guide_color_yellow": "Yellow",
+    "preferences.camera_guide_color_green": "Green",
+    "preferences.camera_guide_color_cyan": "Cyan",
+    "preferences.camera_guide_color_white": "White",
     "preferences.camera_install_title": "Tethered camera support",
     "preferences.camera_install_question": (
         "Tethered capture needs an extra Python package (gphoto2) that isn't"
@@ -248,6 +260,7 @@ STRINGS: dict[str, str] = {
     "preferences.shortcut_toggle_live_view_panel": "Show/hide the live view panel",
     "preferences.shortcut_pick_white_balance": "Pick white balance from a neutral point",
     "preferences.shortcut_stop_capture": "Stop capture",
+    "preferences.shortcut_toggle_center_cross": "Show/hide the live view centering symbol",
     "preferences.shortcut_toggle_guides": "Toggle rule-of-thirds guides",
     "preferences.shortcut_option_1": "Rename current image",
     "preferences.shortcut_option_2": "Replace existing",

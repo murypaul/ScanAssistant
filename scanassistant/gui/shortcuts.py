@@ -51,6 +51,7 @@ DEFAULT_SHORTCUTS: dict[str, dict[str, str]] = {
         "focus_idno": "F2",
         # No default key: empty means "unassigned" (the button on screen is the usual way).
         "mark_chart": "",
+        "toggle_center_cross": "",
     },
     NAME_CONFLICT: {
         "option_1": "1",

@@ -16,6 +16,7 @@ from PySide6.QtCore import Signal
 from PySide6.QtGui import QFocusEvent, QKeyEvent, QKeySequence
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QDialog,
     QDialogButtonBox,
     QFileDialog,
@@ -35,7 +36,13 @@ from PySide6.QtWidgets import (
 
 from scanassistant.app_context import AppContext
 from scanassistant.camera.backend import is_available as is_camera_available
-from scanassistant.config import dumps_config, load_config, save_config
+from scanassistant.config import (
+    LIVE_VIEW_GUIDE_COLORS,
+    LIVE_VIEW_GUIDE_SYMBOLS,
+    dumps_config,
+    load_config,
+    save_config,
+)
 from scanassistant.gui.shortcuts import (
     CONTEXTS,
     DEFAULT_SHORTCUTS,
@@ -67,6 +74,7 @@ _ACTION_LABEL_KEYS: dict[str, dict[str, str]] = {
         "stop_capture": "preferences.shortcut_stop_capture",
         "focus_idno": "preferences.shortcut_focus_idno",
         "mark_chart": "preferences.shortcut_mark_chart",
+        "toggle_center_cross": "preferences.shortcut_toggle_center_cross",
     },
     "name_conflict": {
         "option_1": "preferences.shortcut_option_1",
@@ -370,14 +378,66 @@ class PreferencesDialog(QDialog):
         self.camera_rotate_180_check.setChecked(self.context.config.camera.live_view_rotate_180)
         self.camera_rotate_180_check.toggled.connect(self._on_camera_rotate_180_changed)
 
+        camera = self.context.config.camera
+        self.camera_guide_check = QCheckBox(t("preferences.camera_guide_visible"))
+        self.camera_guide_check.setToolTip(t("preferences.camera_guide_visible_tooltip"))
+        self.camera_guide_check.setChecked(camera.live_view_guide_visible)
+        self.camera_guide_check.toggled.connect(self._on_camera_guide_visible_changed)
+
+        self.camera_guide_symbol_combo = QComboBox()
+        for symbol in LIVE_VIEW_GUIDE_SYMBOLS:
+            self.camera_guide_symbol_combo.addItem(
+                t(f"preferences.camera_guide_symbol_{symbol}"), symbol
+            )
+        self.camera_guide_symbol_combo.setCurrentIndex(
+            max(0, self.camera_guide_symbol_combo.findData(camera.live_view_guide_symbol))
+        )
+        self.camera_guide_symbol_combo.currentIndexChanged.connect(
+            self._on_camera_guide_symbol_changed
+        )
+
+        self.camera_guide_color_combo = QComboBox()
+        for color in LIVE_VIEW_GUIDE_COLORS:
+            self.camera_guide_color_combo.addItem(
+                t(f"preferences.camera_guide_color_{color}"), color
+            )
+        self.camera_guide_color_combo.setCurrentIndex(
+            max(0, self.camera_guide_color_combo.findData(camera.live_view_guide_color))
+        )
+        self.camera_guide_color_combo.currentIndexChanged.connect(
+            self._on_camera_guide_color_changed
+        )
+
+        guide_form = QFormLayout()
+        guide_form.addRow(t("preferences.camera_guide_symbol"), self.camera_guide_symbol_combo)
+        guide_form.addRow(t("preferences.camera_guide_color"), self.camera_guide_color_combo)
+
         layout = QVBoxLayout()
         layout.addWidget(self.camera_enabled_check)
         layout.addWidget(restart_note)
         layout.addWidget(self.camera_rotate_180_check)
+        layout.addWidget(self.camera_guide_check)
+        layout.addLayout(guide_form)
         layout.addStretch(1)
         widget = QWidget()
         widget.setLayout(layout)
         return widget
+
+    def _on_camera_guide_visible_changed(self, checked: bool) -> None:
+        self.context.config.camera.live_view_guide_visible = bool(checked)
+        self._save()
+
+    def _on_camera_guide_symbol_changed(self, _index: int) -> None:
+        self.context.config.camera.live_view_guide_symbol = str(
+            self.camera_guide_symbol_combo.currentData()
+        )
+        self._save()
+
+    def _on_camera_guide_color_changed(self, _index: int) -> None:
+        self.context.config.camera.live_view_guide_color = str(
+            self.camera_guide_color_combo.currentData()
+        )
+        self._save()
 
     def _on_camera_rotate_180_changed(self, checked: bool) -> None:
         self.context.config.camera.live_view_rotate_180 = bool(checked)

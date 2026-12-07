@@ -118,6 +118,11 @@ def _build_shortcuts_text(shortcuts: dict[str, dict[str, str]]) -> str:
             if c["mark_chart"]
             else []
         ),
+        *(
+            [f"  {c['toggle_center_cross']}  Show/hide the live view centering symbol"]
+            if c["toggle_center_cross"]
+            else []
+        ),
         "",
         "Crop, always available in capture mode:",
         "  Arrows  Move the frame (Shift: x10)",

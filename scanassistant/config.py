@@ -126,9 +126,15 @@ class CameraConfig(Persisted):
     # drags it once. Expanded mode is always centered regardless.
     live_view_x_fraction: float | None = None
     live_view_y_fraction: float | None = None
+    # Centering aid drawn over the live view image: hidden by default.
+    live_view_guide_visible: bool = False
+    live_view_guide_symbol: str = "cross"  # one of LIVE_VIEW_GUIDE_SYMBOLS
+    live_view_guide_color: str = "red"  # one of LIVE_VIEW_GUIDE_COLORS
 
 
 LIVE_VIEW_FPS_CHOICES: tuple[int, ...] = (10, 15, 20, 25, 30)
+LIVE_VIEW_GUIDE_SYMBOLS: tuple[str, ...] = ("cross", "reticle", "dot")
+LIVE_VIEW_GUIDE_COLORS: tuple[str, ...] = ("red", "yellow", "green", "cyan", "white")
 
 SCANNER_MODES = ("keyboard", "serial")
 
@@ -205,6 +211,12 @@ class GlobalConfig(Persisted):
             raise ValueError(f"camera.live_view_fps must be None or one of {LIVE_VIEW_FPS_CHOICES}")
         if not 0.0 <= self.camera.live_view_opacity <= 1.0:
             raise ValueError("camera.live_view_opacity must be within [0.0, 1.0]")
+        if self.camera.live_view_guide_symbol not in LIVE_VIEW_GUIDE_SYMBOLS:
+            symbols = ", ".join(LIVE_VIEW_GUIDE_SYMBOLS)
+            raise ValueError(f"camera.live_view_guide_symbol must be one of: {symbols}")
+        if self.camera.live_view_guide_color not in LIVE_VIEW_GUIDE_COLORS:
+            colors = ", ".join(LIVE_VIEW_GUIDE_COLORS)
+            raise ValueError(f"camera.live_view_guide_color must be one of: {colors}")
         if self.scanner.mode not in SCANNER_MODES:
             raise ValueError(f"scanner.mode must be one of: {', '.join(SCANNER_MODES)}")
         for key in ("prefix_key", "layout", "checked_at", "device"):

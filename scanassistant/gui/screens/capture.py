@@ -1608,6 +1608,8 @@ class CaptureScreen(QWidget):
                 self.focus_idno_field()
             elif self._by_idno and matches(event, actions["mark_chart"]):
                 self.toggle_chart()
+            elif matches(event, actions["toggle_center_cross"]):
+                self.toggle_live_view_guide()
             elif matches(event, actions["go_to_name"]):
                 self.open_go_to_name()
             elif matches(event, actions["trigger_capture"]):
@@ -1700,6 +1702,16 @@ class CaptureScreen(QWidget):
     def _toggle_guides(self) -> None:
         """G key: rule-of-thirds guide lines within the frame."""
         self.preview_area.toggle_guides()
+
+    def toggle_live_view_guide(self) -> None:
+        """Shows/hides the centering symbol on the live view; the choice is
+        kept in the configuration like the other live view settings."""
+        widget = self.live_view_widget
+        if widget is None:
+            return
+        widget.toggle_guide()
+        if self._persist_camera_config is not None:
+            self._persist_camera_config()
 
     def toggle_white_balance_picker(self) -> None:
         """W key: arms/disarms picking a neutral point on the current
