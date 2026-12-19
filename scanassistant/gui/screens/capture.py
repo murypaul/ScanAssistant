@@ -41,7 +41,7 @@ from scanassistant.camera.errors import CODE_NOT_DETECTED as _CODE_NOT_DETECTED
 from scanassistant.camera.errors import CODE_NOT_RAW_ONLY as _CODE_NOT_RAW_ONLY
 from scanassistant.camera.errors import CODE_USB_BUSY as _CODE_USB_BUSY
 from scanassistant.camera.errors import CameraError
-from scanassistant.config import CameraConfig
+from scanassistant.config import CameraConfig, ThresholdsConfig
 from scanassistant.core.crash_recovery import RecoveryReport, perform_crash_recovery
 from scanassistant.core.errors import IllegalTransitionError, NameConflictError
 from scanassistant.core.events import (
@@ -97,6 +97,7 @@ from scanassistant.imaging.framing import (
     FrameResult,
 )
 from scanassistant.imaging.geometry import FrameGeometry, apply_geometry
+from scanassistant.imaging.highlights import HighlightStats
 from scanassistant.imaging.preview import Preview
 from scanassistant.imaging.raw import RawDecoder
 from scanassistant.imaging.white_balance import sample_white_balance
@@ -178,6 +179,15 @@ def _set_role(widget: QWidget, role: str) -> None:
     style = widget.style()
     style.unpolish(widget)
     style.polish(widget)
+
+
+def _format_share(percent: float) -> str:
+    """Pourcentage lisible : deux décimales sous 1 %, une sous 10 %, entier au-delà."""
+    if percent < 1:
+        return f"{percent:.2f}"
+    if percent < 10:
+        return f"{percent:.1f}"
+    return f"{percent:.0f}"
 
 
 def _reference_size(preview: Preview) -> tuple[int, int]:
@@ -379,8 +389,14 @@ class CaptureScreen(QWidget):
         camera_backend: CameraBackend | None = None,
         persist_camera_config: Callable[[], None] | None = None,
         positive_finalize_workers: int = 3,
+        highlight_clip_pct: float | None = None,
     ) -> None:
         super().__init__(parent)
+        self._highlight_clip_pct = (
+            ThresholdsConfig().highlight_clip_pct
+            if highlight_clip_pct is None
+            else highlight_clip_pct
+        )
         self.session: CaptureSession | None = None
         self._shortcuts = merge_with_defaults(shortcuts or {})
         self._decoder = decoder or default_decoder()
@@ -462,6 +478,7 @@ class CaptureScreen(QWidget):
         self.preview_area.picking_cancel_requested.connect(self.toggle_white_balance_picker)
 
         self.histogram_widget = HistogramWidget(parent=self)
+        self.histogram_widget.set_clip_threshold(self._highlight_clip_pct / 100)
 
         self._camera_config = camera_config
         self._persist_camera_config = persist_camera_config
@@ -499,6 +516,8 @@ class CaptureScreen(QWidget):
         # everything that isn't about the current image specifically.
         self.progress_label = QLabel()
         self.progress_label.setProperty("role", "secondary")
+        self.highlights_label = QLabel()
+        self.highlights_label.setProperty("role", "secondary")
         self.next_label = QLabel()
         self.next_label.setProperty("role", "secondary")
         self.queue_label = QLabel()
@@ -605,6 +624,8 @@ class CaptureScreen(QWidget):
         console_info_row.addWidget(self.queue_label)
         console_info_row.addSpacing(16)
         console_info_row.addWidget(self.progress_label)
+        console_info_row.addSpacing(16)
+        console_info_row.addWidget(self.highlights_label)
         console_info_row.addStretch(1)
         console_info_row.addWidget(self.mode_label)
         console_layout = QVBoxLayout()
@@ -1166,6 +1187,7 @@ class CaptureScreen(QWidget):
         self._loaded_preview_for = None
         self._current_frame_result = None
         self.histogram_widget.set_pixels(None)
+        self._reset_highlights()
         if self._stabilizing:
             name = next(iter(self._stabilizing)).name
             self.preview_area.show_stabilizing(name)
@@ -1187,6 +1209,7 @@ class CaptureScreen(QWidget):
         self._loaded_preview_for = name
         self._current_frame_result = None
         self._update_confidence_label()
+        self._reset_highlights()
         self.preview_area.show_processing(name)
         raw_path = self.session.paths.raw_dir / f"{name}{extension}"
 
@@ -1201,7 +1224,12 @@ class CaptureScreen(QWidget):
             # `master`: the frame comes from the previous image, nothing to detect.
             skip_detection=self._is_master,
             user_wb=self.session.campaign.imaging.white_balance,
+            measure_highlights=True,
         )
+        worker.highlights_measured.connect(
+            lambda stats, n=name: self._on_highlights_measured(stats, n)
+        )
+        worker.highlights_failed.connect(lambda error, n=name: self._on_highlights_failed(error, n))
         # Target name is bound into the connection closure, not re-read from
         # `self._loaded_preview_for` when the signal fires: if another image
         # was already loaded in the meantime, that field would have changed
@@ -1251,6 +1279,43 @@ class CaptureScreen(QWidget):
             return  # see `_on_preview_ready`
         self.preview_area.show_message(t("capture.preview_unavailable", error=error))
         self.histogram_widget.set_pixels(None)
+        self._reset_highlights()
+
+    # --- RAW highlight measurement ---------------------------------------------
+
+    def _reset_highlights(self) -> None:
+        self.highlights_label.setText("")
+        _set_role(self.highlights_label, "secondary")
+        self.histogram_widget.set_highlights_clipped(False)
+
+    def _is_current_image(self, name: str) -> bool:
+        if not shiboken6.isValid(self) or self.session is None:
+            return False
+        current = self.session.state.current_image
+        return current is not None and current.assigned_name == name
+
+    def _on_highlights_measured(self, stats: HighlightStats | None, name: str) -> None:
+        if not self._is_current_image(name):
+            return  # image already changed before the measurement finished
+        if stats is None:
+            return  # not a RAW mosaic (raster file): nothing to measure
+        clipped = stats.over(self._highlight_clip_pct)
+        self.histogram_widget.set_highlights_clipped(bool(clipped))
+        if clipped:
+            channels = ", ".join(f"{c} {_format_share(v)} %" for c, v in clipped.items())
+            self.highlights_label.setText(t("capture.highlights_clipped", channels=channels))
+            _set_role(self.highlights_label, "warning")
+        else:
+            self.highlights_label.setText(t("capture.highlights_ok"))
+            _set_role(self.highlights_label, "secondary")
+
+    def _on_highlights_failed(self, error: str, name: str) -> None:
+        # Already logged by the worker; the operator must not read the absence
+        # of an alert as "no clipping".
+        if not self._is_current_image(name):
+            return
+        self.highlights_label.setText(t("capture.highlights_unmeasured"))
+        _set_role(self.highlights_label, "warning")
 
     def _load_preview_known_frame(self, name: str, extension: str, framing: FramingState) -> None:
         """Loads the preview for a reopened image (history panel) without re-detecting.
@@ -1262,6 +1327,7 @@ class CaptureScreen(QWidget):
         self._loaded_preview_for = name
         self._current_frame_result = None
         self._update_confidence_label()
+        self._reset_highlights()
         raw_path = self.session.paths.raw_dir / f"{name}{extension}"
 
         # No parent widget: same reasoning as `_load_preview` — a QThread
@@ -1273,7 +1339,12 @@ class CaptureScreen(QWidget):
             self.session.campaign.framing,
             skip_detection=True,
             user_wb=self.session.campaign.imaging.white_balance,
+            measure_highlights=True,
         )
+        worker.highlights_measured.connect(
+            lambda stats, n=name: self._on_highlights_measured(stats, n)
+        )
+        worker.highlights_failed.connect(lambda error, n=name: self._on_highlights_failed(error, n))
         worker.succeeded.connect(
             lambda result, n=name, f=framing: self._on_known_frame_preview_ready(result, n, f)
         )

@@ -15,6 +15,8 @@ from typing import Any, Literal, Protocol
 
 import numpy as np
 
+from scanassistant.imaging.highlights import HighlightStats, measure_highlights
+
 ThumbFormat = Literal["jpeg", "bitmap", "none"]
 
 
@@ -178,6 +180,13 @@ class RawpyDecoder:
                 reference_width=reference_width,
                 reference_height=reference_height,
             )
+
+    def measure_highlights(self, path: Path) -> HighlightStats:
+        """Part des photosites saturés par canal, mesurée sur la mosaïque brute."""
+        import rawpy
+
+        with rawpy.imread(str(path)) as raw:
+            return measure_highlights(raw)
 
     def develop(
         self,

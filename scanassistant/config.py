@@ -78,6 +78,9 @@ class ThresholdsConfig(Persisted):
     # E-15 — early-warning banner only, never a hard limit: exports queued
     # past this size still all run, just slower than they're arriving.
     export_queue_warn: int = 20  # [5;500]
+    # Share of clipped sensor photosites (percent, in any one color channel)
+    # above which the capture screen flags burnt highlights.
+    highlight_clip_pct: float = 0.1  # [0.01;50]
 
 
 @dataclass
@@ -187,6 +190,8 @@ class GlobalConfig(Persisted):
             raise ValueError("thresholds.disk_critical_gb must be < thresholds.disk_warn_gb")
         if not 5 <= self.thresholds.export_queue_warn <= 500:
             raise ValueError("thresholds.export_queue_warn must be within [5, 500]")
+        if not 0.01 <= self.thresholds.highlight_clip_pct <= 50:
+            raise ValueError("thresholds.highlight_clip_pct must be within [0.01, 50]")
         if self.ui.brightness not in {"normal", "dimmed", "minimal"}:
             raise ValueError("ui.brightness must be one of: normal, dimmed, minimal")
         if self.ui.language not in {"en"}:
@@ -286,6 +291,8 @@ _OMITTED_AT_DEFAULT_CAMERA_KEYS = (
     "live_view_guide_color",
 )
 
+_OMITTED_AT_DEFAULT_THRESHOLDS_KEYS = ("highlight_clip_pct",)
+
 
 def dumps_config(config: GlobalConfig) -> str:
     """JSON text of `config` (unknown keys of a newer version included)."""
@@ -298,6 +305,10 @@ def dumps_config(config: GlobalConfig) -> str:
         # Same reason: an untouched centering symbol leaves older files as they were.
         if data["camera"].get(key) == camera_defaults[key]:
             del data["camera"][key]
+    thresholds_defaults = to_plain(ThresholdsConfig())
+    for key in _OMITTED_AT_DEFAULT_THRESHOLDS_KEYS:
+        if data["thresholds"].get(key) == thresholds_defaults[key]:
+            del data["thresholds"][key]
     return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
 
 

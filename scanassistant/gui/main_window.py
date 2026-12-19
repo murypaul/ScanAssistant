@@ -226,12 +226,14 @@ class MainWindow(QMainWindow):
             camera_config=context.config.camera,
             persist_camera_config=lambda: save_config(context.config),
             positive_finalize_workers=context.config.processing.positive_finalize_workers,
+            highlight_clip_pct=context.config.thresholds.highlight_clip_pct,
         )
         self._simple_capture_screen = SimpleCaptureScreen(
             export_executor_factory=ThreadedExportExecutor,
             shortcuts=self._shortcuts,
             camera_config=context.config.camera,
             persist_camera_config=lambda: save_config(context.config),
+            highlight_clip_pct=context.config.thresholds.highlight_clip_pct,
         )
         for screen in (self._full_capture_screen, self._simple_capture_screen):
             screen.stopped.connect(self._on_capture_stopped)

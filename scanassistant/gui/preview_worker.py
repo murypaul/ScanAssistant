@@ -4,7 +4,9 @@
 `imaging.framing.detect_frame()` (OpenCV) both touch disk or burn CPU:
 calling them from the Qt thread would violate the "never blocked > 100 ms"
 budget. `PreviewWorker` runs them one after the other in a dedicated
-`QThread` and delivers the result via signal.
+`QThread` and delivers the result via signal. When asked, it then measures
+the clipped highlights on the RAW mosaic and delivers that apart, so the
+preview never waits for it.
 """
 
 from __future__ import annotations
@@ -18,6 +20,7 @@ from PySide6.QtCore import QObject, QThread, Signal
 from scanassistant.imaging.framing import FrameResult, budget_to_params, detect_frame
 from scanassistant.imaging.preview import Preview, extract_preview
 from scanassistant.imaging.raw import RawDecoder
+from scanassistant.journal.techlog import get_logger
 from scanassistant.project.campaign import FramingConfig
 
 
@@ -54,6 +57,9 @@ def wait_for_running_workers(timeout_ms: int) -> None:
 class PreviewWorker(QThread):
     succeeded = Signal(object)  # PreviewResult
     failed = Signal(str)
+    # `HighlightStats`, or None when the file has no sensor mosaic to measure.
+    highlights_measured = Signal(object)
+    highlights_failed = Signal(str)
 
     def __init__(
         self,
@@ -64,6 +70,7 @@ class PreviewWorker(QThread):
         *,
         skip_detection: bool = False,
         user_wb: list[float] | None = None,
+        measure_highlights: bool = False,
     ) -> None:
         super().__init__(parent)
         self._path = path
@@ -74,6 +81,7 @@ class PreviewWorker(QThread):
         # be silently overwritten by a fresh, possibly different detection.
         self._skip_detection = skip_detection
         self._user_wb = user_wb
+        self._measure_highlights = measure_highlights
 
     def start(self, *args, **kwargs) -> None:
         _running_workers.add(self)
@@ -91,6 +99,23 @@ class PreviewWorker(QThread):
             self.failed.emit(str(exc))
             return
         self.succeeded.emit(PreviewResult(preview=preview, frame=frame))
+        if self._measure_highlights:
+            self._run_highlights()
+
+    def _run_highlights(self) -> None:
+        """Mesure sur le RAW, après l'aperçu : un échec n'enlève rien à l'aperçu
+        déjà livré, il est journalisé et signalé à l'écran."""
+        measure = getattr(self._decoder, "measure_highlights", None)
+        if measure is None:
+            self.highlights_measured.emit(None)
+            return
+        try:
+            stats = measure(self._path)
+        except Exception as exc:
+            get_logger().exception("highlight measurement failed on %s", self._path.name)
+            self.highlights_failed.emit(str(exc))
+            return
+        self.highlights_measured.emit(stats)
 
     def _detect_frame(self, preview: Preview) -> FrameResult:
         config = self._framing_config
