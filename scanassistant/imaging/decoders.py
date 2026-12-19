@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from scanassistant.imaging.highlights import HighlightStats
 from scanassistant.imaging.raster import RasterDecoder, is_raster_path
 from scanassistant.imaging.raw import RawDecoder, RawDevelopment, RawpyDecoder, RawThumbnail
 
@@ -29,6 +30,14 @@ class SuffixDecoder:
 
     def read_full_preview(self, path: Path, *, user_wb: list[float] | None = None) -> RawThumbnail:
         return self.decoder_for(path).read_full_preview(path, user_wb=user_wb)
+
+    def measure_highlights(self, path: Path) -> HighlightStats | None:
+        """Hautes lumières brûlées d'un RAW ; `None` pour un fichier raster
+        (pas de mosaïque, donc pas de saturation du capteur à mesurer) ou un
+        décodeur sans cette mesure."""
+        decoder = self.decoder_for(path)
+        measure = getattr(decoder, "measure_highlights", None)
+        return measure(path) if measure is not None else None
 
     def develop(
         self,

@@ -2,6 +2,10 @@
 
 Purely a diagnostic aid — exposure/contrast at a glance while judging the
 light table (no interaction, no data of its own beyond the current image).
+Two clipping marks sit in the top corners: right (red) when the RAW has
+clipped highlights, which the screen reports from the sensor measurement
+(the 8-bit preview cannot tell); left (blue) when the preview itself has
+more than the clip threshold of its pixels in the darkest class.
 """
 
 from __future__ import annotations
@@ -11,7 +15,7 @@ from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QPainter, QPaintEvent
 from PySide6.QtWidgets import QWidget
 
-from scanassistant.gui.theme import PREVIEW_BACKGROUND, TEXT_PRIMARY
+from scanassistant.gui.theme import ACCENT, ACCENT_CRITICAL, PREVIEW_BACKGROUND, TEXT_PRIMARY
 
 _BIN_COUNT = 64
 # Every Nth pixel in each dimension (a 16x pixel-count reduction at 4) —
@@ -25,6 +29,9 @@ _BACKGROUND_COLOR = QColor(PREVIEW_BACKGROUND)
 _BACKGROUND_COLOR.setAlpha(120)
 _BAR_COLOR = QColor(TEXT_PRIMARY)
 _BAR_COLOR.setAlpha(200)
+_HIGH_MARK_COLOR = QColor(ACCENT_CRITICAL)
+_LOW_MARK_COLOR = QColor(ACCENT)
+_MARK_MIN_SIZE_PX = 6
 
 
 class HistogramWidget(QWidget):
@@ -35,10 +42,24 @@ class HistogramWidget(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self._bins: np.ndarray | None = None
+        self._clip_fraction = 0.001
+        self._low_clipped = False
+        self._highlights_clipped = False
+
+    def set_clip_threshold(self, fraction: float) -> None:
+        """Share of pixels (0-1) above which a clipping mark is lit."""
+        self._clip_fraction = fraction
+
+    def set_highlights_clipped(self, clipped: bool) -> None:
+        """Lights (or clears) the high mark: RAW highlights burnt, per the sensor measurement."""
+        self._highlights_clipped = clipped
+        self.update()
 
     def set_pixels(self, pixels: np.ndarray | None) -> None:
         if pixels is None:
             self._bins = None
+            self._low_clipped = False
+            self._highlights_clipped = False
         else:
             # Subsampled, and Rec.709 luminance in integer arithmetic
             # (54/183/19 out of 256, the standard fixed-point approximation
@@ -48,6 +69,8 @@ class HistogramWidget(QWidget):
             luminance = (sample[:, :, 0] * 54 + sample[:, :, 1] * 183 + sample[:, :, 2] * 19) >> 8
             counts, _ = np.histogram(luminance, bins=_BIN_COUNT, range=(0, 255))
             self._bins = counts.astype(np.float64)
+            total = counts.sum()
+            self._low_clipped = bool(total and counts[0] / total > self._clip_fraction)
         self.update()
 
     def paintEvent(self, event: QPaintEvent) -> None:
@@ -64,4 +87,12 @@ class HistogramWidget(QWidget):
                     painter.drawRect(
                         QRectF(i * bar_width, self.height() - bar_height, bar_width, bar_height)
                     )
+        mark = max(_MARK_MIN_SIZE_PX, self.height() // 8)
+        painter.setPen(Qt.PenStyle.NoPen)
+        if self._low_clipped:
+            painter.setBrush(_LOW_MARK_COLOR)
+            painter.drawRect(QRectF(0, 0, mark, mark))
+        if self._highlights_clipped:
+            painter.setBrush(_HIGH_MARK_COLOR)
+            painter.drawRect(QRectF(self.width() - mark, 0, mark, mark))
         painter.end()
