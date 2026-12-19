@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import contextlib
 import io
+import re
 import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import NoReturn
@@ -20,6 +22,7 @@ from PIL import Image
 
 from scanassistant.camera.backend import LiveViewFrame
 from scanassistant.camera.errors import CameraBusyError, CameraIOError, CameraNotFoundError
+from scanassistant.journal.techlog import get_logger
 
 # `python-gphoto2` folds the PTP response code into the exception's own
 # message text (e.g. "-53: Could not claim the USB device", "0x2019: PTP
@@ -66,26 +69,82 @@ def _find_choice_index(widget: gphoto2.CameraWidget, value: str) -> int | None:
 # (Nemo ▸ Devices, desktop notifications...); the resulting exclusive USB
 # claim is what `_NOT_FOUND_MARKERS` above actually catches most of the
 # time — `libgphoto2` reports it identically to the camera being genuinely
-# absent. Killing the daemons (rather than just unmounting) is deliberate:
-# gvfs mounts are D-Bus-activatable, so anything that enumerates volumes
-# afterwards (a file-open dialog, Nemo's own background poll...) would
-# just respawn the monitor and reclaim the camera again if it were merely
-# unmounted.
+# absent. Killing the daemons alone is not enough: gvfs mounts are
+# D-Bus-activatable, so anything that enumerates volumes right after
+# (a file-open dialog, the desktop's own background poll...) respawns the
+# monitor and can reclaim the camera again before `camera.init()` gets to
+# it — confirmed live on a real D750 (`gio mount -l` still showing the
+# volume mounted moments after the daemons were killed). Explicitly
+# unmounting the matching `gphoto2://` volume and re-checking closes that
+# race: a handful of short retries, not a one-shot attempt.
 _GVFS_GPHOTO2_PROCESSES = ("gvfs-gphoto2-volume-monitor", "gvfsd-gphoto2")
 _RELEASE_TIMEOUT_S = 5
+_GPHOTO2_URI_PATTERN = re.compile(r"gphoto2://\S+")
+_GVFS_RELEASE_ATTEMPTS = 3
+_GVFS_RELEASE_RETRY_DELAY_S = 0.3
+
+
+def _list_gphoto2_mount_uris() -> list[str]:
+    """`gphoto2://...` URIs gvfs currently has mounted, read from `gio
+    mount -l`'s human-readable text (no machine-readable form exists).
+    Returns an empty list on anything short of a clean run — `gio`
+    missing, no desktop session, nothing mounted — which the caller
+    treats the same as "nothing left to release"."""
+    try:
+        result = subprocess.run(
+            ["gio", "mount", "-l"],
+            capture_output=True,
+            text=True,
+            timeout=_RELEASE_TIMEOUT_S,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if result.returncode != 0:
+        return []
+    return sorted({match.rstrip(")]") for match in _GPHOTO2_URI_PATTERN.findall(result.stdout)})
+
+
+def _unmount_gphoto2_volumes(uris: list[str]) -> None:
+    for uri in uris:
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            subprocess.run(
+                ["gio", "mount", "-u", uri],
+                capture_output=True,
+                timeout=_RELEASE_TIMEOUT_S,
+            )
 
 
 def release_gvfs_claim() -> None:
-    """Menu action (Capture ▸ Release camera from file manager). Never
-    raises: `killall` finding nothing to kill is the normal case once this
-    has already been done once, not an error worth surfacing — the
-    connect attempt right after this call is the real signal of whether
-    it helped."""
+    """Menu action (Capture ▸ Release camera from file manager) and the
+    first step of every `connect()` attempt. Linux-only (gvfs has no
+    equivalent on Windows, where tethering isn't supported yet anyway).
+    Never raises on its own: a failure to release is not fatal here, it
+    just means the `camera.init()` right after this call is the one that
+    will fail and go through the normal E-17/E-21 error path — but a
+    release that never succeeds after several tries is still worth a
+    technical log line, so it doesn't look like an unexplained camera
+    fault."""
+    if sys.platform != "linux":
+        return
     with contextlib.suppress(OSError, subprocess.SubprocessError):
         subprocess.run(
             ["killall", *_GVFS_GPHOTO2_PROCESSES],
             capture_output=True,
             timeout=_RELEASE_TIMEOUT_S,
+        )
+    for attempt in range(1, _GVFS_RELEASE_ATTEMPTS + 1):
+        uris = _list_gphoto2_mount_uris()
+        if not uris:
+            return
+        _unmount_gphoto2_volumes(uris)
+        if attempt < _GVFS_RELEASE_ATTEMPTS:
+            time.sleep(_GVFS_RELEASE_RETRY_DELAY_S)
+    remaining = _list_gphoto2_mount_uris()
+    if remaining:
+        get_logger().warning(
+            "gvfs re-claimed the camera volume after %d release attempt(s): %s",
+            _GVFS_RELEASE_ATTEMPTS,
+            remaining,
         )
 
 
