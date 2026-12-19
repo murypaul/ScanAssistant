@@ -280,12 +280,24 @@ def save_config(config: GlobalConfig, path: Path | None = None) -> None:
     atomic_write_text(path, dumps_config(config))
 
 
+_OMITTED_AT_DEFAULT_CAMERA_KEYS = (
+    "live_view_guide_visible",
+    "live_view_guide_symbol",
+    "live_view_guide_color",
+)
+
+
 def dumps_config(config: GlobalConfig) -> str:
     """JSON text of `config` (unknown keys of a newer version included)."""
     data = to_plain(config)
     if data["scanner"] == to_plain(ScannerConfig()):
         # Absent from files written before the section existed: rewritten as is.
         del data["scanner"]
+    camera_defaults = to_plain(CameraConfig())
+    for key in _OMITTED_AT_DEFAULT_CAMERA_KEYS:
+        # Same reason: an untouched centering symbol leaves older files as they were.
+        if data["camera"].get(key) == camera_defaults[key]:
+            del data["camera"][key]
     return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
 
 
