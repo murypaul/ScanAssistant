@@ -403,7 +403,11 @@ class AssemblyCoordinator:
         details: dict[str, object] = {"idno": idno, "reason": result.reason}
         if result.face_sizes is not None:
             details["face_sizes"] = [list(size) for size in result.face_sizes]
-        self._journal.log("ASSEMBLY", "skipped", details=details)
+        if result.reason == SKIP_SIZES and task.resumed:
+            # Already journaled when the second face arrived: an opening only retries it.
+            get_logger().info("assembly of %s still refused on opening: %s", idno, details)
+        else:
+            self._journal.log("ASSEMBLY", "skipped", details=details)
         self._remove_view(idno, result.reason)
         if result.reason == SKIP_SIZES and not task.resumed:
             return [WarningEvent(code="A-15", details={"idno": idno})]
