@@ -278,6 +278,7 @@ a time.
 | Tab | Pause / resume |
 | Space | Trigger a remote capture (tethered camera only, see [Tethered capture](#tethered-capture-live-view--remote-trigger) below) |
 | L | Toggle live view on/off (tethered camera only) |
+| (none) | Show/hide the live view centering symbol (tethered camera only; unassigned by default, set it in Preferences) |
 | W | Pick white balance from a neutral point in the preview (click after pressing W) — applies to the rest of the session, both the preview and the exports; Esc cancels |
 | F2 | Focus the idno field and select its text (idno campaigns only; Enter validates, Esc puts back the previous idno) |
 | (none) | Mark the next photo as a colour chart (idno campaigns only; unassigned by default, set it in Preferences) |
@@ -405,9 +406,22 @@ Once enabled and the camera is connected:
   the shrink icon) to go back to the small vignette.
 - Drag the collapsed vignette itself to reposition it anywhere over the
   preview (a plain click still expands it) — it stays put across restarts.
+- **Live view centering symbol** (**File > Preferences > Camera**) draws
+  a cross, a reticle (empty centre) or a dot at the centre of the live
+  view, in red, yellow, green, cyan or white (**Symbol**, **Colour**).
+  Off by default. The **Show/hide the live view centering symbol**
+  shortcut has no default key: assign one in **Shortcuts**.
 - The fps setting is a ceiling, not a guarantee — USB 2.0 live view
   typically tops out around 10-20 fps regardless of what's selected; the
   vignette shows the fps actually being achieved next to the setting.
+
+- If the camera is set to RAW+JPEG or JPEG, a yellow banner says **Camera
+  not set to RAW only: its JPEG stays on the card, not in the campaign.
+  Set image quality to RAW in the camera menu.** The RAW is ingested as
+  usual; the JPEG stays on the card, never in the watched folder.
+- If the camera is held by the file manager (gvfs), the app unmounts the
+  volume and retries by itself. After a USB cut, the D750 reconnects
+  without restarting the app.
 
 ## Framing & confidence
 
@@ -568,8 +582,15 @@ Three levels, always non-blocking:
   can re-export it), a leftover file that couldn't be cleaned up, the
   export queue growing).
 - **Critical** — a red banner and the pipeline pauses (e.g. disk nearly
-  full, a folder became inaccessible). Detections keep queuing; nothing is
+  full, a folder became inaccessible). If another program modified the
+  inventory CSV, **Overwrite CSV with current state** copies that file to
+  `BACKUP/` first, then replaces it with the app's state; nothing is
+  overwritten if the copy fails. Detections keep queuing; nothing is
   lost. Resolve the cause, then click **Resume processing**.
+
+A campaign that was open on another computer shows **This campaign was
+open on {host}. Check that it is closed there before capturing.** on the
+project screen.
 
 If the app was closed forcefully (crash, power loss), reopening the
 campaign shows a short recovery report: the image that was in progress
@@ -614,8 +635,9 @@ capture, like most menus), applied and saved as soon as you change them:
 - **Updates** — the opt-in startup check (see [Updating](README.md#updating)
   in the README) and a manual check button.
 - **Camera** — enables tethered capture (see
-  [Tethered capture](#tethered-capture-live-view--remote-trigger) below).
-  Off by default; takes effect the next time the app is started.
+  [Tethered capture](#tethered-capture-live-view--remote-trigger) below)
+  and sets the live view centering symbol. Off by default; tethered
+  capture takes effect the next time the app is started.
 - **Shortcuts** — every remappable key (see above), with per-key and
   global reset.
 

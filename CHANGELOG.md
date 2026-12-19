@@ -1,5 +1,47 @@
 # Changelog
 
+## 1.24.0 — 2026-12-19
+
+### New / Changed
+**Capture**
+- Optional centering symbol on the live view: a cross, a reticle (empty
+  centre) or a dot, in red, yellow, green, cyan or white. Off by default;
+  set it in **File > Preferences > Camera** (**Live view centering
+  symbol**, **Symbol**, **Colour**). **Show/hide the live view centering
+  symbol** is a shortcut with no default key, assignable in
+  **File > Preferences > Shortcuts**.
+- If the camera is set to RAW+JPEG or JPEG, a yellow banner says **Camera
+  not set to RAW only: its JPEG stays on the card, not in the campaign.
+  Set image quality to RAW in the camera menu.** The RAW is ingested as
+  usual; the JPEG is never copied to the watched folder and never lost.
+
+**Project & Campaign**
+- Opening a campaign that was open on another computer now says so on
+  the project screen (**This campaign was open on {host}. Check that it
+  is closed there before capturing.**) and records it in the event log.
+- Negative campaigns are now written as negative in `campaign.json`.
+
+**Framing**
+- The arrow keys now move the frame by one preview pixel (Shift: 10) in
+  every mode.
+
+### Bug Fixes
+**Capture**
+- The button of the red banner shown when another program modified the
+  inventory, **Overwrite CSV with current state**, now works. The
+  modified file is first copied to `BACKUP/`; nothing is overwritten if
+  that copy fails.
+- Closing the capture screen or quitting right after two quick shots no
+  longer risks aborting the application: every frame detection still
+  running is now waited for.
+- The camera is released more reliably when the file manager (gvfs) has
+  mounted it: the volume is unmounted and the release retried. The D750
+  reconnects more reliably after a USB cut.
+- Choosing **Overwrite** on a name conflict now logs the manual positive
+  settings it discards.
+- `config.json` is left untouched until a centering symbol setting is
+  changed.
+
 ## 1.23.0 — 2026-12-06
 
 ### New / Changed

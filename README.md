@@ -48,8 +48,8 @@ flat objects) run by a single operator over long, interruptible sessions.
   full disks and inaccessible folders without losing a file, resolves name
   conflicts interactively instead of overwriting anything.
 - **Tethered capture** (optional, off by default) — remote shutter trigger
-  and a live view vignette for cameras whose own screen turns off over
-  USB (Nikon D750 first); each shot downloads straight into the watched
+  and a live view vignette (with an optional centering symbol) for cameras
+  whose own screen turns off over USB (Nikon D750 first); each shot downloads straight into the watched
   folder over the same connection, then follows the same path as any
   other file.
 - **Full audit trail** — every significant action is logged (JSON Lines),
@@ -213,7 +213,7 @@ et interruptibles.
   dossier devenu inaccessible sans perte de fichier, conflits de noms
   résolus au cas par cas plutôt qu'un écrasement silencieux.
 - **Capture tethered** (optionnel, désactivé par défaut) — déclenchement à
-  distance et vignette de live view pour les appareils qui éteignent leur
+  distance et vignette de live view (symbole de centrage facultatif) pour les appareils qui éteignent leur
   propre écran en USB (Nikon D750 en premier lieu) ; chaque prise est
   téléchargée directement dans le dossier surveillé sur cette même
   connexion, puis suit le même chemin que tout autre fichier.

@@ -294,6 +294,7 @@ actif à la fois.
 | Tab | Pause / reprendre |
 | Espace | Déclencher une capture à distance (appareil tethered uniquement, voir [Capture tethered](#capture-tethered-live-view-et-déclenchement-à-distance) ci-dessous) |
 | L | Activer/désactiver le live view (appareil tethered uniquement) |
+| (aucune) | Afficher/masquer le symbole de centrage du live view (appareil tethered uniquement ; sans touche par défaut, à régler dans Preferences) |
 | W | Choisir la balance des blancs sur un point neutre de l'aperçu (cliquer après avoir appuyé sur W) — s'applique au reste de la séance, aperçu et exports ; Échap annule |
 | F11 | Plein écran |
 | Échap | Arrêter la capture (retour à la préparation ; les exports continuent) |
@@ -427,9 +428,22 @@ Une fois activé et l'appareil connecté :
   utilisez la molette/le glissement de la souris pour zoomer et vous
   déplacer et vérifier la mise au point de près, cliquez à nouveau (ou
   sur l'icône de réduction) pour revenir à la petite vignette.
+- **Live view centering symbol** (**File > Preferences > Camera**) dessine
+  une croix, un réticule (centre vide) ou un point au centre du live view,
+  en rouge, jaune, vert, cyan ou blanc (**Symbol**, **Colour**). Désactivé
+  par défaut. Le raccourci **Show/hide the live view centering symbol** n'a
+  pas de touche par défaut : en assigner une dans **Shortcuts**.
 - Faites glisser la vignette repliée elle-même pour la repositionner où
   vous voulez sur l'aperçu (un simple clic l'agrandit toujours) — elle
   reste à sa place d'une session à l'autre.
+- Si l'appareil est réglé en RAW+JPEG ou JPEG, un bandeau jaune indique
+  **Camera not set to RAW only: its JPEG stays on the card, not in the
+  campaign. Set image quality to RAW in the camera menu.** Le RAW est
+  ingéré comme d'habitude ; le JPEG reste sur la carte, jamais dans le
+  dossier surveillé.
+- Si l'appareil est tenu par le gestionnaire de fichiers (gvfs),
+  l'application démonte le volume et réessaie seule. Après une coupure
+  USB, le D750 se reconnecte sans redémarrer l'application.
 - Le réglage de fréquence est un plafond, pas une garantie : le live view
   en USB 2.0 plafonne en général autour de 10-20 fps quel que soit le
   réglage choisi ; la vignette affiche la fréquence réellement atteinte à
@@ -610,7 +624,14 @@ Trois niveaux, jamais bloquants :
 - **Critique** — bandeau rouge, le pipeline se met en pause (par exemple :
   disque presque plein, dossier devenu inaccessible). Les détections
   continuent de s'accumuler ; rien n'est perdu. Une fois la cause résolue,
-  cliquez sur **Resume processing**.
+  cliquez sur **Resume processing**. Si un autre programme a modifié le CSV
+  d'inventaire, **Overwrite CSV with current state** copie d'abord ce
+  fichier dans `BACKUP/`, puis le remplace par l'état de l'application ;
+  rien n'est écrasé si la copie échoue.
+
+Une campagne ouverte sur un autre ordinateur affiche sur l'écran projet
+**This campaign was open on {host}. Check that it is closed there before
+capturing.**
 
 Si l'application a été fermée brutalement (crash, coupure), la réouverture
 de la campagne affiche un court rapport de reprise : l'image en cours est
@@ -660,7 +681,8 @@ appliquées et enregistrées dès le changement :
   vérification manuelle.
 - **Camera** — active la capture tethered (voir [Capture
   tethered](#capture-tethered-live-view-et-déclenchement-à-distance)
-  ci-dessus). Désactivé par défaut ; prend effet au prochain démarrage.
+  ci-dessus) et règle le symbole de centrage du live view. Désactivé par
+  défaut ; la capture tethered prend effet au prochain démarrage.
 - **Shortcuts** — tous les raccourcis reconfigurables (voir plus haut),
   avec réinitialisation individuelle ou globale.
 
