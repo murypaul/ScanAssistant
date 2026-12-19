@@ -17,6 +17,7 @@ CODE_SEEN_AS_STORAGE = "E-19"  # camera set to Mass Storage instead of PTP/MTP
 CODE_TRIGGER_FAILED = "E-20"  # the remote-trigger PTP call itself failed
 CODE_LIVE_VIEW_FAILED = "E-21"  # live view could not be started/kept running
 CODE_CAPTURE_TIMEOUT = "E-22"  # trigger succeeded camera-side, no file ever arrived
+CODE_NOT_RAW_ONLY = "A-16"  # camera set to RAW+JPEG (or JPEG only): only the RAW is taken
 
 
 @dataclass(frozen=True)

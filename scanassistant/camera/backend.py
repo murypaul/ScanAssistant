@@ -29,6 +29,15 @@ def is_available() -> bool:
     return importlib.util.find_spec("gphoto2") is not None
 
 
+def image_quality_is_not_raw_only(value: str) -> bool:
+    """Whether a camera `imagequality` value also (or only) produces a non-RAW file.
+
+    Nikon values look like "NEF (Raw)", "NEF+Fine", "JPEG Fine", "TIFF (RGB)";
+    anything else (other brands, unknown wording) is not flagged."""
+    lowered = value.lower()
+    return any(marker in lowered for marker in ("jpeg", "jpg", "tif", "+"))
+
+
 @dataclass(frozen=True)
 class LiveViewFrame:
     """One live view frame, already decoded to raw RGB — never re-decoded by
@@ -49,6 +58,11 @@ class CameraBackend(Protocol):
     def set_capture_target(self, target: str) -> str:
         """Applies `target` ("card"/"sdram") and returns the value actually
         read back — some bodies silently ignore an unsupported value."""
+        ...
+
+    def read_image_quality(self) -> str | None:
+        """The camera's image quality setting ("NEF (Raw)", "NEF+Fine", ...), or
+        `None` when the body has no such setting or it cannot be read. Never raises."""
         ...
 
     def start_live_view(self) -> None:
@@ -86,7 +100,15 @@ class CameraBackend(Protocol):
 
         A plain "nothing arrived" is not an error: it returns `[]` and lets
         the caller's own watched-folder deadline surface the silence,
-        exactly as it would for a manually transferred file."""
+        exactly as it would for a manually transferred file.
+
+        Only RAW files are downloaded: a JPEG or TIFF produced by a body set
+        to RAW+JPEG stays on the card and is listed by `skipped_files`."""
+        ...
+
+    def skipped_files(self) -> list[str]:
+        """Camera-side names of the non-RAW files the last
+        `download_captured_files` call left on the card."""
         ...
 
 
@@ -115,8 +137,13 @@ class FakeCameraBackend:
         download_error: Exception | None = None,
         read_error: Exception | None = None,
         reads_to_fail_after_trigger: int = 0,
+        image_quality: str | None = None,
+        skipped_file_names: tuple[str, ...] = (),
     ) -> None:
         self.connect_error = connect_error
+        self.image_quality = image_quality
+        self.skipped_file_names = skipped_file_names
+        self._skipped: list[str] = []
         self.busy_count = busy_count
         self.trigger_error = trigger_error
         # Same idea as `busy_count` (`start_live_view`), for `trigger_capture`:
@@ -156,6 +183,9 @@ class FakeCameraBackend:
         if not self.connected:
             raise CameraNotFoundError("not connected")
         return self.reported_capture_target or target
+
+    def read_image_quality(self) -> str | None:
+        return self.image_quality
 
     def start_live_view(self) -> None:
         if not self.connected:
@@ -200,6 +230,7 @@ class FakeCameraBackend:
             raise CameraNotFoundError("not connected")
         if self.download_error is not None:
             raise self.download_error
+        self._skipped = list(self.skipped_file_names)
         written = []
         for name in self.captured_file_names:
             path = destination_dir / name
@@ -207,3 +238,6 @@ class FakeCameraBackend:
             written.append(path)
         self.downloaded_files.extend(written)
         return written
+
+    def skipped_files(self) -> list[str]:
+        return list(self._skipped)

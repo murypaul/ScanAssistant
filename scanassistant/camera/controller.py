@@ -20,10 +20,15 @@ from collections.abc import Callable
 from enum import Enum, auto
 from pathlib import Path
 
-from scanassistant.camera.backend import CameraBackend, LiveViewFrame
+from scanassistant.camera.backend import (
+    CameraBackend,
+    LiveViewFrame,
+    image_quality_is_not_raw_only,
+)
 from scanassistant.camera.errors import (
     CODE_LIVE_VIEW_FAILED,
     CODE_NOT_DETECTED,
+    CODE_NOT_RAW_ONLY,
     CODE_TRIGGER_FAILED,
     CODE_USB_BUSY,
     CameraBusyError,
@@ -303,7 +308,19 @@ class CameraController:
             self._confirm_capture_target()
             if self._on_connected is not None:
                 self._on_connected()
+            self._check_image_quality()
             return
+
+    def _check_image_quality(self) -> None:
+        """Warns when the body is not on RAW only: a RAW+JPEG shot would
+        leave its JPEG on the card, outside the campaign."""
+        try:
+            quality = self._backend.read_image_quality()
+        except Exception:  # best-effort: must never block the connection
+            get_logger().warning("could not read imagequality on connect", exc_info=True)
+            return
+        if quality is not None and image_quality_is_not_raw_only(quality):
+            self._emit_error(CODE_NOT_RAW_ONLY, {"reason": "image_quality", "quality": quality})
 
     def _confirm_capture_target(self) -> None:
         try:
@@ -379,6 +396,7 @@ class CameraController:
             return
         try:
             downloaded = self._backend.download_captured_files(folder)
+            skipped = self._backend.skipped_files()
         except CameraIOError as exc:
             # Not surfaced as its own error banner: a silent "nothing
             # downloaded" is indistinguishable, from the GUI's side, from
@@ -386,6 +404,8 @@ class CameraController:
             # existing watched-folder deadline already covers both.
             get_logger().warning("download after capture failed: %s", exc)
             return
+        if skipped:
+            self._emit_error(CODE_NOT_RAW_ONLY, {"reason": "non_raw_file", "files": skipped})
         if not downloaded:
             # No exception, but nothing arrived either — the camera never
             # sent a FILE_ADDED event within the wait budget. Same

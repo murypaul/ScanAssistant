@@ -155,6 +155,16 @@ def release_gvfs_claim() -> None:
 _DOWNLOAD_WAIT_TIMEOUT_S = 10.0
 _DOWNLOAD_POLL_MS = 500
 
+# After `CAPTURE_COMPLETE`, a body set to RAW+JPEG may still announce its
+# second file: keep draining events for a short while (a `GP_EVENT_TIMEOUT`
+# ends it at once), always inside the total budget above.
+_DRAIN_POLL_MS = 300
+_DRAIN_MAX_S = 1.5
+
+# A JPEG or TIFF is never downloaded into the watched folder: the card keeps it
+# (`capturetarget=card`) and the operator is told the body is not on RAW only.
+_NON_RAW_SUFFIXES = frozenset({".jpg", ".jpeg", ".jpe", ".tif", ".tiff"})
+
 
 def _raise_for_gphoto_error(exc: gphoto2.GPhoto2Error) -> NoReturn:
     message = str(exc).lower()
@@ -172,6 +182,7 @@ class GphotoCameraBackend:
     def __init__(self) -> None:
         self._camera: gphoto2.Camera | None = None
         self._context = gphoto2.Context()
+        self._skipped: list[str] = []
 
     def connect(self) -> None:
         # Cheap and harmless if gvfs's gphoto2 monitor isn't running (the
@@ -233,6 +244,15 @@ class GphotoCameraBackend:
         except gphoto2.GPhoto2Error as exc:
             _raise_for_gphoto_error(exc)
 
+    def read_image_quality(self) -> str | None:
+        try:
+            camera = self._require_camera()
+            config = camera.get_config(self._context)
+            value = str(config.get_child_by_name("imagequality").get_value())
+        except (gphoto2.GPhoto2Error, CameraNotFoundError):
+            return None  # no such widget (other bodies) or unreadable: stay silent
+        return value or None
+
     def start_live_view(self) -> None:
         camera = self._require_camera()
         try:
@@ -292,18 +312,38 @@ class GphotoCameraBackend:
         except gphoto2.GPhoto2Error as exc:
             _raise_for_gphoto_error(exc)
 
+    def skipped_files(self) -> list[str]:
+        return list(self._skipped)
+
     def download_captured_files(self, destination_dir: Path) -> list[Path]:
         camera = self._require_camera()
         written: list[Path] = []
+        self._skipped = []
         deadline = time.monotonic() + _DOWNLOAD_WAIT_TIMEOUT_S
+        draining_until: float | None = None
         try:
             while True:
-                remaining_s = deadline - time.monotonic()
+                now = time.monotonic()
+                limit = deadline if draining_until is None else min(deadline, draining_until)
+                remaining_s = limit - now
                 if remaining_s <= 0:
+                    if draining_until is not None:
+                        get_logger().warning(
+                            "camera still sending events %.1f s after capture complete: "
+                            "anything later is not downloaded",
+                            _DRAIN_MAX_S,
+                        )
                     break
-                wait_ms = min(_DOWNLOAD_POLL_MS, max(1, int(remaining_s * 1000)))
+                poll_ms = _DOWNLOAD_POLL_MS if draining_until is None else _DRAIN_POLL_MS
+                wait_ms = min(poll_ms, max(1, int(remaining_s * 1000)))
                 event_type, event_data = camera.wait_for_event(wait_ms, self._context)
                 if event_type == gphoto2.GP_EVENT_FILE_ADDED:
+                    if Path(event_data.name).suffix.lower() in _NON_RAW_SUFFIXES:
+                        self._skipped.append(event_data.name)
+                        get_logger().warning(
+                            "camera file %s is not a RAW: left on the card", event_data.name
+                        )
+                        continue
                     camera_file = gphoto2.CameraFile()
                     camera.file_get(
                         event_data.folder,
@@ -315,10 +355,12 @@ class GphotoCameraBackend:
                     local_path = destination_dir / event_data.name
                     camera_file.save(str(local_path))
                     written.append(local_path)
-                elif event_type == gphoto2.GP_EVENT_CAPTURE_COMPLETE and written:
-                    # The D750 reports FILE_ADDED before CAPTURE_COMPLETE —
-                    # once at least one file is down and the camera signals
-                    # it's done, there's nothing left worth waiting for.
+                elif event_type == gphoto2.GP_EVENT_CAPTURE_COMPLETE and (written or self._skipped):
+                    # The D750 reports FILE_ADDED before CAPTURE_COMPLETE, but a
+                    # RAW+JPEG body may announce its second file after it: drain
+                    # the events for a short window instead of stopping here.
+                    draining_until = time.monotonic() + _DRAIN_MAX_S
+                elif event_type == gphoto2.GP_EVENT_TIMEOUT and draining_until is not None:
                     break
         except gphoto2.GPhoto2Error as exc:
             _raise_for_gphoto_error(exc)

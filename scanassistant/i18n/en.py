@@ -609,6 +609,10 @@ STRINGS: dict[str, str] = {
     "error.E-22": (
         "The camera reported a capture, but no file arrived (memory card full or missing?)."
     ),
+    "error.A-16": (
+        "Camera not set to RAW only: its JPEG stays on the card, not in the campaign. "
+        "Set image quality to RAW in the camera menu."
+    ),
     "error.A-03": (
         "EXIF/IPTC metadata could not be written to the {kind} export of {name}. "
         "The image itself is exported. See the event log (METADATA/missing) for the "

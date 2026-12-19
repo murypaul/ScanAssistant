@@ -38,6 +38,7 @@ from scanassistant.camera.backend import is_available as _is_camera_available
 from scanassistant.camera.controller import CameraController
 from scanassistant.camera.errors import CODE_CAPTURE_TIMEOUT as _CODE_CAPTURE_TIMEOUT
 from scanassistant.camera.errors import CODE_NOT_DETECTED as _CODE_NOT_DETECTED
+from scanassistant.camera.errors import CODE_NOT_RAW_ONLY as _CODE_NOT_RAW_ONLY
 from scanassistant.camera.errors import CODE_USB_BUSY as _CODE_USB_BUSY
 from scanassistant.camera.errors import CameraError
 from scanassistant.config import CameraConfig
@@ -472,6 +473,8 @@ class CaptureScreen(QWidget):
         # (`start()`), since the warning banner doesn't exist yet this early
         # in construction.
         self._camera_unavailable = False
+        # Last "camera not on RAW only" report, kept for a session opened after it.
+        self._camera_raw_warning: CameraError | None = None
         if camera_config is not None and camera_config.enabled:
             self._build_camera(camera_config, camera_backend)
 
@@ -820,6 +823,8 @@ class CaptureScreen(QWidget):
             self._show_warning_banner("A-01", {"message": t("metadata.exiftool_unavailable")})
         elif self._camera_unavailable:
             self._show_warning_banner("A-02", {"message": t("capture.camera_unavailable")})
+        elif self._camera_raw_warning is not None:
+            self._on_camera_error(self._camera_raw_warning)
         self._dispatch(self.session.initial_scan())
         self._stabilizing.clear()
         self._loaded_preview_for = None
@@ -2032,9 +2037,12 @@ class CaptureScreen(QWidget):
         # `_show_warning_banner`), a stale "camera not detected"/"USB busy"
         # banner is actively wrong the moment the connection it was about
         # recovers, not just less relevant — worth a narrow exception.
+        # The RAW-only warning is re-evaluated by each new connection.
+        self._camera_raw_warning = None
         if self._last_warning is not None and self._last_warning[0] in (
             _CODE_NOT_DETECTED,
             _CODE_USB_BUSY,
+            _CODE_NOT_RAW_ONLY,
         ):
             self._hide_warning_banner()
         self._camera_reconnect_timer.setInterval(_CAMERA_RECONNECT_POLL_MS)
@@ -2068,6 +2076,15 @@ class CaptureScreen(QWidget):
         )
 
     def _on_camera_error(self, error: CameraError) -> None:
+        if error.code == _CODE_NOT_RAW_ONLY:
+            self._camera_raw_warning = error
+            if self.session is not None:
+                self.session.journal.log(
+                    "SYSTEM",
+                    "camera_not_raw_only",
+                    level="warn",
+                    details=dict(error.details),
+                )
         self._set_status(format_warning(error.code, error.details))
         self._show_warning_banner(error.code, error.details)
         if error.code in (_CODE_NOT_DETECTED, _CODE_USB_BUSY):

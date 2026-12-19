@@ -13,6 +13,7 @@ from scanassistant.camera.errors import (
     CODE_CAPTURE_TIMEOUT,
     CODE_LIVE_VIEW_FAILED,
     CODE_NOT_DETECTED,
+    CODE_NOT_RAW_ONLY,
     CODE_SEEN_AS_STORAGE,
     CODE_TRIGGER_FAILED,
     CODE_USB_BUSY,
@@ -43,6 +44,7 @@ _WARNING_KEYS = {
     CODE_TRIGGER_FAILED: "error.E-20",
     CODE_LIVE_VIEW_FAILED: "error.E-21",
     CODE_CAPTURE_TIMEOUT: "error.E-22",
+    CODE_NOT_RAW_ONLY: "error.A-16",
     # Naming by idno: no file is lost, the banner says what waits or what to do.
     "E-27": "error.E-27",
     "E-28": "error.E-28",
