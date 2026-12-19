@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.25.0 — 2026-12-19
+
+### New / Changed
+**Capture**
+- After each RAW shot, the information bar now reports blown highlights
+  measured on the sensor data, not on the preview: **RAW highlights: OK**,
+  or **RAW highlights clipped: R 0.40 %, G 0.15 %** (the channels above
+  the threshold). It appears about half a second after the preview and
+  never delays it. If the measurement fails, it reads **RAW highlights:
+  not measured, RAW safe** (the shot itself is intact). Nothing is shown
+  for a raster file (TIFF, PNG, JPEG).
+- The histogram gets a red mark at its top right when the RAW is clipped,
+  and a blue mark at its top left when more than the threshold of the
+  preview's pixels are pure black.
+- The threshold is 0.1 % of the photosites by default. To change it, set
+  `thresholds.highlight_clip_pct` (0.01 to 50) in `config.json`; the key
+  stays out of the file while it keeps its default value.
+
+**Project & Campaign**
+- In master mode with front and back faces, a refused assembly because the
+  two faces differ in size (warning A-15) is no longer written to the
+  campaign log again each time the campaign is reopened. It is written once,
+  when the second face arrives.
+
 ## 1.24.0 — 2026-12-19
 
 ### New / Changed

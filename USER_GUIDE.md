@@ -130,6 +130,18 @@ preview during capture: judging tone belongs to the dedicated
 below. Capture itself is judged on the raw negative and its histogram,
 which is enough to catch an exposure problem at a glance.
 
+After each RAW shot, the information bar reports blown highlights,
+measured on the sensor data (not on the preview), about half a second
+after the preview appears: **RAW highlights: OK**, or **RAW highlights
+clipped: R 0.40 %, G 0.15 %** (the channels above the threshold). If the
+measurement fails, it reads **RAW highlights: not measured, RAW safe**:
+the shot is intact. Nothing is shown for a TIFF, PNG or JPEG file. The
+histogram carries a red mark at its top right when the RAW is clipped, and
+a blue mark at its top left when more than the threshold of the preview's
+pixels are pure black. The threshold is 0.1 % of the photosites; change it
+with `thresholds.highlight_clip_pct` (0.01 to 50) in `config.json`
+(no field in the preferences).
+
 **Capture ▸ Rename current image…** renames the image currently in
 review — its RAW, sidecar, and any already-produced exports all move
 together, in place. In *Simple* mode, where renaming on the fly is the

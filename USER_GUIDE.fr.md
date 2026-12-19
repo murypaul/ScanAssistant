@@ -139,6 +139,18 @@ entièrement dans l'écran dédié [Calibrage positif](#calibrage-positif),
 après la capture — voir plus bas. La capture elle-même se juge sur le
 négatif brut et son histogramme.
 
+Après chaque prise RAW, la barre d'information signale les hautes lumières
+brûlées, mesurées sur les données du capteur (pas sur l'aperçu), environ
+une demi-seconde après l'affichage de l'aperçu : **RAW highlights: OK**,
+ou **RAW highlights clipped: R 0.40 %, G 0.15 %** (les canaux au-dessus du
+seuil). Si la mesure échoue : **RAW highlights: not measured, RAW safe** ;
+la prise est intacte. Rien n'est affiché pour un fichier TIFF, PNG ou JPEG.
+L'histogramme porte une marque rouge en haut à droite quand le RAW est
+brûlé, et une marque bleue en haut à gauche quand plus du seuil des pixels
+de l'aperçu sont noir pur. Le seuil est de 0,1 % des photosites ; on le
+change par `thresholds.highlight_clip_pct` (0,01 à 50) dans `config.json`
+(pas de champ dans les préférences).
+
 **Capture > Rename current image…** renomme l'image en cours de revue —
 son RAW, son sidecar et tout export déjà produit sont déplacés ensemble,
 en place. En mode *Simple*, où renommer à la volée est le principal
