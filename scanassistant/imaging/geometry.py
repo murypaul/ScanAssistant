@@ -8,6 +8,7 @@ output dimensions). No dependency on PySide6.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 import cv2
@@ -35,7 +36,7 @@ class GeometryResult:
     frame_in_output: FrameGeometry  # `frame`'s own footprint, in output-pixel
     # coordinates: fills the whole array in native mode, but in fixed mode the
     # actual crop can be extended past `frame` to match the target ratio, so
-    # `frame` no longer flush with the array edges — always axis-aligned
+    # `frame` no longer flush with the array edges, always axis-aligned
     # (angle_deg=0.0), the deskew is already resolved by construction.
 
 
@@ -220,3 +221,30 @@ def _rotate_rect(
     for _ in range(times):
         x0, y0, w, h, width, height = height - (y0 + h), x0, h, w, height, width
     return FrameGeometry(x=x0, y=y0, width=w, height=h), (width, height)
+
+
+MIN_LINE_LENGTH_PX = 8.0
+"""Longueur minimale d'une ligne tracée pour en déduire un angle : en dessous, un tremblement."""
+
+
+def line_angle_deg(
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
+    *,
+    min_length: float = MIN_LINE_LENGTH_PX,
+) -> float | None:
+    """Angle de redressement donné par une ligne tracée, en degrés dans `[-45, 45]`.
+
+    Même convention que `FrameGeometry.angle_deg` : repère image (y vers le bas), angle positif
+    dans le sens horaire à l'écran. C'est l'écart de la ligne à l'horizontale ou à la verticale la
+    plus proche ; un cadre incliné de cet angle est aligné sur la ligne. `None` si la ligne est
+    plus courte que `min_length` (en pixels de l'image).
+    """
+    dx, dy = x1 - x0, y1 - y0
+    if math.hypot(dx, dy) < min_length:
+        return None
+    angle = math.degrees(math.atan2(dy, dx))
+    folded = angle - 90.0 * round(angle / 90.0)
+    return 0.0 if folded == 0 else folded

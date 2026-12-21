@@ -53,6 +53,8 @@ class UiConfig(Persisted):
     # position/size and tab order of the Export queue / Session history /
     # Positive settings panels. Empty until the app has been closed once.
     dock_layout: str = ""
+    # Post-processing, Image step: frame with the same margin on the four sides.
+    equal_margins: bool = False
 
 
 @dataclass
@@ -293,6 +295,8 @@ _OMITTED_AT_DEFAULT_CAMERA_KEYS = (
 
 _OMITTED_AT_DEFAULT_THRESHOLDS_KEYS = ("highlight_clip_pct",)
 
+_OMITTED_AT_DEFAULT_UI_KEYS = ("equal_margins",)
+
 
 def dumps_config(config: GlobalConfig) -> str:
     """JSON text of `config` (unknown keys of a newer version included)."""
@@ -305,6 +309,10 @@ def dumps_config(config: GlobalConfig) -> str:
         # Same reason: an untouched centering symbol leaves older files as they were.
         if data["camera"].get(key) == camera_defaults[key]:
             del data["camera"][key]
+    ui_defaults = to_plain(UiConfig())
+    for key in _OMITTED_AT_DEFAULT_UI_KEYS:
+        if data["ui"].get(key) == ui_defaults[key]:
+            del data["ui"][key]
     thresholds_defaults = to_plain(ThresholdsConfig())
     for key in _OMITTED_AT_DEFAULT_THRESHOLDS_KEYS:
         if data["thresholds"].get(key) == thresholds_defaults[key]:

@@ -46,7 +46,7 @@ from scanassistant.core.queue import PooledExportExecutor, ThreadedExportExecuto
 from scanassistant.core.session import CaptureSession
 from scanassistant.gui.dialogs.preferences import PreferencesDialog
 from scanassistant.gui.errors import format_business_error, format_critical
-from scanassistant.gui.postprocessing import PostProcessingScreen, default_registry
+from scanassistant.gui.postprocessing import PostProcessingScreen, StepSettings, default_registry
 from scanassistant.gui.screens.capture import CaptureScreen
 from scanassistant.gui.screens.capture_simple import SimpleCaptureScreen
 from scanassistant.gui.screens.home import HomeScreen
@@ -132,6 +132,13 @@ def _build_shortcuts_text(shortcuts: dict[str, dict[str, str]]) -> str:
         "  Ctrl+Arrows  Rotate (Shift: x10)",
         f"  {c['toggle_guides']}  Toggle rule-of-thirds guides",
         "  Drag the frame's border or interior with the mouse to resize or move it",
+        "",
+        "Post-processing, Image step:",
+        "  F  Fit the image   1  100 %   Wheel  Zoom   Drag  Pan",
+        f"  {c['rotate']}  Rotate 90° (Shift+{c['rotate']}: the other way)",
+        "  Ctrl+Arrows  Straighten (Shift: x10)",
+        f"  {c['toggle_guides']}  Cycle the crop grid (none, 5 x 5, 10 x 10)",
+        "  Right-drag  Straighten along a line   Ctrl+S  Save   Esc  Cancel",
         "",
         "Name conflict:",
         f"  {nc['option_1']} / {nc['option_2']} / {nc['option_3']}  Pick an option",
@@ -278,7 +285,19 @@ class MainWindow(QMainWindow):
         self._stack.addWidget(self._full_capture_screen)
         self._stack.addWidget(self._simple_capture_screen)
         self._stack.addWidget(self.positive_review_screen)
-        self.postprocessing_screen = PostProcessingScreen(default_registry())
+        self.postprocessing_screen = PostProcessingScreen(
+            default_registry(
+                StepSettings(
+                    rotate_key=self._shortcuts[CAPTURE]["rotate"],
+                    guides_key=self._shortcuts[CAPTURE]["toggle_guides"],
+                    equal_margins=context.config.ui.equal_margins,
+                    on_equal_margins=self._set_equal_margins,
+                )
+            )
+        )
+        self.postprocessing_screen.status_message.connect(
+            lambda text: self.statusBar().showMessage(text, 10000)
+        )
         self._stack.addWidget(self.postprocessing_screen)
         self.setCentralWidget(self._stack)
 
@@ -1308,6 +1327,11 @@ class MainWindow(QMainWindow):
             self.menuBar().setVisible(True)
         super().keyPressEvent(event)
 
+    def _set_equal_margins(self, enabled: bool) -> None:
+        """Retient l'option « Equal margins » de l'étape Image d'une session à l'autre."""
+        self.context.config.ui.equal_margins = enabled
+        save_config(self.context.config)
+
     # --- interface brightness ---------------------------------------------------
 
     def _set_brightness(self, value: str) -> None:
@@ -1452,6 +1476,8 @@ class MainWindow(QMainWindow):
             # restart the finalize/submit step a second time.
             event.ignore()
             return
+
+        self.postprocessing_screen.shutdown()
 
         # Docks masqués en Post-processing : les remettre avant d'enregistrer
         # leur disposition.

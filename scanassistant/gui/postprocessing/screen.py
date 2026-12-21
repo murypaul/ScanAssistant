@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
@@ -19,9 +21,12 @@ from scanassistant.i18n import t
 
 TOOL_COLUMN_WIDTH = 176
 
+log = logging.getLogger(__name__)
+
 
 class PostProcessingScreen(QWidget):
     tool_selected = Signal(str)
+    status_message = Signal(str)  # message d'un outil, pour la barre d'état
 
     def __init__(self, registry: ToolRegistry, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -79,6 +84,17 @@ class PostProcessingScreen(QWidget):
         tool_id = self.current_tool_id()
         return self._pages.get(tool_id) if tool_id is not None else None
 
+    def shutdown(self) -> None:
+        """Fermeture de l'application : demande à chaque outil ouvert de s'arrêter proprement."""
+        for tool_id, page in self._pages.items():
+            stop = getattr(page, "shutdown", None)
+            if stop is None:
+                continue
+            try:
+                stop()
+            except Exception:  # noqa: BLE001 - la fermeture continue, l'échec est journalisé
+                log.exception("post-processing tool %s did not shut down cleanly", tool_id)
+
     def select_tool(self, tool_id: str) -> None:
         self._buttons[tool_id].click()
 
@@ -101,6 +117,9 @@ class PostProcessingScreen(QWidget):
                 raise KeyError(f"unknown post-processing tool: {tool_id}")
             page = tool.create_screen()
             self._pages[tool_id] = page
+            tool_status = getattr(page, "status_message", None)
+            if tool_status is not None:
+                tool_status.connect(self.status_message)
             self._area.addWidget(page)
         self._area.setCurrentWidget(page)
         self.tool_selected.emit(tool_id)

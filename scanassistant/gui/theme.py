@@ -25,8 +25,15 @@ ACCENT_OK = "#7cc47f"
 ACCENT_WARNING = "#e0a458"
 ACCENT_CRITICAL = "#e2685c"
 PREVIEW_BACKGROUND = "#171310"
+
 ACCENT_WARNING_BG = "#3a2f1f"  # dark amber banner
 ACCENT_CRITICAL_BG = "#3a231f"  # dark red banner
+
+
+def _rgb(color: str) -> str:
+    """Composantes décimales d'une couleur `#rrggbb`, pour un `rgba()` de feuille de style."""
+    return ", ".join(str(int(color[i : i + 2], 16)) for i in (1, 3, 5))
+
 
 _MIN_TARGET_PX = 32
 _RESOURCES_DIR = Path(__file__).resolve().parent.parent / "resources"
@@ -255,6 +262,115 @@ def _build_qss(brightness: str) -> str:
     QWidget[role="stage-header"] {{
         background-color: {background};
         border-bottom: 1px solid {border};
+    }}
+    QWidget[role="info-panel"] {{
+        background-color: {surface};
+        border-left: 1px solid {border};
+    }}
+    QWidget[role="info-panel"] QLabel {{
+        background-color: transparent;
+    }}
+    QWidget[role="info-panel"] QCheckBox {{
+        background-color: transparent;
+        spacing: 8px;
+    }}
+    QWidget[role="info-panel"] QCheckBox::indicator {{
+        width: 16px;
+        height: 16px;
+        border: 1px solid {border_strong};
+        border-radius: 3px;
+        background-color: {background};
+    }}
+    QWidget[role="info-panel"] QCheckBox::indicator:checked {{
+        background-color: {ACCENT};
+        border-color: {ACCENT};
+    }}
+    QPushButton[role="compact"] {{
+        padding: 6px 6px;
+    }}
+    QWidget[role="panel-section"] {{
+        background-color: transparent;
+        border-top: 1px solid {border};
+    }}
+    QLabel[role="metric"] {{
+        font-size: 22pt;
+        font-weight: 600;
+    }}
+    QLabel[role="hint"] {{
+        background-color: transparent;
+        color: {text_secondary};
+        font-size: 10pt;
+    }}
+    QLabel[role="hint-overlay"] {{
+        background-color: rgba({_rgb(PREVIEW_BACKGROUND)}, 178);
+        color: {text_secondary};
+        font-size: 10pt;
+        padding: 3px 8px;
+        border-radius: 3px;
+    }}
+    QPushButton[role="step-tab"] {{
+        background-color: transparent;
+        border: none;
+        border-bottom: 2px solid transparent;
+        border-radius: 0;
+        color: {text_secondary};
+        padding: 0 2px;
+        min-height: 0;
+    }}
+    QPushButton[role="step-tab"][current="true"] {{
+        color: {text_primary};
+        font-weight: 600;
+        border-bottom-color: {ACCENT};
+    }}
+    QPushButton[role="header-link"] {{
+        background-color: transparent;
+        border: none;
+        color: {text_secondary};
+        padding: 4px 6px;
+        min-height: 0;
+    }}
+    QPushButton[role="header-link"]:hover {{
+        color: {text_primary};
+        border: none;
+    }}
+    QWidget[role="segmented"] {{
+        background-color: transparent;
+        border: 1px solid {border_strong};
+        border-radius: 3px;
+    }}
+    QPushButton[role="segment"] {{
+        background-color: transparent;
+        border: none;
+        border-radius: 0;
+        padding: 5px 4px;
+    }}
+    QPushButton[role="segment"]:checked {{
+        background-color: {ACCENT};
+        color: {background};
+        font-weight: 600;
+    }}
+    QPushButton[role="segment"]:disabled {{
+        color: {text_secondary};
+    }}
+    QPushButton[role="link"] {{
+        background-color: transparent;
+        border: none;
+        color: {ACCENT};
+        text-align: left;
+        text-decoration: underline;
+        padding: 2px 0;
+        min-height: 0;
+    }}
+    QProgressBar {{
+        background-color: {background};
+        border: none;
+        border-radius: 3px;
+        max-height: 6px;
+        text-align: center;
+    }}
+    QProgressBar::chunk {{
+        background-color: {ACCENT};
+        border-radius: 3px;
     }}
     QStatusBar {{
         border-top: 1px solid {border};
