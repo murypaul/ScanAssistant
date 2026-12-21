@@ -13,7 +13,9 @@ from dataclasses import dataclass
 import numpy as np
 
 from scanassistant.core.longtask import TaskEvent
+from scanassistant.stitching.align_model import AlignmentResult
 from scanassistant.stitching.model import (
+    AnalysisResult,
     PairMatch,
     ProvisionalPosition,
     SetAside,
@@ -105,3 +107,17 @@ class BandRendered(TaskEvent):
     scale: float
     eta_s: float | None
     peak_memory_bytes: int | None = None
+
+
+@dataclass(frozen=True)
+class AnalysisFinished(TaskEvent):
+    """L'analyse est terminée (ou reprise du dossier de travail) : grille, paires, réglages."""
+
+    result: AnalysisResult
+
+
+@dataclass(frozen=True)
+class AlignmentFinished(TaskEvent):
+    """L'ajustement est terminé : modèle, résidu, emprise, vues non placées."""
+
+    result: AlignmentResult

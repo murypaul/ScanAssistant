@@ -416,6 +416,21 @@ def _build_qss(brightness: str) -> str:
         background-color: {background};
         border-top: 1px solid {border};
     }}
+    QWidget[role="progress-row"] {{
+        background-color: {background};
+        border-top: 1px solid {border};
+    }}
+    QWidget[role="aside-strip"] {{
+        background-color: {PREVIEW_BACKGROUND};
+        border-left: 1px solid {border};
+    }}
+    QWidget[role="aside-strip"] QLabel {{
+        background-color: transparent;
+    }}
+    QProgressBar[role="tool-progress"] {{
+        max-height: 3px;
+        margin: 0 12px 6px 15px;
+    }}
     QPushButton[role="warning-banner"] {{
         background-color: {warning_bg};
         color: {text_primary};

@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QButtonGroup,
     QHBoxLayout,
     QLabel,
+    QProgressBar,
     QPushButton,
     QStackedWidget,
     QVBoxLayout,
@@ -32,6 +33,7 @@ class PostProcessingScreen(QWidget):
         super().__init__(parent)
         self._registry = registry
         self._buttons: dict[str, QPushButton] = {}
+        self._progress: dict[str, QProgressBar] = {}
         self._pages: dict[str, QWidget] = {}
         self._group = QButtonGroup(self)
         self._group.setExclusive(True)
@@ -95,6 +97,18 @@ class PostProcessingScreen(QWidget):
             except Exception:  # noqa: BLE001 - la fermeture continue, l'échec est journalisé
                 log.exception("post-processing tool %s did not shut down cleanly", tool_id)
 
+    def tool_progress(self, tool_id: str) -> int:
+        """Avancement affiché sous l'outil (0..100), ou -1 si aucun calcul n'y tourne."""
+        bar = self._progress.get(tool_id)
+        return bar.value() if bar is not None and not bar.isHidden() else -1
+
+    def _set_tool_progress(self, tool_id: str, percent: int) -> None:
+        bar = self._progress.get(tool_id)
+        if bar is None:
+            return
+        bar.setVisible(percent >= 0)
+        bar.setValue(max(percent, 0))
+
     def select_tool(self, tool_id: str) -> None:
         self._buttons[tool_id].click()
 
@@ -106,8 +120,15 @@ class PostProcessingScreen(QWidget):
         button.clicked.connect(lambda _checked=False, tool_id=tool.id: self._show_tool(tool_id))
         self._group.addButton(button)
         self._buttons[tool.id] = button
+        bar = QProgressBar()
+        bar.setProperty("role", "tool-progress")
+        bar.setRange(0, 100)
+        bar.setTextVisible(False)
+        bar.hide()
+        self._progress[tool.id] = bar
         # Avant l'étirement final, pour que les outils restent en haut.
         self._column_layout.insertWidget(self._column_layout.count() - 1, button)
+        self._column_layout.insertWidget(self._column_layout.count() - 1, bar)
 
     def _show_tool(self, tool_id: str) -> None:
         page = self._pages.get(tool_id)
@@ -120,6 +141,11 @@ class PostProcessingScreen(QWidget):
             tool_status = getattr(page, "status_message", None)
             if tool_status is not None:
                 tool_status.connect(self.status_message)
+            tool_progress = getattr(page, "progress_changed", None)
+            if tool_progress is not None:
+                tool_progress.connect(
+                    lambda percent, i=tool_id: self._set_tool_progress(i, percent)
+                )
             self._area.addWidget(page)
         self._area.setCurrentWidget(page)
         self.tool_selected.emit(tool_id)

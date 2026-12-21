@@ -55,6 +55,8 @@ class UiConfig(Persisted):
     dock_layout: str = ""
     # Post-processing, Image step: frame with the same margin on the four sides.
     equal_margins: bool = False
+    # Post-processing, Views step: last folder of views chosen (start of the folder picker).
+    stitching_views_folder: str = ""
 
 
 @dataclass
@@ -295,7 +297,7 @@ _OMITTED_AT_DEFAULT_CAMERA_KEYS = (
 
 _OMITTED_AT_DEFAULT_THRESHOLDS_KEYS = ("highlight_clip_pct",)
 
-_OMITTED_AT_DEFAULT_UI_KEYS = ("equal_margins",)
+_OMITTED_AT_DEFAULT_UI_KEYS = ("equal_margins", "stitching_views_folder")
 
 
 def dumps_config(config: GlobalConfig) -> str:

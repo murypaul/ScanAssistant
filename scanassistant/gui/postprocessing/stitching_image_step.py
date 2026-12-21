@@ -127,6 +127,12 @@ class StepSettings:
     guides_key: str = "G"
     equal_margins: bool = False
     on_equal_margins: object = None  # Callable[[bool], None] | None
+    views_folder: str = ""
+    """Dernier dossier de vues choisi : départ du sélecteur de dossier."""
+    on_views_folder: object = None  # Callable[[str], None] | None
+    analysis_params: object = None  # AnalysisParams | None : tests et réglages avancés
+    align_params: object = None  # AlignParams | None
+    render_params: object = None  # RenderParams | None
 
 
 class StitchingImageStep(QWidget):

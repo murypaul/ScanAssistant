@@ -1,11 +1,13 @@
 """Écran de l'outil Stitching : bande de trois étapes (Views, Stitching, Image) et leur contenu.
 
-Seule l'étape Image existe pour l'instant ; les deux autres sont des emplacements
-(`set_step_widget`) que le calcul en direct occupera. `show_step` passe de l'une à l'autre.
+Views choisit le dossier et lance ; Stitching montre le calcul en direct ; Image ouvre le résultat.
+Le calcul continue quand l'opérateur change d'étape ou d'outil : l'avancement remonte par
+`progress_changed`. `show_step` passe d'une étape à l'autre.
 """
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
@@ -20,8 +22,13 @@ from PySide6.QtWidgets import (
 )
 
 from scanassistant.gui.postprocessing.stitching_image_step import StepSettings, StitchingImageStep
+from scanassistant.gui.postprocessing.stitching_progress_step import StitchingProgressStep
+from scanassistant.gui.postprocessing.stitching_views_step import StitchingViewsStep, StitchRequest
 from scanassistant.i18n import t
+from scanassistant.stitching.job import JobOutcome
 from scanassistant.stitching.opening import open_stitched
+
+log = logging.getLogger(__name__)
 
 VIEWS = "views"
 STITCHING = "stitching"
@@ -37,6 +44,7 @@ _STEP_LABELS = {
 class StitchingScreen(QWidget):
     status_message = Signal(str)
     step_changed = Signal(str)
+    progress_changed = Signal(int)  # calcul en cours : 0..100 ; -1 : aucun
 
     def __init__(self, settings: StepSettings | None = None, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -74,10 +82,17 @@ class StitchingScreen(QWidget):
         self._header_layout.addWidget(self.open_button)
 
         self._stack = QStackedWidget()
+        self.views_step = StitchingViewsStep(settings)
+        self.progress_step = StitchingProgressStep(settings)
         self.image_step = StitchingImageStep(settings)
-        self.image_step.status_message.connect(self.status_message)
-        for step in (VIEWS, STITCHING):
-            self.set_step_widget(step, QWidget(), available=False)
+        for step in (self.views_step, self.progress_step, self.image_step):
+            step.status_message.connect(self.status_message)
+        self.views_step.stitch_requested.connect(self._on_stitch_requested)
+        self.progress_step.progress_changed.connect(self.progress_changed)
+        self.progress_step.running_changed.connect(self.views_step.set_busy)
+        self.progress_step.outcome_ready.connect(self._on_outcome)
+        self.set_step_widget(VIEWS, self.views_step, available=True)
+        self.set_step_widget(STITCHING, self.progress_step, available=False)
         self.set_step_widget(IMAGE, self.image_step, available=False)
 
         layout = QVBoxLayout(self)
@@ -113,8 +128,12 @@ class StitchingScreen(QWidget):
         self._tabs[step].setEnabled(step in self._available)
 
     def shutdown(self) -> None:
-        """Fermeture de l'application : arrête chaque étape."""
-        self.image_step.shutdown()
+        """Fermeture de l'application : arrête chaque étape (le calcul en premier)."""
+        for step in (self.progress_step, self.views_step, self.image_step):
+            try:
+                step.shutdown()
+            except Exception:  # noqa: BLE001 - la fermeture continue, l'échec est journalisé
+                log.exception("stitching step did not shut down cleanly")
 
     def show_step(self, step: str) -> None:
         if step not in self._pages or (step != self._current and step not in self._available):
@@ -129,10 +148,43 @@ class StitchingScreen(QWidget):
             item = self._extras_slot.takeAt(0)
             if item.widget() is not None:
                 item.widget().hide()
-        if step == IMAGE:
-            self._extras_slot.addWidget(self.image_step.toolbar)
-            self.image_step.toolbar.show()
+        toolbar = {VIEWS: self.views_step.toolbar, IMAGE: self.image_step.toolbar}.get(step)
+        if toolbar is not None:
+            self._extras_slot.addWidget(toolbar)
+            toolbar.show()
         self.step_changed.emit(step)
+
+    # --- lancement et fin du calcul ----------------------------------------------------------
+
+    def _on_stitch_requested(self, request: object) -> None:
+        try:
+            if isinstance(request, StitchRequest):
+                if not self.progress_step.start(request):
+                    return
+                self.views_step.set_busy(True)
+                self.set_step_available(STITCHING, True)
+            self.show_step(STITCHING)
+        except Exception:  # noqa: BLE001 - frontière de slot
+            log.exception("cannot start stitching")
+            self.status_message.emit(t("stitch.failed", step=t("stitch.step_read"), error="start"))
+
+    def _on_outcome(self, outcome: JobOutcome) -> None:
+        """Calcul terminé : l'image s'ouvre à l'étape Image ; l'opérateur qui regardait le calcul y
+        est conduit, celui qui était ailleurs la retrouve par sa languette."""
+        try:
+            watching = self._current == STITCHING
+            work = Path(outcome.render.out_path).parent
+            request = self.progress_step.request
+            stitched = open_stitched(request.work if request is not None else work)
+            self.image_step.open_image(stitched)
+            self.set_step_available(IMAGE, True)
+            if watching:
+                self.show_step(IMAGE)
+        except Exception as exc:  # noqa: BLE001 - frontière de slot
+            log.exception("cannot open the stitched image")
+            self.status_message.emit(
+                t("stitching.open_failed", name=Path(outcome.render.out_path).name, error=exc)
+            )
 
     # --- ouverture d'un assemblage déjà rendu -------------------------------------------------
 

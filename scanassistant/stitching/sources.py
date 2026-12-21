@@ -114,6 +114,29 @@ def inspect_view(task: InspectTask) -> tuple[ViewSource, bool]:
     return view, False
 
 
+def quick_inspect(folder: Path, path: Path, view_id: str) -> tuple[ViewSource, np.ndarray | None]:
+    """Vignette et réglages d'un fichier sans rien écrire : pour parcourir un dossier avant le
+    calcul. L'empreinte reste vide (elle sert aux clés du dossier de travail, pas ici)."""
+    decoder = default_decoder()
+    probe = decoder.probe(path)
+    if probe is None:
+        raise ValueError(f"{path.name}: unreadable header")
+    stat = path.stat()
+    view = ViewSource(
+        view_id=view_id,
+        path=path.relative_to(folder).as_posix(),
+        kind="raster" if path.suffix.lower() in RASTER_SUFFIXES else "raw",
+        width=probe.width,
+        height=probe.height,
+        size_bytes=stat.st_size,
+        mtime_ns=stat.st_mtime_ns,
+        fingerprint="",
+        settings=read_capture_settings(path),
+        camera_wb=probe.camera_wb,
+    )
+    return view, display_thumbnail(path, decoder)
+
+
 def display_thumbnail(path: Path, decoder: SuffixDecoder) -> np.ndarray | None:
     """Vignette RVB 8 bits (côté long 320 px) depuis l'aperçu intégré ; `None` si illisible."""
     try:

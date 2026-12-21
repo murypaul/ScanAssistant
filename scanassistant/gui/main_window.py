@@ -292,6 +292,8 @@ class MainWindow(QMainWindow):
                     guides_key=self._shortcuts[CAPTURE]["toggle_guides"],
                     equal_margins=context.config.ui.equal_margins,
                     on_equal_margins=self._set_equal_margins,
+                    views_folder=context.config.ui.stitching_views_folder,
+                    on_views_folder=self._set_views_folder,
                 )
             )
         )
@@ -1330,6 +1332,11 @@ class MainWindow(QMainWindow):
     def _set_equal_margins(self, enabled: bool) -> None:
         """Retient l'option « Equal margins » de l'étape Image d'une session à l'autre."""
         self.context.config.ui.equal_margins = enabled
+        save_config(self.context.config)
+
+    def _set_views_folder(self, folder: str) -> None:
+        """Retient le dernier dossier de vues de l'outil Stitching d'une session à l'autre."""
+        self.context.config.ui.stitching_views_folder = folder
         save_config(self.context.config)
 
     # --- interface brightness ---------------------------------------------------
