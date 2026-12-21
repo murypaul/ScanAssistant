@@ -1,5 +1,6 @@
-"""Ligne de commande : `analyse` (analyse seule) et `align` (analyse, reprise sans recalcul, puis
-ajustement global) : `python -m scanassistant.stitching align <dossier> --work <dossier>`."""
+"""Ligne de commande : `analyse` (analyse seule), `align` (analyse, reprise sans recalcul, puis
+ajustement global) et `render` (analyse, alignement, puis image maître) :
+`python -m scanassistant.stitching render <dossier> --work <dossier> --out <fichier.tif>`."""
 
 from __future__ import annotations
 
@@ -17,10 +18,15 @@ from scanassistant.core.longtask import (
     TaskEvent,
 )
 from scanassistant.stitching.align import ALIGN_FILE, align, load_alignment
-from scanassistant.stitching.params import AlignParams, AnalysisParams
+from scanassistant.stitching.params import AlignParams, AnalysisParams, RenderParams
 from scanassistant.stitching.pipeline import RESULT_FILE, analyse, load_result
-from scanassistant.stitching.progress import AdjustIteration
-from scanassistant.stitching.report import alignment_text, summary_text
+from scanassistant.stitching.progress import (
+    AdjustIteration,
+    BandRendered,
+    PhotometryEstimated,
+)
+from scanassistant.stitching.render import RENDER_FILE, render
+from scanassistant.stitching.report import alignment_text, render_text, summary_text
 from scanassistant.utils.atomic import atomic_write_text
 
 
@@ -90,9 +96,42 @@ def main(argv: list[str] | None = None) -> int:
         "--align-set", action="append", default=[], metavar="NAME=VALUE", help="alignment parameter"
     )
     al.add_argument("--quiet", action="store_true")
+    rd = sub.add_parser(
+        "render", help="analyse, align (both resumed if already done), then render the master image"
+    )
+    rd.add_argument("folder", type=Path, help="folder of views (never written to)")
+    rd.add_argument(
+        "--work", type=Path, required=True, help="work folder, outside the views folder"
+    )
+    rd.add_argument("--out", type=Path, required=True, help="master TIFF to write")
+    rd.add_argument(
+        "--workers", type=int, default=None, help="threads and processes (default: memory)"
+    )
+    rd.add_argument("--band", type=int, default=None, help="block and band height in pixels")
+    rd.add_argument(
+        "--memory-gib", type=float, default=None, help="optional memory ceiling (default: none)"
+    )
+    rd.add_argument("--field-view", default=None, help="view id of a flat-field view")
+    rd.add_argument("--field-mode", choices=["check", "apply"], default="check")
+    rd.add_argument(
+        "--model", choices=["auto", "similarity", "affine", "homography"], default="auto"
+    )
+    rd.add_argument("--px-per-mm", type=float, default=None)
+    rd.add_argument(
+        "--set", action="append", default=[], metavar="NAME=VALUE", help="analysis parameter"
+    )
+    rd.add_argument(
+        "--align-set", action="append", default=[], metavar="NAME=VALUE", help="alignment parameter"
+    )
+    rd.add_argument(
+        "--render-set", action="append", default=[], metavar="NAME=VALUE", help="render parameter"
+    )
+    rd.add_argument("--quiet", action="store_true")
     args = parser.parse_args(argv)
     if args.command == "align":
         return _align_command(args)
+    if args.command == "render":
+        return _render_command(args)
 
     changes: dict[str, object] = {"workers": args.workers, "refine": not args.no_refine}
     if args.min_links is not None:
@@ -148,6 +187,18 @@ def _printer(quiet: bool):  # noqa: ANN202
         elif isinstance(event, Heartbeat):
             eta = f", about {event.eta_s:.0f}s left" if event.eta_s is not None else ""
             print(f"[{event.stage}] {event.done}/{event.total}{eta}", file=sys.stderr, flush=True)
+        elif isinstance(event, PhotometryEstimated):
+            print(
+                f"[photometry] {event.n_pairs} pairs, corner {event.corner_pct[1]:.1f} %, "
+                f"pair median {event.pair_median_pct:.2f} %",
+                file=sys.stderr,
+                flush=True,
+            )
+        elif isinstance(event, BandRendered):
+            eta = f", about {event.eta_s:.0f}s left" if event.eta_s is not None else ""
+            print(
+                f"[render] band {event.index + 1}/{event.n_bands}{eta}", file=sys.stderr, flush=True
+            )
         elif isinstance(event, AdjustIteration):
             print(
                 f"[adjust] {event.model} iteration {event.iteration}", file=sys.stderr, flush=True
@@ -215,6 +266,57 @@ def _align_command(args: argparse.Namespace) -> int:
     atomic_write_text(args.work / "alignment_summary.txt", text + "\n")
     print(text)
     print(f"\nFull result: {args.work / ALIGN_FILE}")
+    return 0
+
+
+def _render_command(args: argparse.Namespace) -> int:
+    try:
+        analysis_params = _build(AnalysisParams, args.set, {"workers": args.workers})
+        align_params = _build(
+            AlignParams, args.align_set, {"model": args.model, "px_per_mm": args.px_per_mm}
+        )
+        render_params = _build(
+            RenderParams,
+            args.render_set,
+            {
+                "workers": args.workers,
+                "band_px": args.band,
+                "memory_target_gib": args.memory_gib,
+                "field_view": args.field_view,
+                "field_mode": args.field_mode,
+            },
+        )
+    except (KeyError, ValueError) as exc:
+        print(f"Error: bad option: {exc}", file=sys.stderr)
+        return 2
+    show = _printer(args.quiet)
+    try:
+        analysis = analyse(args.folder, args.work, analysis_params, on_event=show)  # type: ignore[arg-type]
+        atomic_write_text(args.work / "summary.txt", summary_text(analysis) + "\n")
+        alignment = align(analysis, args.work, align_params, on_event=show)  # type: ignore[arg-type]
+        atomic_write_text(args.work / "alignment_summary.txt", alignment_text(alignment) + "\n")
+        result = render(
+            analysis,
+            alignment,
+            args.work,
+            args.out,
+            render_params,  # type: ignore[arg-type]
+            folder=args.folder,
+            on_event=show,
+        )
+    except Cancelled:
+        print("Cancelled: the work done is kept; run the same command to resume.", file=sys.stderr)
+        return 130
+    except (OSError, ValueError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+    except Exception as exc:  # noqa: BLE001 - déjà journalisée
+        print(f"Error: {type(exc).__name__}: {exc} (see {args.work}/LOGS)", file=sys.stderr)
+        return 1
+    text = render_text(result)
+    atomic_write_text(args.work / "render_summary.txt", text + "\n")
+    print(text)
+    print(f"\nFull result: {args.work / RENDER_FILE}")
     return 0
 
 

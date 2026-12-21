@@ -199,6 +199,9 @@ class LMOptions:
     ftol: float = 1e-8
     """Diminution relative du coût sous laquelle l'itération est dite stagnante (2 de suite)."""
     max_damping: float = 1e12
+    no_progress_rtol: float = 1e-6
+    """Aucun pas amorti ne baisse plus le coût : minimum atteint (convergé) seulement si le premier
+    pas essayé était déjà plus petit que cette part de `x` ; sinon le calcul est bloqué."""
 
 
 @dataclass(frozen=True)
@@ -237,11 +240,14 @@ def levenberg_marquardt(
     iteration = 0
     for iteration in range(1, opt.max_iterations + 1):
         accepted = False
+        first_step = None
         while True:
             try:
                 step = system.solve(damping)
             except np.linalg.LinAlgError:
                 step = None
+            if first_step is None and step is not None and np.all(np.isfinite(step)):
+                first_step = float(np.linalg.norm(step) / max(np.linalg.norm(x), 1.0))
             if step is not None and np.all(np.isfinite(step)):
                 c_new = cost(x + step)
                 if np.isfinite(c_new) and c_new < c:
@@ -251,7 +257,8 @@ def levenberg_marquardt(
             if damping > opt.max_damping:
                 break
         if not accepted:
-            reason, converged = "no_progress", True
+            reason = "no_progress"
+            converged = first_step is not None and first_step < opt.no_progress_rtol
             iteration -= 1
             break
         damping = max(damping / 3.0, 1e-12)

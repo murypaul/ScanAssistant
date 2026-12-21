@@ -31,7 +31,7 @@ class MemoryBudget:
     def usable_bytes(self) -> int:
         """Mémoire utilisable : disponible moins la réserve, plafonnée par la cible."""
         usable = max(self.available_bytes - self.reserve_bytes, 0)
-        return min(usable, self.target_bytes) if self.target_bytes else usable
+        return min(usable, self.target_bytes) if self.target_bytes is not None else usable
 
 
 def available_memory_bytes() -> int | None:
@@ -201,3 +201,80 @@ class PeakSampler:
         self._sample()
         self._stop.set()
         self._thread.join(timeout=2)
+
+
+@dataclass(frozen=True)
+class TiledRenderPlan:
+    """Réglage d'un rendu par bandes : hauteur de bloc, fils, cache de vues, mémoire prévue."""
+
+    band_px: int
+    workers: int
+    cache_views: int
+    estimated_bytes: int
+    usable_bytes: int
+    source: str  # "memory" (calculé) ou "forced"
+
+
+BAND_CANDIDATES = (4096, 2048, 1024, 512, 256)
+DEFAULT_WORKERS_CAP = 32
+
+
+def plan_tiled_render(
+    out_width_px: int,
+    *,
+    budget: MemoryBudget | None = None,
+    margin_px: int = 192,
+    out_bytes_per_px: int = 10,
+    block_bytes_per_px: int = 150,
+    view_cache_bytes: int = 150 * 1024**2,
+    cpu_limit: int | None = None,
+    band_px: int | None = None,
+    workers: int | None = None,
+    cache_views: int | None = None,
+    n_views: int | None = None,
+    multiple: int = 64,
+) -> TiledRenderPlan:
+    """Choisit bloc, fils et cache de vues selon la mémoire utilisable.
+
+    Modèle (calé sur les profils mesurés : 5 Gio -> blocs de 1024 à 2048 et 2 fils, 11 Gio ->
+    blocs de 2048 et 8 fils) : une bande occupe `B x largeur x out_bytes_per_px` ; chaque fil
+    traite un bloc de `(B + 2 marge)²` pixels à `block_bytes_per_px` ; le cache garde des vues
+    mappées de `view_cache_bytes`. Les valeurs imposées (`band_px`, `workers`, `cache_views`)
+    ne sont jamais corrigées. Sinon : on maximise le débit estimé `min(fils, blocs par bande) /
+    (1 + 2 marge / B)²`, borné par les coeurs ; un poste plus gros prend des blocs et des fils
+    plus nombreux, sans plafond fixe.
+    """
+    budget = budget or current_budget()
+    usable = budget.usable_bytes
+    cores = os.cpu_count() or 1
+    cap = min(cpu_limit or cores, cores, DEFAULT_WORKERS_CAP)
+
+    def need(b: int, w: int, views: int) -> int:
+        block = (b + 2 * margin_px) ** 2 * block_bytes_per_px
+        return b * out_width_px * out_bytes_per_px + w * block + views * view_cache_bytes
+
+    forced = band_px is not None and workers is not None and cache_views is not None
+    best: tuple[float, int, int, int] | None = None
+    for b in [band_px] if band_px else BAND_CANDIDATES:
+        b = max(multiple, b // multiple * multiple)
+        views = cache_views if cache_views is not None else 8
+        blocks = max(-(-out_width_px // b), 1)
+        w_max = workers if workers else cap
+        w = w_max
+        while w > 1 and need(b, w, views) > usable:
+            w -= 1
+        fits = need(b, w, views) <= usable
+        score = min(w, blocks) / (1 + 2 * margin_px / b) ** 2 if fits else -1.0
+        if best is None or score > best[0]:
+            best = (score, b, w, views)
+    assert best is not None
+    if best[0] < 0 and band_px is None:
+        # Rien ne tient : la plus petite bande et un seul fil donnent la pointe la plus basse.
+        best = (best[0], max(multiple, min(BAND_CANDIDATES) // multiple * multiple), 1, best[3])
+    _, b, w, views = best
+    if cache_views is None:
+        spare = max(usable - need(b, w, 0), 0)
+        views = int(max(min(spare // max(view_cache_bytes, 1), 64), 4))
+        if n_views is not None:
+            views = min(views, max(n_views, 1))
+    return TiledRenderPlan(b, w, views, need(b, w, views), usable, "forced" if forced else "memory")

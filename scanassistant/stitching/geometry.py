@@ -179,6 +179,9 @@ def footprint(h: np.ndarray, width: int, height: int, b: float) -> np.ndarray:
     rn = radial.normalisation_radius(width, height)
     outline = frame_outline(width, height)
     ideal, _ = radial.undistort_centered(outline - [cx, cy], rn, b)
+    w = ideal @ h[2, :2] + h[2, 2]
+    if np.any(w <= 0):
+        raise ValueError("view footprint crosses the horizon of its transform (w <= 0)")
     return apply(h, ideal)
 
 
@@ -243,3 +246,21 @@ def _largest_rectangle(mask: np.ndarray) -> tuple[int, int, int, int] | None:
                     best_area, best = area, (r - height + 1, left, height, c - left)
             stack.append(c)
     return best
+
+
+def captured_coordinates(
+    h_inv: np.ndarray, width: int, height: int, b: float, x: np.ndarray, y: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """Pixels maîtres `(x, y)` -> pixels capturés de la vue, en float64, terme à terme.
+
+    `h_inv` est l'inverse de la matrice de la vue (idéal centré -> maître) ; le résultat de
+    chaque point ne dépend que de ce point (pas de produit matriciel par lots), donc d'un
+    découpage en blocs à l'autre il est identique au bit près.
+    """
+    d = h_inv[2, 0] * x + h_inv[2, 1] * y + h_inv[2, 2]
+    ix = (h_inv[0, 0] * x + h_inv[0, 1] * y + h_inv[0, 2]) / d
+    iy = (h_inv[1, 0] * x + h_inv[1, 1] * y + h_inv[1, 2]) / d
+    rn = radial.normalisation_radius(width, height)
+    cx, cy = radial.frame_center(width, height)
+    factor = 1.0 - b + b * (ix * ix + iy * iy) / (rn * rn)
+    return cx + ix * factor, cy + iy * factor

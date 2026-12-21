@@ -77,7 +77,9 @@ class AnalysisParams:
     # --- Exécution ------------------------------------------------------------
     workers: int | None = None
     """`None` : borné par la mémoire disponible et les coeurs."""
-    memory_target_gib: float = 8.0
+    memory_target_gib: float | None = None
+    """Plafond facultatif de mémoire (Gio) pour brider volontairement ; `None` : toute la mémoire
+    disponible moins la réserve."""
     memory_reserve_gib: float = 3.0
     recursive: bool = True
 
@@ -126,6 +128,11 @@ def parameters_as_dict(params: AnalysisParams) -> dict[str, object]:
     return {f.name: getattr(params, f.name) for f in fields(params)}
 
 
+PROJECTIVE_SIGMA_MAX = 1e-6
+"""Plafond de `AlignParams.projective_sigma` (5 fois la valeur de départ) : au-delà, l'homographie
+est libre et dérive (échelles de 0,82 à 1,61 sur la série réelle)."""
+
+
 @dataclass(frozen=True)
 class AlignParams:
     """Paramètres de l'ajustement global (valeurs de départ : série réelle 2024_4_3)."""
@@ -146,7 +153,7 @@ class AlignParams:
     projective_sigma: float = 2e-7
     """Écart type a priori des termes projectifs (1/px, vue en pixels centrés) : un équerrage
     de 0,04 degré donne environ 4e-8 pour un 105 mm ; l'homographie libre de la série réelle
-    atteignait 5e-5."""
+    atteignait 5e-5. Plafonné à `PROJECTIVE_SIGMA_MAX` : l'homographie libre reste impossible."""
     noise_px: float = 1.0
     """Bruit de pointé supposé, pour pondérer l'a priori projectif contre les résidus."""
     # --- Optimisation ---------------------------------------------------------
@@ -196,6 +203,10 @@ class AlignParams:
     """Échelle déclarée par l'opérateur ; sans elle l'image maître est « sans échelle »."""
     progress_interval_s: float = 0.5
 
+    def __post_init__(self) -> None:
+        if self.projective_sigma > PROJECTIVE_SIGMA_MAX:
+            object.__setattr__(self, "projective_sigma", PROJECTIVE_SIGMA_MAX)
+
     def digest(self, *names: str) -> str:
         valid = {f.name for f in fields(self)}
         unknown = [n for n in names if n not in valid]
@@ -205,3 +216,89 @@ class AlignParams:
 
     def full_digest(self) -> str:
         return self.digest(*(f.name for f in fields(self) if f.name != "progress_interval_s"))
+
+
+# --- Rendu : photométrie, coutures, sorties ---------------------------------------------------
+
+SEAM_FEATHER_PX = 300.0
+"""Rampe de bord : le poids d'une vue croît comme (distance au bord / 300 px) au carré."""
+SEAM_EDGE_PX = 4.0
+"""Bande de bord de la vue jamais utilisée (interpolation et bord de capteur)."""
+SEAM_KAPPA = 2.0
+"""Poids de netteté : 10 ** (SEAM_KAPPA * min(S - S_max, 0)), S en log10 d'énergie de bande."""
+SEAM_SATURATED_WEIGHT = 1e-3
+"""Facteur sur le poids d'un pixel saturé : une vue non saturée prend la place si elle existe."""
+SEAM_SHARPNESS_FLOOR = 1e-6
+"""Plancher du facteur de netteté (ordre de grandeur numérique, jamais atteint en pratique)."""
+SEAM_BLOCK_MARGIN_PX = 192
+"""Marge de chaque bloc de rendu : la carte de netteté dépend de pixels jusqu'à 156 px de distance ;
+multiple de 64 pour l'alignement des fenêtres."""
+
+
+@dataclass(frozen=True)
+class RenderParams:
+    """Photométrie, coutures, rendu par bandes et sorties de l'image maître."""
+
+    # --- Coutures -----------------------------------------------------------------------
+    feather_px: float = SEAM_FEATHER_PX
+    edge_px: float = SEAM_EDGE_PX
+    sharp_kappa: float = SEAM_KAPPA
+    saturated_weight: float = SEAM_SATURATED_WEIGHT
+    block_margin_px: int = SEAM_BLOCK_MARGIN_PX
+    clip_level: float = 0.98
+    """Un pixel de vue au-dessus de ce niveau (lumière linéaire, 1 = blanc) est saturé."""
+    # --- Photométrie (AS-04, AS-09) -----------------------------------------------------------
+    photo_step_px: int = 96
+    """Pas de la grille de points d'échantillonnage dans l'image maître."""
+    photo_margin_px: int = 60
+    """Distance minimale d'un point au bord de chacune des vues qui le portent."""
+    photo_dark_min: float = 0.01
+    photo_sat_max: float = 0.9
+    photo_flat_max: float = 0.06
+    """Contraste relatif maximal (écart type / moyenne sur 5 x 5 au quart) d'un point retenu."""
+    photo_huber: float = 0.02
+    field_view: str | None = None
+    """Identifiant d'une vue de champ (surface uniforme, même objectif et ouverture)."""
+    field_mode: str = "check"
+    """`check` : contrôle du vignetage estimé ; `apply` : le vignetage de la vue de champ remplace
+    l'estimation."""
+    field_saturated_max: float = 0.01
+    """Une vue de champ dont une plus grande part de pixels est saturée est écartée."""
+    # --- Rendu ---------------------------------------------------------------------------------
+    band_px: int | None = None
+    """Hauteur de bloc et de bande ; `None` : choisie d'après la mémoire (multiple de 4)."""
+    workers: int | None = None
+    cache_views: int | None = None
+    memory_target_gib: float | None = None
+    """Plafond facultatif ; `None` : mémoire disponible moins la réserve."""
+    memory_reserve_gib: float = 3.0
+    # --- Sorties --------------------------------------------------------------------------------
+    tile_px: int = 512
+    compression: str = "zlib"
+    preview_long_edge_px: int = 6000
+    preview_quality: int = 90
+    early_preview_px: int = 1200
+    # --- Contrôles (QA-10) ---------------------------------------------------------------------
+    seam_flat_max: float = 0.03
+    """Contraste relatif maximal d'une bande de couture mesurée (contenu plat)."""
+    seam_segment_px: int = 64
+    progress_interval_s: float = 1.0
+
+    def digest(self, *names: str) -> str:
+        valid = {f.name for f in fields(self)}
+        unknown = [n for n in names if n not in valid]
+        if unknown:
+            raise KeyError(f"unknown parameters: {unknown}")
+        return content_key({n: getattr(self, n) for n in sorted(names)})
+
+    def output_digest(self) -> str:
+        """Clé de ce qui change l'image écrite (ni mémoire, ni fils, ni taille de bande)."""
+        skip = {
+            "band_px",
+            "workers",
+            "cache_views",
+            "memory_target_gib",
+            "memory_reserve_gib",
+            "progress_interval_s",
+        }
+        return self.digest(*(f.name for f in fields(self) if f.name not in skip))

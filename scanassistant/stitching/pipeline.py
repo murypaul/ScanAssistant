@@ -96,7 +96,7 @@ def analyse(
     work.mkdir(parents=True, exist_ok=True)
     budget = current_budget(
         reserve_bytes=int(params.memory_reserve_gib * GIB),
-        target_bytes=int(params.memory_target_gib * GIB),
+        target_bytes=_target_bytes(params.memory_target_gib),
     )
     run = _Run(
         folder=folder,
@@ -151,6 +151,10 @@ def analyse(
         },
     )
     return result
+
+
+def _target_bytes(gib: float | None) -> int | None:
+    return None if gib is None else int(gib * GIB)
 
 
 def _dump(result: AnalysisResult) -> str:

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from scanassistant.stitching.align_model import AlignmentResult
 from scanassistant.stitching.model import AnalysisResult
 
@@ -118,3 +120,57 @@ def alignment_text(result: AlignmentResult) -> str:
     for line in r.errors:
         lines.append(f"Error: {line}")
     return "\n".join(lines)
+
+
+def render_text(result: "RenderResult") -> str:  # noqa: UP037
+    """Résumé lisible du rendu : taille, photométrie, coutures, durées, mémoire."""
+    st = result.stats
+    lines = [
+        f"Master image: {result.out_path}",
+        f"  {result.width} x {result.height} px ({result.megapixels:.1f} Mpx), "
+        f"{result.file_bytes / 1024**3:.2f} GiB, {len(result.levels)} levels, "
+        f"{len(result.views_rendered)} views",
+    ]
+    if result.full_rect:
+        x, y, w, h = result.full_rect
+        lines.append(
+            f"  largest fully covered rectangle: x {x:.0f}, y {y:.0f}, {w:.0f} x {h:.0f} px"
+        )
+    if result.photometry:
+        ph = result.photometry
+        lines.append(
+            f"Photometry: vignetting at the corner "
+            f"{', '.join(f'{c:+.1f}' for c in ph.corner_pct)} % "
+            f"(R, G, B, {ph.vignetting_source}); pair gap before {ph.before_median_pct:.2f} %, "
+            f"after {ph.after_median_pct:.2f} %; pair means median {ph.pair_median_pct:.2f} %, "
+            f"p95 {ph.pair_p95_pct:.2f} %"
+        )
+        if ph.field_view:
+            fv = ph.field_view
+            lines.append(
+                f"  field view {fv.view_id}: {'used' if fv.used else 'set aside'} ({fv.reason})"
+            )
+        lines.extend(f"  warning: {w}" for w in ph.warnings)
+    if result.seams:
+        sm = result.seams
+        lines.append(
+            f"Seams (flat content, {sm.segments} segments, {sm.pairs} pairs): level gap median "
+            f"{sm.pair_median_pct:.2f} %, p95 {sm.pair_p95_pct:.2f} %, max {sm.pair_max_pct:.2f} % "
+            f"(per segment: median {sm.segment_median_pct:.2f} %, p95 {sm.segment_p95_pct:.2f} %); "
+            f"sharpness step median {sm.sharpness_step_median:.2f}, "
+            f"p95 {sm.sharpness_step_p95:.2f} (log10)"
+        )
+    lines.append(
+        f"Run: {sum(st.seconds_by_stage.values()):.0f} s ("
+        + ", ".join(f"{k} {v:.0f}" for k, v in st.seconds_by_stage.items())
+        + f"), {st.megapixels_per_second:.2f} Mpx/s; band {st.band_px} px, {st.workers} workers, "
+        f"cache {st.cache_views} views, {st.mean_views_per_block:.1f} views/block; peak memory "
+        f"{(st.peak_memory_bytes or 0) / 1024**3:.2f} GiB "
+        f"(planned {st.planned_bytes / 1024**3:.2f})"
+    )
+    lines.extend(f"error: {e}" for e in result.errors)
+    return "\n".join(lines)
+
+
+if TYPE_CHECKING:
+    from scanassistant.stitching.render_model import RenderResult

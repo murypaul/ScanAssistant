@@ -68,3 +68,40 @@ class IslandPlaced(TaskEvent):
     views: tuple[str, ...]
     placed: bool
     reason: str = ""
+
+
+@dataclass(frozen=True)
+class PhotometryEstimated(TaskEvent):
+    """Gains et vignetage estimés : `corner_pct` (par canal), écart restant aux paires (QA-10)."""
+
+    n_views: int
+    n_pairs: int
+    corner_pct: tuple[float, ...]
+    pair_median_pct: float
+    pair_p95_pct: float
+    field_view_used: bool | None = None
+
+
+@dataclass(frozen=True)
+class PreviewReady(TaskEvent):
+    """Aperçu basse résolution de l'image maître, RVB 8 bits sRVB plus alpha `(h, w, 4)`."""
+
+    image: np.ndarray
+    scale: float  # taille de l'aperçu / taille de l'image maître
+
+
+@dataclass(frozen=True)
+class BandRendered(TaskEvent):
+    """Une bande est écrite ; `thumbnail` est la bande réduite (RVB 8 bits sur gris, `(h, w, 3)`).
+
+    `y0`, `y1` : lignes de la bande dans l'image maître ; `eta_s` : temps restant estimé.
+    """
+
+    index: int
+    n_bands: int
+    y0: int
+    y1: int
+    thumbnail: np.ndarray
+    scale: float
+    eta_s: float | None
+    peak_memory_bytes: int | None = None

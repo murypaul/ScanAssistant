@@ -264,12 +264,17 @@ def _stats_of(problem: AdjustProblem, outcome: FitOutcome) -> tuple[float, float
     return min(scales), max(scales), max(aniso)
 
 
-def _extent_mpx(problem: AdjustProblem, outcome: FitOutcome) -> float:
+def _extent_mpx(problem: AdjustProblem, outcome: FitOutcome) -> float | None:
+    """Emprise informative d'un modèle ajusté ; `None` si une vue passe l'horizon."""
     pts = []
-    for g, p in zip(problem.views, outcome.params, strict=True):
-        pts.append(
-            geometry.footprint(geometry.matrix(problem.kind, p), g.width, g.height, outcome.b)
-        )
+    try:
+        for g, p in zip(problem.views, outcome.params, strict=True):
+            pts.append(
+                geometry.footprint(geometry.matrix(problem.kind, p), g.width, g.height, outcome.b)
+            )
+    except ValueError:
+        # Modèle dégénéré : il ne sera pas retenu, son emprise n'a pas de sens.
+        return None
     allp = np.concatenate(pts)
     span = allp.max(axis=0) - allp.min(axis=0)
     return float(span[0] * span[1] / 1e6)
