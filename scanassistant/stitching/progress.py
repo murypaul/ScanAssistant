@@ -74,7 +74,8 @@ class IslandPlaced(TaskEvent):
 
 @dataclass(frozen=True)
 class PhotometryEstimated(TaskEvent):
-    """Gains et vignetage estimés : `corner_pct` (par canal), écart restant aux paires (QA-10)."""
+    """Gains et vignetage estimés : `corner_pct` (par canal), écart restant aux paires (médiane,
+    par paire, de la moyenne des |résidus|)."""
 
     n_views: int
     n_pairs: int

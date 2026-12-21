@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-RENDER_SCHEMA_VERSION = 1
+RENDER_SCHEMA_VERSION = 2
 
 
 @dataclass(frozen=True)
@@ -27,16 +27,23 @@ class FieldViewInfo:
 @dataclass(frozen=True)
 class PhotometrySummary:
     views: tuple[ViewPhotometry, ...]
-    vignetting: tuple[tuple[float, float], ...]  # (v2, v4) par canal, `exp(v2 r² + v4 r⁴)`
+    vignetting: tuple[tuple[float, ...], ...]  # (v2, v4, v6) par canal, `exp(v2 r² + v4 r⁴ + ...)`
     corner_pct: tuple[float, ...]
     before_median_pct: float
     after_median_pct: float
     pair_median_pct: float
+    """Médiane, par paire de vues, de la moyenne des |résidus| (estimation avant rendu)."""
     pair_p95_pct: float
     pair_max_pct: float
     pairs_over_half_pct: int
     pair_count: int
     reference_view: str
+    pair_end_median_pct: float = 0.0
+    """Médiane, par paire, de l'écart à l'extrémité du recouvrement la plus écartée."""
+    pair_end_p95_pct: float = 0.0
+    pair_signed_median_pct: float = 0.0
+    """Ancienne mesure (|moyenne signée| par paire), gardée pour comparaison : les signes s'y
+    annulent."""
     field_view: FieldViewInfo | None = None
     vignetting_source: str = "estimated"  # ou "field_view"
     warnings: tuple[str, ...] = ()
@@ -64,12 +71,20 @@ class SeamReport:
 class RenderStats:
     seconds_by_stage: dict[str, float] = field(default_factory=dict)
     peak_memory_bytes: int | None = None
+    """Pointe de mémoire privée (pages anonymes et partagées), celle que le plan borne."""
+    peak_rss_bytes: int | None = None
+    """Pointe de mémoire résidente totale, fichiers mappés compris (pour le rapport)."""
+    peak_file_bytes: int | None = None
+    """Pointe de la part des fichiers mappés (vues développées, fichiers de travail)."""
     peak_memory_by_stage: dict[str, int] = field(default_factory=dict)
     workers: int = 1
     band_px: int = 0
     cache_views: int = 0
     plan_source: str = ""
     planned_bytes: int = 0
+    """Mémoire privée prévue par le plan."""
+    planned_mapped_bytes: int = 0
+    """Fichiers mappés prévus (cache de vues, niveau 1 de la pyramide, carte des jointures)."""
     n_blocks: int = 0
     mean_views_per_block: float = 0.0
     megapixels_per_second: float = 0.0

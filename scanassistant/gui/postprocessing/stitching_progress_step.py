@@ -157,6 +157,7 @@ class StitchingProgressStep(QWidget):
         self._last_percent = -1
         self._master_frame = False
         self._refreshes = 0
+        self._failures_logged: set[tuple[str, str]] = set()
 
         self._runner = TaskRunner(self._work, merge=merge_key, parent=self)
         self._runner.events.connect(self._on_events)
@@ -381,6 +382,7 @@ class StitchingProgressStep(QWidget):
         return True
 
     def _reset(self, request: StitchRequest) -> None:
+        self._failures_logged.clear()
         self.state = live.LiveState()
         self.mosaic.clear_tiles()
         self.mosaic.clear_render()
@@ -454,8 +456,9 @@ class StitchingProgressStep(QWidget):
             self._media(batch)
             changed = self.state.apply_all(batch)
             self._refresh(changed)
-        except Exception:  # noqa: BLE001 - frontière de slot : rattrapée, journalisée, dite
+        except Exception as exc:  # noqa: BLE001 - frontière de slot : rattrapée, journalisée, dite
             get_logger().exception("stitching progress: event batch failed")
+            self._journal_display_failure("events", exc)
             self._show_banner(t("stitch.failed", step=self._step_name(), error="display"), True)
 
     def _media(self, batch: list) -> None:
@@ -530,6 +533,9 @@ class StitchingProgressStep(QWidget):
     def _on_finished(self, result: object, error: str, cancelled: bool) -> None:
         if self._closed:
             return
+        dropped = self._runner.dropped
+        if dropped:
+            self._journal("events_dropped", "warn", {"count": dropped})
         try:
             self._master_frame = self._master_frame or self.state.alignment is not None
             if cancelled:
@@ -562,8 +568,9 @@ class StitchingProgressStep(QWidget):
                     t("stitch.status_done", name=Path(result.render.out_path).name)
                 )
             self._refresh_all()
-        except Exception:  # noqa: BLE001 - frontière de slot
+        except Exception as exc:  # noqa: BLE001 - frontière de slot
             get_logger().exception("stitching progress: end of run failed")
+            self._journal_display_failure("finished", exc)
             self.mode = FAILED
             self._show_banner(t("stitch.failed", step=self._step_name(), error="display"), True)
 
@@ -663,8 +670,38 @@ class StitchingProgressStep(QWidget):
         ):
             try:
                 refresh()
-            except Exception:  # noqa: BLE001 - un affichage en échec ne doit pas arrêter le calcul
+            except Exception as exc:  # noqa: BLE001 - un affichage en échec ne doit pas arrêter le calcul
                 get_logger().exception("stitching progress: %s failed", refresh.__name__)
+                self._journal_display_failure(refresh.__name__.lstrip("_"), exc)
+
+    def _journal(self, action: str, level: str, details: dict[str, object]) -> None:
+        """Ligne `STITCH` du journal du dossier de travail, sans jamais lever (appel de slot)."""
+        if self._request is None:
+            return
+        try:
+            Journal(self._request.work / "LOGS").log(
+                "STITCH",
+                action,
+                level=level,  # type: ignore[arg-type]
+                result="error" if level == "error" else "ok",
+                details=details,
+            )
+        except Exception:  # noqa: BLE001 - le journal ne doit pas aggraver une panne d'affichage
+            get_logger().exception("cannot journal %s", action)
+
+    def _journal_display_failure(self, slot: str, exc: BaseException) -> None:
+        """`display_failed` : une fois par couple (slot, erreur) et par calcul, sinon un
+        affichage défaillant écrirait vingt lignes par seconde."""
+        message = f"{type(exc).__name__}: {exc}"
+        key = (slot, message)
+        if key in self._failures_logged:
+            return
+        self._failures_logged.add(key)
+        self._journal(
+            "display_failed",
+            "error",
+            {"slot": slot, "error": message, "stage": self.state.stage, "mode": self.mode},
+        )
 
     def _show_hint(self, text: str) -> None:
         self.hint.setText(text)

@@ -49,13 +49,17 @@ class JobOutcome:
 def default_locations(folder: Path, output: Path | None = None) -> tuple[Path, Path]:
     """`(image maître, dossier de travail)` pour un dossier de vues.
 
-    Sans dossier de sortie choisi : un dossier voisin des vues (`<nom>_stitched`). Le dossier de
-    travail est dans la sortie, sauf si celle-ci contient ou est le dossier des vues : il est alors
-    voisin des vues. Rien ne va jamais dans le dossier des vues.
+    Sans dossier de sortie choisi : un dossier voisin des vues (`<nom>_stitched`), propre à la
+    série, dont `work/` est le dossier de travail. Avec une sortie choisie, que d'autres séries
+    peuvent partager : `<sortie>/work/<nom>`, un dossier de travail par série (deux séries ne
+    reprennent jamais le travail l'une de l'autre). Si la sortie contient ou est le dossier des
+    vues, le travail est voisin des vues (`<nom>_work`). Rien ne va jamais dans le dossier des
+    vues.
     """
     folder = Path(folder).resolve()
-    output = Path(output).resolve() if output else folder.parent / f"{folder.name}_stitched"
-    work = output / "work"
+    chosen = Path(output).resolve() if output else None
+    output = chosen or folder.parent / f"{folder.name}_stitched"
+    work = output / "work" / folder.name if chosen else output / "work"
     if work == folder or folder in work.parents or work in folder.parents:
         work = folder.parent / f"{folder.name}_work"
     return output / f"{folder.name}{MASTER_SUFFIX}", work

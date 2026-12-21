@@ -142,8 +142,9 @@ def render_text(result: "RenderResult") -> str:  # noqa: UP037
             f"Photometry: vignetting at the corner "
             f"{', '.join(f'{c:+.1f}' for c in ph.corner_pct)} % "
             f"(R, G, B, {ph.vignetting_source}); pair gap before {ph.before_median_pct:.2f} %, "
-            f"after {ph.after_median_pct:.2f} %; pair means median {ph.pair_median_pct:.2f} %, "
-            f"p95 {ph.pair_p95_pct:.2f} %"
+            f"after {ph.after_median_pct:.2f} %; mean |residual| per pair median "
+            f"{ph.pair_median_pct:.2f} %, p95 {ph.pair_p95_pct:.2f} %; far end of the overlap "
+            f"median {ph.pair_end_median_pct:.2f} %, p95 {ph.pair_end_p95_pct:.2f} %"
         )
         if ph.field_view:
             fv = ph.field_view
@@ -165,8 +166,10 @@ def render_text(result: "RenderResult") -> str:  # noqa: UP037
         + ", ".join(f"{k} {v:.0f}" for k, v in st.seconds_by_stage.items())
         + f"), {st.megapixels_per_second:.2f} Mpx/s; band {st.band_px} px, {st.workers} workers, "
         f"cache {st.cache_views} views, {st.mean_views_per_block:.1f} views/block; peak memory "
-        f"{(st.peak_memory_bytes or 0) / 1024**3:.2f} GiB "
-        f"(planned {st.planned_bytes / 1024**3:.2f})"
+        f"{(st.peak_memory_bytes or 0) / 1024**3:.2f} GiB private "
+        f"(planned {st.planned_bytes / 1024**3:.2f}), resident "
+        f"{(st.peak_rss_bytes or 0) / 1024**3:.2f} GiB of which mapped files "
+        f"{(st.peak_file_bytes or 0) / 1024**3:.2f} GiB"
     )
     lines.extend(f"error: {e}" for e in result.errors)
     return "\n".join(lines)

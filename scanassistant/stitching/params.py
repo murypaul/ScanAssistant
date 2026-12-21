@@ -256,7 +256,14 @@ class RenderParams:
     photo_sat_max: float = 0.9
     photo_flat_max: float = 0.06
     """Contraste relatif maximal (écart type / moyenne sur 5 x 5 au quart) d'un point retenu."""
-    photo_huber: float = 0.02
+    photo_huber: float = 0.01
+    """Seuil du Huber (log) : un résidu plus grand pèse moins. Série réelle, 3 termes, écart aux
+    coutures (18 paires) : 0,04 -> 0,69 %, 0,02 -> 0,58 %, 0,01 -> 0,51 %, 0,005 -> idem."""
+    photo_vignetting_terms: int = 3
+    """Termes du vignetage radial par canal : `exp(v2 r² + v4 r⁴ + v6 r⁶ [+ v8 r⁸])`, 2 à 4. Série
+    réelle (84 vues), écart aux coutures : 2 termes 1,00 %, 3 termes 0,58 %, 4 termes 0,54 %.
+    Série synthétique de 7 vues : 4 termes extrapolent mal le coin (4,8 points d'écart sur la
+    chute du coin, coutures huit fois plus mauvaises) : 3 par défaut."""
     field_view: str | None = None
     """Identifiant d'une vue de champ (surface uniforme, même objectif et ouverture)."""
     field_mode: str = "check"
@@ -283,6 +290,11 @@ class RenderParams:
     """Contraste relatif maximal d'une bande de couture mesurée (contenu plat)."""
     seam_segment_px: int = 64
     progress_interval_s: float = 1.0
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self, "photo_vignetting_terms", min(max(self.photo_vignetting_terms, 2), 4)
+        )
 
     def digest(self, *names: str) -> str:
         valid = {f.name for f in fields(self)}

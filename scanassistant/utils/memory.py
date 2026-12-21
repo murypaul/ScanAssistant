@@ -166,9 +166,106 @@ def _windows_peak() -> int | None:
     return int(counters.PeakWorkingSetSize)
 
 
+@dataclass(frozen=True)
+class ProcessMemory:
+    """Mémoire d'un processus : la part privée, la résidente totale, la part de fichiers mappés.
+
+    La mémoire privée (pages anonymes et mémoire partagée) est ce qui peut saturer un poste : les
+    pages de fichiers mappés (vues développées, fichiers de travail) sont reprises par le système
+    au besoin et ne comptent pas dans la pointe vérifiée.
+    """
+
+    private_bytes: int
+    rss_bytes: int
+    file_bytes: int
+
+
+def _read_proc_status(pid: int) -> str:
+    return Path(f"/proc/{pid}/status").read_text()
+
+
+def parse_proc_status(text: str) -> ProcessMemory | None:
+    """`ProcessMemory` d'un `/proc/<pid>/status` : `RssAnon + RssShmem` (privée), `VmRSS`,
+    `RssFile`. Noyau sans `RssAnon` (avant 4.5) : tout le résident est compté comme privé."""
+    kb: dict[str, int] = {}
+    for line in text.splitlines():
+        key, _, rest = line.partition(":")
+        if key in ("VmRSS", "RssAnon", "RssFile", "RssShmem"):
+            try:
+                kb[key] = int(rest.split()[0]) * 1024
+            except (ValueError, IndexError):
+                return None
+    if "VmRSS" not in kb:
+        return None
+    if "RssAnon" not in kb:
+        return ProcessMemory(kb["VmRSS"], kb["VmRSS"], 0)
+    private = kb["RssAnon"] + kb.get("RssShmem", 0)
+    return ProcessMemory(private, kb["VmRSS"], kb.get("RssFile", 0))
+
+
+def process_memory(pid: int | None = None) -> ProcessMemory | None:
+    """Mémoire d'un processus (le courant par défaut) ; `None` si elle ne peut pas être lue.
+
+    Linux : `/proc/<pid>/status`. Windows : `PrivateUsage` (privée) et `WorkingSetSize`
+    (résidente) ; la part de fichiers est alors la différence, par défaut."""
+    try:
+        if sys.platform.startswith("linux"):
+            return parse_proc_status(_read_proc_status(pid or os.getpid()))
+        if os.name == "nt":
+            return _windows_process_memory(pid)
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+def _windows_process_memory(pid: int | None) -> ProcessMemory | None:
+    import ctypes
+    from ctypes import wintypes
+
+    class _CountersEx(ctypes.Structure):
+        _fields_ = [
+            ("cb", wintypes.DWORD),
+            ("PageFaultCount", wintypes.DWORD),
+            ("PeakWorkingSetSize", ctypes.c_size_t),
+            ("WorkingSetSize", ctypes.c_size_t),
+            ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+            ("PagefileUsage", ctypes.c_size_t),
+            ("PeakPagefileUsage", ctypes.c_size_t),
+            ("PrivateUsage", ctypes.c_size_t),
+        ]
+
+    kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+    psapi = ctypes.windll.psapi  # type: ignore[attr-defined]
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    own = pid is None or pid == os.getpid()
+    handle = kernel32.GetCurrentProcess() if own else kernel32.OpenProcess(0x1000, False, pid)
+    if not handle:
+        return None
+    try:
+        counters = _CountersEx()
+        counters.cb = ctypes.sizeof(_CountersEx)
+        if not psapi.GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb):
+            return None
+        private, resident = int(counters.PrivateUsage), int(counters.WorkingSetSize)
+        return ProcessMemory(private, resident, max(resident - private, 0))
+    finally:
+        if not own:
+            kernel32.CloseHandle(handle)
+
+
 class PeakSampler:
-    """Mesure la pointe de mémoire résidente du processus et de ses enfants (Linux ; sinon
-    `peak_bytes` reste `None`), par échantillonnage dans un fil, à utiliser comme `with`."""
+    """Mesure les pointes de mémoire du processus et de ses enfants, par échantillonnage dans un
+    fil, à utiliser comme `with`.
+
+    `peak_bytes` est la pointe de mémoire **privée** (la quantité qui sature un poste) ;
+    `peak_rss_bytes` celle de la mémoire résidente totale et `peak_file_bytes` celle des fichiers
+    mappés, données au rapport seulement. Chaque pointe est celle de sa propre somme : elles ne
+    se produisent pas forcément au même instant. `None` si la mémoire n'est pas lisible.
+    """
 
     def __init__(self, interval_s: float = 0.5) -> None:
         import threading
@@ -177,16 +274,25 @@ class PeakSampler:
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True, name="peak-memory")
         self.peak_bytes: int | None = None
+        self.peak_rss_bytes: int | None = None
+        self.peak_file_bytes: int | None = None
 
     def _sample(self) -> None:
         import multiprocessing
 
-        total = current_rss_bytes()
-        if total is None:
+        own = process_memory()
+        if own is None:
             return
+        private, rss, files = own.private_bytes, own.rss_bytes, own.file_bytes
         for child in multiprocessing.active_children():
-            total += current_rss_bytes(child.pid) or 0
-        self.peak_bytes = max(self.peak_bytes or 0, total)
+            m = process_memory(child.pid)
+            if m is not None:
+                private += m.private_bytes
+                rss += m.rss_bytes
+                files += m.file_bytes
+        self.peak_bytes = max(self.peak_bytes or 0, private)
+        self.peak_rss_bytes = max(self.peak_rss_bytes or 0, rss)
+        self.peak_file_bytes = max(self.peak_file_bytes or 0, files)
 
     def _run(self) -> None:
         while not self._stop.wait(self._interval):
@@ -205,7 +311,12 @@ class PeakSampler:
 
 @dataclass(frozen=True)
 class TiledRenderPlan:
-    """Réglage d'un rendu par bandes : hauteur de bloc, fils, cache de vues, mémoire prévue."""
+    """Réglage d'un rendu par bandes : hauteur de bloc, fils, cache de vues, mémoire prévue.
+
+    `estimated_bytes` est la mémoire **privée** prévue (ce que la pointe vérifiée compare) ;
+    `mapped_bytes` celle des fichiers mappés (cache de vues, niveau 1 de la pyramide, carte des
+    jointures), reprenable par le système et déclarée à part.
+    """
 
     band_px: int
     workers: int
@@ -213,6 +324,7 @@ class TiledRenderPlan:
     estimated_bytes: int
     usable_bytes: int
     source: str  # "memory" (calculé) ou "forced"
+    mapped_bytes: int = 0
 
 
 BAND_CANDIDATES = (4096, 2048, 1024, 512, 256)
@@ -225,8 +337,10 @@ def plan_tiled_render(
     budget: MemoryBudget | None = None,
     margin_px: int = 192,
     out_bytes_per_px: int = 10,
-    block_bytes_per_px: int = 150,
+    block_bytes_per_px: int = 170,
+    base_bytes: int = GIB,
     view_cache_bytes: int = 150 * 1024**2,
+    mapped_extra_bytes: int = 0,
     cpu_limit: int | None = None,
     band_px: int | None = None,
     workers: int | None = None,
@@ -236,45 +350,51 @@ def plan_tiled_render(
 ) -> TiledRenderPlan:
     """Choisit bloc, fils et cache de vues selon la mémoire utilisable.
 
-    Modèle (calé sur les profils mesurés : 5 Gio -> blocs de 1024 à 2048 et 2 fils, 11 Gio ->
-    blocs de 2048 et 8 fils) : une bande occupe `B x largeur x out_bytes_per_px` ; chaque fil
-    traite un bloc de `(B + 2 marge)²` pixels à `block_bytes_per_px` ; le cache garde des vues
-    mappées de `view_cache_bytes`. Les valeurs imposées (`band_px`, `workers`, `cache_views`)
-    ne sont jamais corrigées. Sinon : on maximise le débit estimé `min(fils, blocs par bande) /
-    (1 + 2 marge / B)²`, borné par les coeurs ; un poste plus gros prend des blocs et des fils
-    plus nombreux, sans plafond fixe.
+    Modèle de la mémoire **privée**, calé sur le rendu réel de 35 000 x 25 000 px (blocs de
+    1024, 16 fils : 6,3 Gio mesurés, 6,4 prévus) : `base_bytes` (interpréteur, bibliothèques,
+    échantillons de photométrie, tampons du rédacteur) + une bande `B x largeur x
+    out_bytes_per_px` + par fil, un bloc de `(B + 2 marge)²` pixels à `block_bytes_per_px`.
+    Les fichiers mappés (`view_cache_bytes` par vue du cache, plus `mapped_extra_bytes` pour le
+    niveau 1 de la pyramide et la carte des jointures) ne sont pas dans cette part : le système
+    les reprend, ils ralentissent au pire ; ils sont déclarés dans `mapped_bytes` et bornent le
+    cache de vues à ce qui reste de la mémoire utilisable. Les valeurs imposées (`band_px`,
+    `workers`, `cache_views`) ne sont jamais corrigées. Sinon : on maximise le débit estimé
+    `min(fils, blocs par bande) / (1 + 2 marge / B)²`, borné par les coeurs ; un poste plus gros
+    prend des blocs et des fils plus nombreux, sans plafond fixe.
     """
     budget = budget or current_budget()
     usable = budget.usable_bytes
     cores = os.cpu_count() or 1
     cap = min(cpu_limit or cores, cores, DEFAULT_WORKERS_CAP)
 
-    def need(b: int, w: int, views: int) -> int:
+    def need(b: int, w: int) -> int:
         block = (b + 2 * margin_px) ** 2 * block_bytes_per_px
-        return b * out_width_px * out_bytes_per_px + w * block + views * view_cache_bytes
+        return base_bytes + b * out_width_px * out_bytes_per_px + w * block
 
     forced = band_px is not None and workers is not None and cache_views is not None
-    best: tuple[float, int, int, int] | None = None
+    best: tuple[float, int, int] | None = None
     for b in [band_px] if band_px else BAND_CANDIDATES:
         b = max(multiple, b // multiple * multiple)
-        views = cache_views if cache_views is not None else 8
         blocks = max(-(-out_width_px // b), 1)
         w_max = workers if workers else cap
         w = w_max
-        while w > 1 and need(b, w, views) > usable:
+        while w > 1 and need(b, w) > usable:
             w -= 1
-        fits = need(b, w, views) <= usable
+        fits = need(b, w) <= usable
         score = min(w, blocks) / (1 + 2 * margin_px / b) ** 2 if fits else -1.0
         if best is None or score > best[0]:
-            best = (score, b, w, views)
+            best = (score, b, w)
     assert best is not None
     if best[0] < 0 and band_px is None:
         # Rien ne tient : la plus petite bande et un seul fil donnent la pointe la plus basse.
-        best = (best[0], max(multiple, min(BAND_CANDIDATES) // multiple * multiple), 1, best[3])
-    _, b, w, views = best
-    if cache_views is None:
-        spare = max(usable - need(b, w, 0), 0)
+        best = (best[0], max(multiple, min(BAND_CANDIDATES) // multiple * multiple), 1)
+    _, b, w = best
+    private = need(b, w)
+    views = cache_views
+    if views is None:
+        spare = max(usable - private - mapped_extra_bytes, 0)
         views = int(max(min(spare // max(view_cache_bytes, 1), 64), 4))
         if n_views is not None:
             views = min(views, max(n_views, 1))
-    return TiledRenderPlan(b, w, views, need(b, w, views), usable, "forced" if forced else "memory")
+    mapped = views * view_cache_bytes + mapped_extra_bytes
+    return TiledRenderPlan(b, w, views, private, usable, "forced" if forced else "memory", mapped)

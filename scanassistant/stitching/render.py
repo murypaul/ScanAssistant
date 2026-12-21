@@ -85,7 +85,8 @@ from scanassistant.utils.workcache import WorkCache, content_key
 
 RENDER_FILE = "render.json"
 DEVELOP_WORKER_BYTES = int(2.0 * GIB)
-BLOCK_BYTES_PER_PX = 150
+BLOCK_BYTES_PER_PX = 170
+BASE_BYTES = GIB
 VIEW_CACHE_BYTES = 150 * 1024**2
 LUT_BITS = 18
 ALIGN_PX = 64
@@ -202,10 +203,17 @@ class _Context:
     poses: list[ViewPose]
     b: float
     gains: np.ndarray  # (n, 3)
-    vignetting: np.ndarray  # (3, 2)
+    vignetting: np.ndarray  # (3, k)
     cache: ViewCache
     params: RenderParams
     canvas: tuple[int, int]  # largeur, hauteur
+    cancel: CancelToken | None = None
+    """Vérifié entre les vues, entre les morceaux d'une vue et entre les phases d'un bloc : une
+    annulation attend au plus l'une de ces unités, jamais le bloc entier."""
+
+    def check(self) -> None:
+        if self.cancel is not None:
+            self.cancel.raise_if_cancelled()
 
 
 @dataclass
@@ -234,6 +242,7 @@ def _view_patch(
     mx = np.empty((h, w), np.float32)
     my = np.empty((h, w), np.float32)
     for c0 in range(0, h, 256):
+        ctx.check()
         ys = (np.arange(ay0 + c0, min(ay0 + c0 + 256, ay1), dtype=np.float64) + oy)[:, None]
         with np.errstate(all="ignore"):
             cx_, cy_ = geometry.captured_coordinates(
@@ -252,11 +261,13 @@ def _view_patch(
     rx1 = int(min(mx[ok].max() + 5, pose.width))
     ry0 = int(max(my[ok].min() - 4, 0))
     ry1 = int(min(my[ok].max() + 5, pose.height))
+    ctx.check()
     roi = np.ascontiguousarray(ctx.cache.get(k)[ry0:ry1, rx0:rx1]).astype(np.float32)
     roi *= np.float32(1.0 / 65535.0)
     map_x = np.where(ok, mx - np.float32(rx0), np.float32(0))
     map_y = np.where(ok, my - np.float32(ry0), np.float32(0))
     img = cv2.remap(roi, map_x, map_y, cv2.INTER_LANCZOS4, borderMode=cv2.BORDER_REPLICATE)
+    ctx.check()
     saturated = img.max(axis=2) >= p.clip_level
     div = photometry.correction(pose, ctx.gains[k], ctx.vignetting, mx, my)
     lin = np.maximum(img / div, 0.0).astype(np.float32)
@@ -289,16 +300,19 @@ def render_block(ctx: _Context, bx: int, by: int, bw: int, bh: int) -> _BlockOut
         x0, y0, x1, y1 = pose.bbox
         if x1 < bx or x0 > bx + bw or y1 < by or y0 > by + bh:
             continue
+        ctx.check()
         patch = _view_patch(ctx, k, ox, oy, win)
         if patch is not None:
             patches.append(patch)
-    blend = seams.blend(patches, (win[1], win[0]), p.sharp_kappa)
+    ctx.check()
+    blend = seams.blend(patches, (win[1], win[0]), p.sharp_kappa, ctx.cancel)
     sl = (slice(margin, margin + bh), slice(margin, margin + bw))
     rgba = np.zeros((bh, bw, 4), np.uint16)
     covered = blend.covered[sl]
     rgba[..., :3] = encode_srgb16(blend.rgb[sl])
     rgba[..., :3][~covered] = 0
     rgba[..., 3] = np.where(covered, 65535, 0).astype(np.uint16)
+    ctx.check()
     acc = seams.measure_seams(
         blend.label,
         patches,
@@ -306,6 +320,7 @@ def render_block(ctx: _Context, bx: int, by: int, bw: int, bh: int) -> _BlockOut
         p.seam_flat_max,
         p.seam_segment_px,
         (ox, oy),
+        ctx.cancel,
     )
     return _BlockOut(rgba, blend.label[sl].copy(), len(patches), acc)
 
@@ -512,7 +527,14 @@ def render(
             )
             run.channel.emit(TaskError(run.channel.stage, "", message, fatal=True))
             raise
-    stats = RenderStats(**{**result.stats.__dict__, "peak_memory_bytes": sampler.peak_bytes})
+    stats = RenderStats(
+        **{
+            **result.stats.__dict__,
+            "peak_memory_bytes": sampler.peak_bytes,
+            "peak_rss_bytes": sampler.peak_rss_bytes,
+            "peak_file_bytes": sampler.peak_file_bytes,
+        }
+    )
     result = RenderResult(**{**result.__dict__, "stats": stats})
     atomic_write_text(
         work / RENDER_FILE, json.dumps(to_plain(result), indent=1, ensure_ascii=False)
@@ -524,6 +546,8 @@ def render(
             "megapixels": result.megapixels,
             "seconds": sum(stats.seconds_by_stage.values()),
             "peak_memory_bytes": sampler.peak_bytes,
+            "peak_rss_bytes": sampler.peak_rss_bytes,
+            "peak_file_bytes": sampler.peak_file_bytes,
             "band_px": stats.band_px,
             "workers": stats.workers,
         },
@@ -686,18 +710,26 @@ def _render(
         )
     )
     run.end("photometry", pairs=fit.pair_count, corner_pct=list(fit.corner_pct))
-    ctx = _Context(poses, b, fit.gains, fit.vignetting, ViewCache([], 1), params, (cw, ch))
+    ctx = _Context(
+        poses, b, fit.gains, fit.vignetting, ViewCache([], 1), params, (cw, ch), run.cancel
+    )
     run.cancel.raise_if_cancelled()
     preview_img, preview_scale = early_preview(ctx, quarter, params.early_preview_px)
     run.channel.emit(PreviewReady(preview_img, preview_scale))
 
     # --- render -----------------------------------------------------------------------------
+    label_dtype = np.uint8 if len(poses) < 255 else np.uint16
+    # Niveau 1 de la pyramide (RVBA 16 bits au quart de l'aire) et carte des jointures : fichiers
+    # mappés qui grossissent avec l'avancement.
+    mapped_files = cw * ch * 2 + cw * ch * np.dtype(label_dtype).itemsize
     plan = plan_tiled_render(
         cw,
         budget=budget,
         margin_px=params.block_margin_px,
         block_bytes_per_px=BLOCK_BYTES_PER_PX,
+        base_bytes=BASE_BYTES,
         view_cache_bytes=VIEW_CACHE_BYTES,
+        mapped_extra_bytes=mapped_files,
         cpu_limit=params.workers,
         band_px=params.band_px,
         workers=params.workers if params.band_px else None,
@@ -718,11 +750,11 @@ def _render(
             "workers": plan.workers,
             "cache_views": plan.cache_views,
             "planned_bytes": plan.estimated_bytes,
+            "planned_mapped_bytes": plan.mapped_bytes,
             "usable_bytes": plan.usable_bytes,
             "source": plan.source,
         },
     )
-    label_dtype = np.uint8 if len(poses) < 255 else np.uint16
     joints_dat = run.work / "joints.dat"
     labels = np.memmap(joints_dat, dtype=label_dtype, mode="w+", shape=(ch, cw))
     acc = seams.SeamAccumulator()
@@ -736,11 +768,15 @@ def _render(
             bh = min(band, ch - by)
             strip = np.zeros((bh, cw, 4), np.uint16)
             futures: dict[Future[_BlockOut], tuple[int, int]] = {}
-            for bx in range(0, cw, band):
-                bw = min(band, cw - bx)
-                futures[pool.submit(render_block, ctx, bx, by, bw, bh)] = (bx, bw)
-            pending = set(futures)
+            pending: set[Future[_BlockOut]] = set()
             try:
+                for bx in range(0, cw, band):
+                    if run.cancel.is_cancelled:
+                        raise Cancelled()
+                    bw = min(band, cw - bx)
+                    fut = pool.submit(render_block, ctx, bx, by, bw, bh)
+                    futures[fut] = (bx, bw)
+                    pending.add(fut)
                 while pending:
                     if run.cancel.is_cancelled:
                         raise Cancelled()
@@ -848,6 +884,7 @@ def _render(
         cache_views=plan.cache_views,
         plan_source=plan.source,
         planned_bytes=plan.estimated_bytes,
+        planned_mapped_bytes=plan.mapped_bytes,
         n_blocks=n_by * n_bx,
         mean_views_per_block=float(np.mean(views_per_block)) if views_per_block else 0.0,
         megapixels_per_second=cw * ch / 1e6 / max((run.seconds or {}).get("render", 1.0), 1e-9),
@@ -930,7 +967,7 @@ def _photometry_summary(
             ViewPhotometry(vid, tuple(float(g) for g in fit.gains[k]), int(fit.n_samples[k]))  # type: ignore[arg-type]
             for k, vid in enumerate(ids)
         ),
-        vignetting=tuple((float(a), float(c)) for a, c in fit.vignetting),
+        vignetting=tuple(tuple(float(a) for a in row) for row in fit.vignetting),
         corner_pct=fit.corner_pct,
         before_median_pct=fit.before_median_pct,
         after_median_pct=fit.after_median_pct,
@@ -940,6 +977,9 @@ def _photometry_summary(
         pairs_over_half_pct=fit.pairs_over_half_pct,
         pair_count=fit.pair_count,
         reference_view=ids[fit.reference],
+        pair_end_median_pct=fit.pair_end_median_pct,
+        pair_end_p95_pct=fit.pair_end_p95_pct,
+        pair_signed_median_pct=fit.pair_signed_median_pct,
         field_view=info,
         vignetting_source="field_view" if use_field else "estimated",
         warnings=tuple(fit.warnings),

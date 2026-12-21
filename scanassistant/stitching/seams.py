@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 import cv2
 import numpy as np
 
+from scanassistant.core.longtask import CancelToken
 from scanassistant.imaging.sharpness import FLOOR_LOG, REDUCTION
 from scanassistant.stitching.params import SEAM_SHARPNESS_FLOOR
 
@@ -67,8 +68,15 @@ class Blend:
     label: np.ndarray  # (H, W) uint16 : 1 + indice de la vue de plus grand poids ; 0 hors vues
 
 
-def blend(patches: list[Patch], shape: tuple[int, int], kappa: float) -> Blend:
-    """Somme pondérée des vues du bloc ; `shape` = `(hauteur, largeur)` de la fenêtre complète."""
+def blend(
+    patches: list[Patch],
+    shape: tuple[int, int],
+    kappa: float,
+    cancel: CancelToken | None = None,
+) -> Blend:
+    """Somme pondérée des vues du bloc ; `shape` = `(hauteur, largeur)` de la fenêtre complète.
+
+    `cancel` est vérifié entre les vues."""
     h, w = shape
     best = np.full((h // REDUCTION, w // REDUCTION), FLOOR_LOG, np.float32)
     for p in patches:
@@ -80,6 +88,8 @@ def blend(patches: list[Patch], shape: tuple[int, int], kappa: float) -> Blend:
     top = np.zeros((h, w), np.float32)
     label = np.zeros((h, w), np.uint16)
     for p in patches:
+        if cancel is not None:
+            cancel.raise_if_cancelled()
         qy, qx = p.y0 // REDUCTION, p.x0 // REDUCTION
         ref = best[qy : qy + p.log_energy.shape[0], qx : qx + p.log_energy.shape[1]]
         factor = sharpness_factor(p.log_energy, ref, kappa)
@@ -143,6 +153,7 @@ def measure_seams(
     flat_max: float,
     segment_px: int,
     origin: tuple[int, int],
+    cancel: CancelToken | None = None,
 ) -> SeamAccumulator:
     """Écart de niveau et de netteté de part et d'autre des frontières de vues, en contenu plat.
 
@@ -175,6 +186,8 @@ def measure_seams(
                 np.column_stack([ys[sel] + y0, xs[sel] + x0])
             )
     for (va, vb), chunks in pairs.items():
+        if cancel is not None:
+            cancel.raise_if_cancelled()
         pa, pb = by_view.get(va), by_view.get(vb)
         if pa is None or pb is None:
             continue
@@ -247,7 +260,9 @@ class SeamQuality:
     worst_pairs: tuple[tuple[int, int, float], ...] = ()  # (vue a, vue b, écart en %)
 
 
-def summarise(acc: SeamAccumulator, min_cells: int = 2) -> SeamQuality:
+def summarise(acc: SeamAccumulator, min_cells: int = 5) -> SeamQuality:
+    """Résumé par segment puis par paire ; un segment de moins de `min_cells` cases plates est
+    écarté (estimation trop bruitée)."""
     seg_pct: list[float] = []
     seg_ds: list[float] = []
     per_pair: dict[tuple[int, int], list[float]] = {}

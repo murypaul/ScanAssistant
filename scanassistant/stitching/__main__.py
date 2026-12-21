@@ -190,7 +190,7 @@ def _printer(quiet: bool):  # noqa: ANN202
         elif isinstance(event, PhotometryEstimated):
             print(
                 f"[photometry] {event.n_pairs} pairs, corner {event.corner_pct[1]:.1f} %, "
-                f"pair median {event.pair_median_pct:.2f} %",
+                f"pair gap median {event.pair_median_pct:.2f} %",
                 file=sys.stderr,
                 flush=True,
             )
