@@ -52,3 +52,19 @@ class ViewSetAside(TaskEvent):
 class PositionsProvisional(TaskEvent):
     positions: tuple[ProvisionalPosition, ...]
     n_islands: int
+
+
+@dataclass(frozen=True)
+class AdjustIteration(TaskEvent):
+    """Une itération acceptée de l'ajustement global."""
+
+    model: str
+    iteration: int
+    cost: float
+
+
+@dataclass(frozen=True)
+class IslandPlaced(TaskEvent):
+    views: tuple[str, ...]
+    placed: bool
+    reason: str = ""

@@ -437,4 +437,5 @@ def _analyse(run: _Run, fs: FileSystem, budget) -> AnalysisResult:  # noqa: ANN0
             pairs_total=len(all_pairs),
             reused_from_cache=reused,
         ),
+        view_keys=dict(keys),
     )

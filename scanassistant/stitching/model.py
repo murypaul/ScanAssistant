@@ -202,3 +202,5 @@ class AnalysisResult:
     stats: AnalysisStats = field(default_factory=AnalysisStats)
     errors: tuple[str, ...] = ()
     cancelled: bool = False
+    view_keys: dict[str, str] = field(default_factory=dict)
+    """Clé de lecture de chaque vue dans le dossier de travail (image de corrélation `gray`)."""

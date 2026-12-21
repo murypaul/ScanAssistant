@@ -124,3 +124,84 @@ MATCH_FIELDS = (
 
 def parameters_as_dict(params: AnalysisParams) -> dict[str, object]:
     return {f.name: getattr(params, f.name) for f in fields(params)}
+
+
+@dataclass(frozen=True)
+class AlignParams:
+    """Paramètres de l'ajustement global (valeurs de départ : série réelle 2024_4_3)."""
+
+    # --- Modèle ---------------------------------------------------------------
+    model: str = "auto"
+    """`similarity`, `affine`, `homography` (régularisée) ou `auto` : le plus simple dont le
+    suivant ne gagne pas `model_gain_min`. Essai réel 2 : similitude 1,34 px RMS, affine 1,13
+    (gain 16 %), homographie 1,09 (gain 3,5 %) : affine."""
+    model_gain_min: float = 0.10
+    """Gain relatif de RMS qu'un modèle plus libre doit apporter pour être retenu."""
+    scale_plausible: tuple[float, float] = (0.95, 1.05)
+    """Échelle d'une vue hors de cette plage : modèle mal conditionné, écarté (homographies
+    libres sur la série réelle 2024_4_3 : 0,82 à 1,61)."""
+    anisotropy_max: float = 0.05
+    estimate_distortion: bool = True
+    distortion_limit: float = 0.3
+    projective_sigma: float = 2e-7
+    """Écart type a priori des termes projectifs (1/px, vue en pixels centrés) : un équerrage
+    de 0,04 degré donne environ 4e-8 pour un 105 mm ; l'homographie libre de la série réelle
+    atteignait 5e-5."""
+    noise_px: float = 1.0
+    """Bruit de pointé supposé, pour pondérer l'a priori projectif contre les résidus."""
+    # --- Optimisation ---------------------------------------------------------
+    loss: str = "huber"
+    """`huber` ou `cauchy`."""
+    loss_px: float = 2.0
+    max_iterations: int = 40
+    ftol: float = 1e-8
+    dense_max_dim: int = 2400
+    """Au-delà de ce nombre d'inconnues, gradient conjugué préconditionné au lieu de Cholesky."""
+    pcg_rtol: float = 1e-6
+    pcg_max_iter: int = 400
+    max_points: int = 4_000_000
+    """Plafond de correspondances gardées en mémoire (80 octets chacune environ, avec leur
+    version corrigée) ; au-delà, chaque paire est éclaircie à pas régulier."""
+    prune_px: float = 4.0
+    """Une paire dont le résidu médian dépasse cela est écartée de l'ajustement (rapportée),
+    tant que le graphe reste connexe. Essai réel 2 : 5,5 et 3,4 px, 9 et 10 correspondances."""
+    prune_px_final: float = 3.0
+    prune_max_share: float = 0.10
+    # --- Îles -----------------------------------------------------------------
+    place_islands: bool = True
+    island_min_overlap: float = 0.12
+    """Part de la vue qu'une vue voisine doit recouvrir pour entrer dans la corrélation."""
+    island_coarse_scale: int = 4
+    island_coarse_passes: int = 3
+    island_min_response: float = 0.05
+    island_fine_step_px: int = 200
+    island_fine_margin_px: int = 150
+    island_min_points: int = 8
+    island_max_shift_px: float = 6.0
+    island_fine_response: float = 0.15
+    island_coherence_px: float = 2.5
+    island_coherence_share: float = 0.6
+    """Les correspondances fines d'une paire doivent s'accorder sur un décalage commun : une
+    corrélation de textures sans rapport donne des décalages épars."""
+    # --- Rapport et verdict ---------------------------------------------------
+    good_rms_px: float = 1.0
+    """Résidu RMS au plus 1 px pour « good » (tolérance visée par le cahier des charges)."""
+    check_rms_px: float = 3.0
+    """Au-delà : « bad » (3 px au maximum visé)."""
+    seam_median_px: float = 2.0
+    seam_rms_px: float = 4.0
+    max_seams: int = 40
+    coverage_cell_px: int = 32
+    px_per_mm: float | None = None
+    """Échelle déclarée par l'opérateur ; sans elle l'image maître est « sans échelle »."""
+    progress_interval_s: float = 0.5
+
+    def digest(self, *names: str) -> str:
+        valid = {f.name for f in fields(self)}
+        unknown = [n for n in names if n not in valid]
+        if unknown:
+            raise KeyError(f"unknown parameters: {unknown}")
+        return content_key({n: getattr(self, n) for n in sorted(names)})
+
+    def full_digest(self) -> str:
+        return self.digest(*(f.name for f in fields(self) if f.name != "progress_interval_s"))

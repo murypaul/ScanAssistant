@@ -1,4 +1,5 @@
-"""Ligne de commande : `python -m scanassistant.stitching analyse <dossier> --work <dossier>`."""
+"""Ligne de commande : `analyse` (analyse seule) et `align` (analyse, reprise sans recalcul, puis
+ajustement global) : `python -m scanassistant.stitching align <dossier> --work <dossier>`."""
 
 from __future__ import annotations
 
@@ -15,21 +16,25 @@ from scanassistant.core.longtask import (
     TaskError,
     TaskEvent,
 )
-from scanassistant.stitching.params import AnalysisParams
-from scanassistant.stitching.pipeline import RESULT_FILE, analyse
-from scanassistant.stitching.report import summary_text
+from scanassistant.stitching.align import ALIGN_FILE, align, load_alignment
+from scanassistant.stitching.params import AlignParams, AnalysisParams
+from scanassistant.stitching.pipeline import RESULT_FILE, analyse, load_result
+from scanassistant.stitching.progress import AdjustIteration
+from scanassistant.stitching.report import alignment_text, summary_text
 from scanassistant.utils.atomic import atomic_write_text
 
 
-def _parse_value(name: str, text: str) -> object:
+def _parse_value(name: str, text: str, cls: type = AnalysisParams) -> object:
     """Valeur d'un paramètre scalaire (entier, réel ou booléen) d'après le type de son défaut."""
-    default = getattr(AnalysisParams(), name, None)
-    if default is None and name not in {f.name for f in fields(AnalysisParams)}:
+    default = getattr(cls(), name, None)
+    if default is None and name not in {f.name for f in fields(cls)}:
         raise KeyError(f"unknown parameter {name!r}")
     if isinstance(default, bool):
         return text.lower() in {"1", "true", "yes"}
     if isinstance(default, int):
         return int(text)
+    if isinstance(default, str):
+        return text
     if isinstance(default, float) or default is None:
         return float(text) if "." in text or "e" in text.lower() else int(text)
     raise ValueError(f"{name} cannot be set from the command line")
@@ -54,7 +59,40 @@ def main(argv: list[str] | None = None) -> int:
         "--set", action="append", default=[], metavar="NAME=VALUE", help="any numeric parameter"
     )
     run.add_argument("--quiet", action="store_true")
+    al = sub.add_parser(
+        "align", help="analyse (resumed if already done), then adjust all views together"
+    )
+    al.add_argument("folder", type=Path, help="folder of views (never written to)")
+    al.add_argument(
+        "--work", type=Path, required=True, help="work folder, outside the views folder"
+    )
+    al.add_argument("--workers", type=int, default=None)
+    al.add_argument(
+        "--reuse-analysis", action="store_true", help="read analysis.json, skip analysis"
+    )
+    al.add_argument(
+        "--model", choices=["auto", "similarity", "affine", "homography"], default="auto"
+    )
+    al.add_argument(
+        "--px-per-mm", type=float, default=None, help="declared scale of the master image"
+    )
+    al.add_argument(
+        "--place",
+        action="append",
+        default=[],
+        metavar="VIEW=X,Y",
+        help="centre of an unlinked view in master pixels of the previous alignment",
+    )
+    al.add_argument(
+        "--set", action="append", default=[], metavar="NAME=VALUE", help="analysis parameter"
+    )
+    al.add_argument(
+        "--align-set", action="append", default=[], metavar="NAME=VALUE", help="alignment parameter"
+    )
+    al.add_argument("--quiet", action="store_true")
     args = parser.parse_args(argv)
+    if args.command == "align":
+        return _align_command(args)
 
     changes: dict[str, object] = {"workers": args.workers, "refine": not args.no_refine}
     if args.min_links is not None:
@@ -98,6 +136,85 @@ def main(argv: list[str] | None = None) -> int:
     atomic_write_text(args.work / "summary.txt", text + "\n")
     print(text)
     print(f"\nFull result: {args.work / RESULT_FILE}")
+    return 0
+
+
+def _printer(quiet: bool):  # noqa: ANN202
+    def show(event: TaskEvent) -> None:
+        if quiet:
+            return
+        if isinstance(event, StageStarted):
+            print(f"[{event.stage}] {event.total}", file=sys.stderr, flush=True)
+        elif isinstance(event, Heartbeat):
+            eta = f", about {event.eta_s:.0f}s left" if event.eta_s is not None else ""
+            print(f"[{event.stage}] {event.done}/{event.total}{eta}", file=sys.stderr, flush=True)
+        elif isinstance(event, AdjustIteration):
+            print(
+                f"[adjust] {event.model} iteration {event.iteration}", file=sys.stderr, flush=True
+            )
+        elif isinstance(event, StageFinished):
+            print(f"[{event.stage}] done in {event.seconds:.0f}s", file=sys.stderr, flush=True)
+        elif isinstance(event, TaskError):
+            print(
+                f"[{event.stage}] error {event.item}: {event.message}", file=sys.stderr, flush=True
+            )
+
+    return show
+
+
+def _build(cls: type, items: list[str], base: dict[str, object]) -> object:
+    changes = dict(base)
+    for item in items:
+        name, _, text = item.partition("=")
+        changes[name] = _parse_value(name, text, cls)
+    return cls(**changes)
+
+
+def _align_command(args: argparse.Namespace) -> int:
+    try:
+        analysis_params = _build(AnalysisParams, args.set, {"workers": args.workers})
+        align_params = _build(
+            AlignParams, args.align_set, {"model": args.model, "px_per_mm": args.px_per_mm}
+        )
+        manual = {}
+        for item in args.place:
+            name, _, text = item.partition("=")
+            x, _, y = text.partition(",")
+            manual[name] = (float(x), float(y))
+    except (KeyError, ValueError) as exc:
+        print(f"Error: bad option: {exc}", file=sys.stderr)
+        return 2
+    show = _printer(args.quiet)
+    previous = None
+    try:
+        if manual:
+            previous = load_alignment(args.work)
+        if args.reuse_analysis and (args.work / RESULT_FILE).is_file():
+            analysis = load_result(args.work)
+        else:
+            analysis = analyse(args.folder, args.work, analysis_params, on_event=show)  # type: ignore[arg-type]
+            atomic_write_text(args.work / "summary.txt", summary_text(analysis) + "\n")
+        result = align(
+            analysis,
+            args.work,
+            align_params,
+            manual=manual or None,
+            previous=previous,  # type: ignore[arg-type]
+            on_event=show,
+        )
+    except Cancelled:
+        print("Cancelled: the work done is kept; run the same command to resume.", file=sys.stderr)
+        return 130
+    except (OSError, ValueError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+    except Exception as exc:  # noqa: BLE001 - déjà journalisée
+        print(f"Error: {type(exc).__name__}: {exc} (see {args.work}/LOGS)", file=sys.stderr)
+        return 1
+    text = alignment_text(result)
+    atomic_write_text(args.work / "alignment_summary.txt", text + "\n")
+    print(text)
+    print(f"\nFull result: {args.work / ALIGN_FILE}")
     return 0
 
 
