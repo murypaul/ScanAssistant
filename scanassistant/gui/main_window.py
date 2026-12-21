@@ -12,6 +12,7 @@ import binascii
 import contextlib
 import sys
 import threading
+from enum import Enum
 from pathlib import Path
 
 from PySide6.QtCore import QByteArray, Qt, QTimer
@@ -45,6 +46,7 @@ from scanassistant.core.queue import PooledExportExecutor, ThreadedExportExecuto
 from scanassistant.core.session import CaptureSession
 from scanassistant.gui.dialogs.preferences import PreferencesDialog
 from scanassistant.gui.errors import format_business_error, format_critical
+from scanassistant.gui.postprocessing import PostProcessingScreen, default_registry
 from scanassistant.gui.screens.capture import CaptureScreen
 from scanassistant.gui.screens.capture_simple import SimpleCaptureScreen
 from scanassistant.gui.screens.home import HomeScreen
@@ -153,6 +155,25 @@ class _ShutdownPanel(QWidget):
         event.ignore()
 
 
+class AppMode(Enum):
+    """Mode de l'application : jamais mémorisé, toujours Capture au démarrage."""
+
+    CAPTURE = "capture"
+    POSTPROCESSING = "postprocessing"
+
+
+def _leaf_actions(menu: QMenu) -> list[QAction]:
+    """Actions d'un menu et de ses sous-menus, séparateurs exclus."""
+    found: list[QAction] = []
+    for action in menu.actions():
+        submenu = action.menu()
+        if submenu is not None:
+            found.extend(_leaf_actions(submenu))
+        elif not action.isSeparator():
+            found.append(action)
+    return found
+
+
 class MainWindow(QMainWindow):
     def __init__(self, context: AppContext) -> None:
         super().__init__()
@@ -189,6 +210,12 @@ class MainWindow(QMainWindow):
         self._capture_docks_available = True  # sentinel: forces the first
         # `_set_capture_docks_available(False)` call to actually run instead
         # of no-op'ing as "already false"
+        self._app_mode = AppMode.CAPTURE
+        # Mode Post-processing : ce qu'il faut remettre au retour en Capture.
+        self._screen_before_postprocessing: QWidget | None = None
+        self._docks_available_before_postprocessing = False
+        self._menus_enabled_before_postprocessing: dict[QMenu, bool] = {}
+        self._actions_enabled_before_postprocessing: dict[QAction, bool] = {}
 
         self.setWindowTitle(t("home.title"))
         self.setMinimumSize(1280, 720)
@@ -251,6 +278,8 @@ class MainWindow(QMainWindow):
         self._stack.addWidget(self._full_capture_screen)
         self._stack.addWidget(self._simple_capture_screen)
         self._stack.addWidget(self.positive_review_screen)
+        self.postprocessing_screen = PostProcessingScreen(default_registry())
+        self._stack.addWidget(self.postprocessing_screen)
         self.setCentralWidget(self._stack)
 
         # `setVisible(False)`, not the `QDockWidget` default of visible: a
@@ -287,6 +316,7 @@ class MainWindow(QMainWindow):
         self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.history_dock)
 
         self._build_menus()
+        self._build_status_bar()
         self._restore_dock_layout()
         self._show_home()
         self._reopen_last_project_if_enabled()
@@ -482,6 +512,18 @@ class MainWindow(QMainWindow):
         )
         self.action_live_view_panel.setEnabled(False)
 
+        # No shortcut: the capture gestures stay the only keyboard bindings.
+        self.mode_menu = menu_bar.addMenu(t("menu.mode"))
+        mode_group = QActionGroup(self)
+        mode_group.setExclusive(True)
+        self.action_mode_capture = self._add_mode_action(
+            mode_group, t("menu.mode_capture"), AppMode.CAPTURE
+        )
+        self.action_mode_postprocessing = self._add_mode_action(
+            mode_group, t("menu.mode_postprocessing"), AppMode.POSTPROCESSING
+        )
+        self.action_mode_capture.setChecked(True)
+
         self.help_menu = menu_bar.addMenu(t("menu.help"))
         self.action_shortcuts_help = self._add_action(
             self.help_menu, t("menu.help_shortcuts"), g["shortcuts_help"], self._show_shortcuts
@@ -490,6 +532,22 @@ class MainWindow(QMainWindow):
             self.help_menu, t("menu.help_check_updates"), None, self._check_for_updates
         )
         self._add_action(self.help_menu, t("menu.help_about"), None, self._show_about)
+
+    def _add_mode_action(self, group: QActionGroup, label: str, mode: AppMode) -> QAction:
+        action = self.mode_menu.addAction(label)
+        action.setCheckable(True)
+        action.triggered.connect(lambda _checked=False, m=mode: self._on_mode_chosen(m))
+        group.addAction(action)
+        return action
+
+    def _build_status_bar(self) -> None:
+        """Barre d'état réservée au Post-processing : masquée en Capture, pour
+        que la mise en page de la capture ne change pas."""
+        self._mode_label = QLabel(t("menu.mode_postprocessing"))
+        self._mode_label.setProperty("role", "mode-indicator")
+        bar = self.statusBar()
+        bar.addWidget(self._mode_label)
+        bar.setVisible(False)
 
     def _add_action(self, menu: QMenu, label: str, shortcut: str | None, slot: object) -> QAction:
         action = QAction(label, self)
@@ -591,6 +649,75 @@ class MainWindow(QMainWindow):
                 dock.setVisible(False)
         for action in actions:
             action.setEnabled(available)
+
+    # --- application modes (Capture / Post-processing) -------------------------
+
+    def _on_mode_chosen(self, mode: AppMode) -> None:
+        if mode is self._app_mode:
+            return
+        if mode is AppMode.POSTPROCESSING:
+            self._enter_postprocessing()
+        else:
+            self._leave_postprocessing()
+
+    def _enter_postprocessing(self) -> None:
+        if self.capture_screen.session is not None:
+            self.capture_screen.show_status_message(t("mode.switch_refused"))
+            self.action_mode_capture.setChecked(True)
+            return
+        self._screen_before_postprocessing = self._stack.currentWidget()
+        self._docks_available_before_postprocessing = self._capture_docks_available
+        self._set_capture_docks_available(False)
+        self._set_capture_bound_menus_enabled(False)
+        self._stack.setCurrentWidget(self.postprocessing_screen)
+        self._set_app_mode(AppMode.POSTPROCESSING)
+
+    def _leave_postprocessing(self) -> None:
+        if self._app_mode is not AppMode.POSTPROCESSING:
+            return
+        previous = self._screen_before_postprocessing
+        self._screen_before_postprocessing = None
+        if previous is not None:
+            self._stack.setCurrentWidget(previous)
+        self._set_capture_bound_menus_enabled(True)
+        self._set_capture_docks_available(self._docks_available_before_postprocessing)
+        self._set_app_mode(AppMode.CAPTURE)
+        if previous is not None:
+            previous.setFocus()
+
+    def _set_app_mode(self, mode: AppMode) -> None:
+        self._app_mode = mode
+        postprocessing = mode is AppMode.POSTPROCESSING
+        self.statusBar().setVisible(postprocessing)
+        self.action_mode_capture.setChecked(not postprocessing)
+        self.action_mode_postprocessing.setChecked(postprocessing)
+
+    def _set_capture_bound_menus_enabled(self, enabled: bool) -> None:
+        """Désactive les entrées propres à la capture et au projet, puis remet
+        chacune dans l'état où elle était, sans le recalculer."""
+        menus = (self.project_menu, self.capture_menu, self.processing_menu, self.metadata_menu)
+        if enabled:
+            for menu, was_enabled in self._menus_enabled_before_postprocessing.items():
+                menu.setEnabled(was_enabled)
+            for action, was_enabled in self._actions_enabled_before_postprocessing.items():
+                action.setEnabled(was_enabled)
+            self._menus_enabled_before_postprocessing = {}
+            self._actions_enabled_before_postprocessing = {}
+            return
+        # Les actions une à une aussi : un raccourci de menu désactivé ne se
+        # désactive pas toujours avec son menu.
+        actions = [a for menu in menus for a in _leaf_actions(menu)]
+        actions += [
+            self.action_new_campaign,
+            self.action_open_campaign,
+            self.recent_menu.menuAction(),
+        ]
+        self._menus_enabled_before_postprocessing = {m: m.isEnabled() for m in menus}
+        self._actions_enabled_before_postprocessing = {a: a.isEnabled() for a in actions}
+        for menu in menus:
+            menu.setEnabled(False)
+        for action in actions:
+            action.setEnabled(False)
 
     # --- reopen last project on startup -----------------------------------
 
@@ -1326,6 +1453,9 @@ class MainWindow(QMainWindow):
             event.ignore()
             return
 
+        # Docks masqués en Post-processing : les remettre avant d'enregistrer
+        # leur disposition.
+        self._leave_postprocessing()
         self._save_dock_layout()
 
         if self.capture_screen.session is None:

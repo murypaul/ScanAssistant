@@ -256,6 +256,46 @@ def _build_qss(brightness: str) -> str:
         background-color: {background};
         border-bottom: 1px solid {border};
     }}
+    QStatusBar {{
+        border-top: 1px solid {border};
+    }}
+    QStatusBar::item {{
+        border: none;
+    }}
+    QWidget[role="tool-column"] {{
+        background-color: {surface};
+        border-right: 1px solid {border};
+    }}
+    QWidget[role="tool-column"] QLabel {{
+        background-color: transparent;
+    }}
+    QLabel[role="tool-column-title"] {{
+        color: {text_secondary};
+        padding: 12px 12px 6px 15px;
+    }}
+    QPushButton[role="tool-button"] {{
+        background-color: {surface};
+        border: none;
+        border-left: 3px solid transparent;
+        border-radius: 0;
+        text-align: left;
+        padding: 6px 12px;
+    }}
+    QPushButton[role="tool-button"]:hover {{
+        border-left-color: transparent;
+    }}
+    QPushButton[role="tool-button"]:checked {{
+        background-color: {border};
+        border-left-color: {ACCENT};
+    }}
+    QLabel[role="step-title"] {{
+        font-size: 16pt;
+        font-weight: bold;
+    }}
+    QLabel[role="mode-indicator"] {{
+        color: {text_primary};
+        padding: 0 8px;
+    }}
     QWidget[role="console"] {{
         background-color: {background};
         border-top: 1px solid {border};

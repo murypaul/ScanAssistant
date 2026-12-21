@@ -1554,6 +1554,10 @@ class CaptureScreen(QWidget):
         self.status_label.setText(text)
         self._status_timer.start(_STATUS_MESSAGE_DURATION_MS)
 
+    def show_status_message(self, text: str) -> None:
+        """Message passager sur la ligne d'état de la console, effacé seul."""
+        self._set_status(text)
+
     def _set_mode(self, paused: bool) -> None:
         if paused:
             self.mode_label.setText(t("capture.mode_pause"))
