@@ -75,6 +75,8 @@ def format_warning(code: str, details: dict[str, object]) -> str:
     """
     if "message" in details:
         return str(details["message"])
+    if code == CODE_LIVE_VIEW_FAILED and details.get("stopped"):
+        return t("error.E-21_stopped")
     key = _WARNING_KEYS.get(code)
     if key is None:
         return t("error.generic")

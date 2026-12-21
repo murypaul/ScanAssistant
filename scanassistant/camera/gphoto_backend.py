@@ -9,20 +9,25 @@ Only imported when `config.json:camera.enabled` is true (wired in
 from __future__ import annotations
 
 import contextlib
-import io
-import re
-import subprocess
-import sys
+import gc
 import time
 from pathlib import Path
 from typing import NoReturn
 
 import gphoto2
-from PIL import Image
 
 from scanassistant.camera.backend import LiveViewFrame
-from scanassistant.camera.errors import CameraBusyError, CameraIOError, CameraNotFoundError
+from scanassistant.camera.errors import (
+    CameraBackendError,
+    CameraBusyError,
+    CameraIOError,
+    CameraNotFoundError,
+)
+from scanassistant.camera.gvfs import camera_on_usb_bus, release_gvfs_claim
+from scanassistant.camera.preview import decode_preview_jpeg
 from scanassistant.journal.techlog import get_logger
+
+__all__ = ["GphotoCameraBackend", "release_gvfs_claim"]
 
 # `python-gphoto2` folds the PTP response code into the exception's own
 # message text (e.g. "-53: Could not claim the USB device", "0x2019: PTP
@@ -65,89 +70,6 @@ def _find_choice_index(widget: gphoto2.CameraWidget, value: str) -> int | None:
     return None
 
 
-# GNOME/Nemo auto-mounts any PTP-mode camera the instant it's plugged in
-# (Nemo ▸ Devices, desktop notifications...); the resulting exclusive USB
-# claim is what `_NOT_FOUND_MARKERS` above actually catches most of the
-# time — `libgphoto2` reports it identically to the camera being genuinely
-# absent. Killing the daemons alone is not enough: gvfs mounts are
-# D-Bus-activatable, so anything that enumerates volumes right after
-# (a file-open dialog, the desktop's own background poll...) respawns the
-# monitor and can reclaim the camera again before `camera.init()` gets to
-# it — confirmed live on a real D750 (`gio mount -l` still showing the
-# volume mounted moments after the daemons were killed). Explicitly
-# unmounting the matching `gphoto2://` volume and re-checking closes that
-# race: a handful of short retries, not a one-shot attempt.
-_GVFS_GPHOTO2_PROCESSES = ("gvfs-gphoto2-volume-monitor", "gvfsd-gphoto2")
-_RELEASE_TIMEOUT_S = 5
-_GPHOTO2_URI_PATTERN = re.compile(r"gphoto2://\S+")
-_GVFS_RELEASE_ATTEMPTS = 3
-_GVFS_RELEASE_RETRY_DELAY_S = 0.3
-
-
-def _list_gphoto2_mount_uris() -> list[str]:
-    """`gphoto2://...` URIs gvfs currently has mounted, read from `gio
-    mount -l`'s human-readable text (no machine-readable form exists).
-    Returns an empty list on anything short of a clean run — `gio`
-    missing, no desktop session, nothing mounted — which the caller
-    treats the same as "nothing left to release"."""
-    try:
-        result = subprocess.run(
-            ["gio", "mount", "-l"],
-            capture_output=True,
-            text=True,
-            timeout=_RELEASE_TIMEOUT_S,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return []
-    if result.returncode != 0:
-        return []
-    return sorted({match.rstrip(")]") for match in _GPHOTO2_URI_PATTERN.findall(result.stdout)})
-
-
-def _unmount_gphoto2_volumes(uris: list[str]) -> None:
-    for uri in uris:
-        with contextlib.suppress(OSError, subprocess.SubprocessError):
-            subprocess.run(
-                ["gio", "mount", "-u", uri],
-                capture_output=True,
-                timeout=_RELEASE_TIMEOUT_S,
-            )
-
-
-def release_gvfs_claim() -> None:
-    """Menu action (Capture ▸ Release camera from file manager) and the
-    first step of every `connect()` attempt. Linux-only (gvfs has no
-    equivalent on Windows, where tethering isn't supported yet anyway).
-    Never raises on its own: a failure to release is not fatal here, it
-    just means the `camera.init()` right after this call is the one that
-    will fail and go through the normal E-17/E-21 error path — but a
-    release that never succeeds after several tries is still worth a
-    technical log line, so it doesn't look like an unexplained camera
-    fault."""
-    if sys.platform != "linux":
-        return
-    with contextlib.suppress(OSError, subprocess.SubprocessError):
-        subprocess.run(
-            ["killall", *_GVFS_GPHOTO2_PROCESSES],
-            capture_output=True,
-            timeout=_RELEASE_TIMEOUT_S,
-        )
-    for attempt in range(1, _GVFS_RELEASE_ATTEMPTS + 1):
-        uris = _list_gphoto2_mount_uris()
-        if not uris:
-            return
-        _unmount_gphoto2_volumes(uris)
-        if attempt < _GVFS_RELEASE_ATTEMPTS:
-            time.sleep(_GVFS_RELEASE_RETRY_DELAY_S)
-    remaining = _list_gphoto2_mount_uris()
-    if remaining:
-        get_logger().warning(
-            "gvfs re-claimed the camera volume after %d release attempt(s): %s",
-            _GVFS_RELEASE_ATTEMPTS,
-            remaining,
-        )
-
-
 # How long `download_captured_files` waits, in total, for the RAW produced
 # by the trigger just sent — comfortably under the GUI's own 15 s
 # capture-trigger deadline (`gui/screens/capture.py`) so that deadline
@@ -166,13 +88,21 @@ _DRAIN_MAX_S = 1.5
 _NON_RAW_SUFFIXES = frozenset({".jpg", ".jpeg", ".jpe", ".tif", ".tiff"})
 
 
-def _raise_for_gphoto_error(exc: gphoto2.GPhoto2Error) -> NoReturn:
+def _backend_error_for(exc: gphoto2.GPhoto2Error) -> CameraBackendError:
     message = str(exc).lower()
+    error: CameraBackendError
     if any(marker in message for marker in _NOT_FOUND_MARKERS):
-        raise CameraNotFoundError(str(exc)) from exc
-    if any(marker in message for marker in _DEVICE_BUSY_MARKERS):
-        raise CameraBusyError(str(exc)) from exc
-    raise CameraIOError(str(exc)) from exc
+        error = CameraNotFoundError(str(exc))
+    elif any(marker in message for marker in _DEVICE_BUSY_MARKERS):
+        error = CameraBusyError(str(exc))
+    else:
+        error = CameraIOError(str(exc))
+    error.__cause__ = exc
+    return error
+
+
+def _raise_for_gphoto_error(exc: gphoto2.GPhoto2Error) -> NoReturn:
+    raise _backend_error_for(exc)
 
 
 class GphotoCameraBackend:
@@ -185,6 +115,11 @@ class GphotoCameraBackend:
         self._skipped: list[str] = []
 
     def connect(self) -> None:
+        # No attempt while the kernel does not list the camera: each attempt
+        # would only claim and release the USB device for nothing (and, with
+        # the camera off, make gvfs and libgphoto2 fight over nothing).
+        if not camera_on_usb_bus():
+            raise CameraNotFoundError("no camera on the USB bus")
         # Cheap and harmless if gvfs's gphoto2 monitor isn't running (the
         # normal case — see `release_gvfs_claim`): every connect attempt
         # gets this for free rather than only the operator's manual
@@ -193,6 +128,7 @@ class GphotoCameraBackend:
         # connect at session start.
         release_gvfs_claim()
         camera = gphoto2.Camera()
+        failure: CameraBackendError | None = None
         try:
             camera.init(self._context)
         except gphoto2.GPhoto2Error as exc:
@@ -202,11 +138,21 @@ class GphotoCameraBackend:
             # going out of scope here does *not* release it (observed:
             # the process keeps the USB device open, blocking every
             # subsequent attempt, including a fresh external one). Explicit
-            # best-effort `exit()` before re-raising, so a failed connect
-            # never leaks a claim into the next retry.
+            # best-effort `exit()` first, so a failed connect never leaks a
+            # claim into the next retry.
             with contextlib.suppress(gphoto2.GPhoto2Error):
                 camera.exit(self._context)
-            _raise_for_gphoto_error(exc)
+            failure = _backend_error_for(exc)
+            # The frames of the failed call hold `camera` through their locals.
+            exc.__traceback__ = None
+        if failure is not None:
+            # Raised outside the `except` block, after dropping the handle: a
+            # traceback kept alive by the exception would otherwise hold the
+            # `Camera` (and the USB descriptor libgphoto2 left open on a
+            # failed claim) until the next garbage collection.
+            del camera
+            gc.collect()
+            raise failure
         self._camera = camera
 
     def disconnect(self) -> None:
@@ -251,6 +197,18 @@ class GphotoCameraBackend:
             value = str(config.get_child_by_name("imagequality").get_value())
         except (gphoto2.GPhoto2Error, CameraNotFoundError):
             return None  # no such widget (other bodies) or unreadable: stay silent
+        return value or None
+
+    def read_battery_level(self) -> str | None:
+        try:
+            camera = self._require_camera()
+            try:
+                widget = camera.get_single_config("batterylevel", self._context)
+            except AttributeError:  # binding without single-widget reads
+                widget = camera.get_config(self._context).get_child_by_name("batterylevel")
+            value = str(widget.get_value())
+        except (gphoto2.GPhoto2Error, CameraNotFoundError):
+            return None  # no such widget or unreadable: stay silent
         return value or None
 
     def start_live_view(self) -> None:
@@ -302,8 +260,7 @@ class GphotoCameraBackend:
             jpeg_bytes = camera_file.get_data_and_size()
         except gphoto2.GPhoto2Error as exc:
             _raise_for_gphoto_error(exc)
-        image = Image.open(io.BytesIO(bytes(jpeg_bytes))).convert("RGB")
-        return LiveViewFrame(width=image.width, height=image.height, rgb_bytes=image.tobytes())
+        return decode_preview_jpeg(bytes(jpeg_bytes))
 
     def trigger_capture(self) -> None:
         camera = self._require_camera()

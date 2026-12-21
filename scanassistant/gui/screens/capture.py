@@ -325,6 +325,8 @@ class _CameraBridge(QObject):
     captureTriggered = Signal()
     captureDownloaded = Signal(object)  # list[Path]
     errorOccurred = Signal(object)  # CameraError
+    liveViewRecovery = Signal(int, int, str)  # attempt, total, reason
+    liveViewStopped = Signal(str)  # reason
 
 
 class _IdnoEdit(QLineEdit):
@@ -711,6 +713,8 @@ class CaptureScreen(QWidget):
         bridge.captureTriggered.connect(self._on_camera_capture_triggered)
         bridge.captureDownloaded.connect(self._on_camera_capture_downloaded)
         bridge.errorOccurred.connect(self._on_camera_error)
+        bridge.liveViewRecovery.connect(self._on_camera_live_view_recovery)
+        bridge.liveViewStopped.connect(self._on_camera_live_view_stopped)
         self._camera_controller = CameraController(
             camera_backend,
             capture_target=camera_config.capture_target,
@@ -720,6 +724,8 @@ class CaptureScreen(QWidget):
             on_capture_triggered=bridge.captureTriggered.emit,
             on_capture_downloaded=bridge.captureDownloaded.emit,
             on_error=bridge.errorOccurred.emit,
+            on_live_view_recovery=bridge.liveViewRecovery.emit,
+            on_live_view_stopped=bridge.liveViewStopped.emit,
         )
         self._camera_controller.set_live_view_fps(camera_config.live_view_fps)
 
@@ -2119,6 +2125,28 @@ class CaptureScreen(QWidget):
         self._camera_reconnect_timer.setInterval(_CAMERA_RECONNECT_POLL_MS)
 
     def _on_camera_disconnected(self) -> None:
+        if self.live_view_widget is not None:
+            self.live_view_widget.set_live(False)
+
+    def _on_camera_live_view_recovery(self, attempt: int, total: int, reason: str) -> None:
+        """Automatic live view restart: a discreet status line, no banner."""
+        if self.session is not None:
+            self.session.journal.log(
+                "SYSTEM",
+                "live_view_recovery",
+                level="warn",
+                details={"attempt": attempt, "total": total, "reason": reason},
+            )
+        self._set_status(t("live_view.recovering", attempt=attempt, total=total))
+
+    def _on_camera_live_view_stopped(self, reason: str) -> None:
+        if self.session is not None:
+            self.session.journal.log(
+                "SYSTEM",
+                "live_view_stopped",
+                level="error",
+                details={"reason": reason},
+            )
         if self.live_view_widget is not None:
             self.live_view_widget.set_live(False)
 

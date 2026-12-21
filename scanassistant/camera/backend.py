@@ -46,6 +46,10 @@ class LiveViewFrame:
     width: int
     height: int
     rgb_bytes: bytes  # tightly packed RGB888, row-major, no padding
+    # Size and CRC-32 of the JPEG the camera sent (0 when unknown): only
+    # read by the live view statistics, never by the display.
+    source_size: int = 0
+    source_crc: int = 0
 
 
 class CameraBackend(Protocol):
@@ -85,6 +89,12 @@ class CameraBackend(Protocol):
 
     def read_preview_frame(self) -> LiveViewFrame:
         """Blocking call — throughput is dictated by the camera/USB link."""
+        ...
+
+    def read_battery_level(self) -> str | None:
+        """The camera's `batterylevel` reading ("100%", "Low"...), or `None`
+        when the body has no such widget or it cannot be read. Read-only,
+        never raises."""
         ...
 
     def trigger_capture(self) -> None:
@@ -139,9 +149,11 @@ class FakeCameraBackend:
         reads_to_fail_after_trigger: int = 0,
         image_quality: str | None = None,
         skipped_file_names: tuple[str, ...] = (),
+        battery_level: str | None = None,
     ) -> None:
         self.connect_error = connect_error
         self.image_quality = image_quality
+        self.battery_level = battery_level
         self.skipped_file_names = skipped_file_names
         self._skipped: list[str] = []
         self.busy_count = busy_count
@@ -186,6 +198,9 @@ class FakeCameraBackend:
 
     def read_image_quality(self) -> str | None:
         return self.image_quality
+
+    def read_battery_level(self) -> str | None:
+        return self.battery_level
 
     def start_live_view(self) -> None:
         if not self.connected:

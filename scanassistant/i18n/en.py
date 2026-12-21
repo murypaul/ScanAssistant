@@ -382,6 +382,8 @@ STRINGS: dict[str, str] = {
     # --- Live view / remote trigger (tethered camera) ---
     "live_view.live_badge": "LIVE",
     "live_view.capturing": "Capturing…",
+    "live_view.no_image": "NO IMAGE",
+    "live_view.recovering": "Live view: no image, restarting ({attempt}/{total})",
     "live_view.fps_unlimited": "Unlimited",
     "live_view.fps_label": "FPS",
     "live_view.fps_measured": "{fps:.0f} fps",
@@ -609,6 +611,10 @@ STRINGS: dict[str, str] = {
     ),
     "error.E-20": "The remote trigger failed. Check the camera and try again.",
     "error.E-21": "Live view could not be started. Turn the camera off and on, then try again.",
+    "error.E-21_stopped": (
+        "Live view stopped: the camera sends no readable image. "
+        "Press L to restart it, or turn the camera off and on."
+    ),
     "error.E-22": (
         "The camera reported a capture, but no file arrived (memory card full or missing?)."
     ),

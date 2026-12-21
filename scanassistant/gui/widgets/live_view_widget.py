@@ -15,7 +15,7 @@ from __future__ import annotations
 import time
 from collections import deque
 
-from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
     QImage,
@@ -65,6 +65,11 @@ _FPS_LABEL_UPDATE_INTERVAL_S = 1.0  # display refresh — separate from the aver
 _ZOOM_MIN, _ZOOM_MAX = 1.0, 6.0
 _ZOOM_STEP = 1.15
 _LIVE_DOT_COLOR = QColor("#e2685c")
+# Live view on but no image for this long: the badge and a centred label say so
+# instead of leaving the last picture on screen as if it were current.
+_NO_IMAGE_AFTER_S = 2.0
+_NO_IMAGE_CHECK_INTERVAL_MS = 500
+_NO_IMAGE_COLOR = "#f0b429"
 _MIN_OPACITY_PERCENT = 15
 _GUIDE_COLORS = {
     "red": QColor("#ff2a2a"),
@@ -172,7 +177,7 @@ class _LiveViewStage(QWidget):
         self._move_drag_start_global: QPointF | None = None
         self._move_dragged = False
         self._top_overlay: QWidget | None = None
-        self._center_overlay: QWidget | None = None
+        self._center_overlays: list[QWidget] = []
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
     def set_top_overlay(self, widget: QWidget) -> None:
@@ -190,7 +195,7 @@ class _LiveViewStage(QWidget):
         unparented top-level widget: `show_capturing()` popped up a stray,
         unstyled little window at an arbitrary screen position instead of
         overlaying the live view)."""
-        self._center_overlay = widget
+        self._center_overlays.append(widget)
         widget.setParent(self)
         self._position_center_overlay()
 
@@ -206,9 +211,8 @@ class _LiveViewStage(QWidget):
         self._top_overlay.setGeometry(0, 0, self.width(), height)
 
     def _position_center_overlay(self) -> None:
-        if self._center_overlay is None:
-            return
-        self._center_overlay.setGeometry(0, 0, self.width(), self.height())
+        for overlay in self._center_overlays:
+            overlay.setGeometry(0, 0, self.width(), self.height())
 
     def set_image(self, image: QImage) -> None:
         self._pixmap = QPixmap.fromImage(image)
@@ -351,6 +355,11 @@ class LiveViewWidget(QWidget):
         self._measured_fps = _MeasuredFps()
         self._live = False
         self._capturing = False
+        self._last_image_at = time.monotonic()
+        self._no_image = False
+        self._stall_timer = QTimer(self)
+        self._stall_timer.setInterval(_NO_IMAGE_CHECK_INTERVAL_MS)
+        self._stall_timer.timeout.connect(self.check_stall)
         self._drag_start_widget_pos: QPointF | None = None
 
         self.stage = _LiveViewStage(guide=camera_config)
@@ -378,6 +387,15 @@ class LiveViewWidget(QWidget):
         self.capturing_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.capturing_label.setVisible(False)
         self.stage.set_center_overlay(self.capturing_label)
+
+        self.no_image_label = QLabel(t("live_view.no_image"))
+        self.no_image_label.setStyleSheet(
+            f"color: {_NO_IMAGE_COLOR}; background: rgba(0, 0, 0, 120); "
+            "font-weight: bold; font-size: 12pt;"
+        )
+        self.no_image_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.no_image_label.setVisible(False)
+        self.stage.set_center_overlay(self.no_image_label)
 
         self.fps_measured_label = QLabel(t("live_view.fps_measured_pending"))
         self.fps_measured_label.setStyleSheet("color: white; font-size: 8pt;")
@@ -486,6 +504,8 @@ class LiveViewWidget(QWidget):
             image = image.mirrored(True, True)
         self.stage.set_image(image)
         current = time.monotonic() if now is None else now
+        self._last_image_at = time.monotonic()
+        self._set_no_image(False)
         self._measured_fps.record(current)
         # The rolling average (`_MeasuredFps`) already smooths the value
         # itself — this throttles how often the *label* repaints, since a
@@ -510,10 +530,42 @@ class LiveViewWidget(QWidget):
         self.stage.update()
         return config.live_view_guide_visible
 
+    def check_stall(self, now: float | None = None) -> None:
+        """Shows "no image" when live view is on and no frame arrived for
+        `_NO_IMAGE_AFTER_S`. Not while a shot is being taken: no frame is
+        expected then (the post-shot restart gets its own 2 s from the end)."""
+        if not self._live or self._capturing:
+            return
+        current = time.monotonic() if now is None else now
+        if current - self._last_image_at >= _NO_IMAGE_AFTER_S:
+            self._set_no_image(True)
+
+    def is_no_image(self) -> bool:
+        return self._no_image
+
+    def _set_no_image(self, no_image: bool) -> None:
+        if no_image == self._no_image:
+            return
+        self._no_image = no_image
+        self.no_image_label.setVisible(no_image)
+        if no_image:
+            self.no_image_label.raise_()
+        self.live_badge.setText(
+            f"● {t('live_view.no_image' if no_image else 'live_view.live_badge')}"
+        )
+        color = _NO_IMAGE_COLOR if no_image else "#e2685c"
+        self.live_badge.setStyleSheet(f"color: {color}; font-weight: bold; font-size: 9pt;")
+
     def set_live(self, live: bool) -> None:
+        if live and not self._live:
+            self._last_image_at = time.monotonic()
         self._live = live
         self.live_badge.setVisible(live)
-        if not live:
+        if live:
+            self._stall_timer.start()
+        else:
+            self._stall_timer.stop()
+            self._set_no_image(False)
             self._measured_fps.reset()
             self._fps_label_updated_at = None
             self.fps_measured_label.setText(t("live_view.fps_measured_pending"))
@@ -533,6 +585,7 @@ class LiveViewWidget(QWidget):
 
     def clear_capturing(self) -> None:
         self._capturing = False
+        self._last_image_at = time.monotonic()
         self.capturing_label.setVisible(False)
 
     # --- expand/collapse ----------------------------------------------------
