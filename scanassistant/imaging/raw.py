@@ -33,6 +33,16 @@ class RawDevelopment:
 
 
 @dataclass(frozen=True)
+class SourceProbe:
+    """Dimensions de l'image développée et balance des blancs choisie par le boîtier
+    (`[R, G1, B, G2]`, `None` pour une source raster), sans développer les pixels."""
+
+    width: int
+    height: int
+    camera_wb: tuple[float, ...] | None = None
+
+
+@dataclass(frozen=True)
 class RawThumbnail:
     """Raw thumbnail (or full-frame fallback) as returned by the decoder.
 
@@ -73,6 +83,7 @@ class RawDecoder(Protocol):
         user_wb: list[float] | None = None,
         linear: bool = False,
         gamma: tuple[float, float] | None = None,
+        fixed_scale: bool = False,
     ) -> RawDevelopment:
         """Full development (`rawpy.postprocess`).
 
@@ -92,6 +103,11 @@ class RawDecoder(Protocol):
         after either one doesn't correspond to the linear-domain scaling
         `user_wb` actually applies. Only `imaging.white_balance` needs this;
         real exports (`imaging.master`) always want the normal output.
+
+        `fixed_scale`: no automatic adjustment of the white level from the
+        image content (`adjust_maximum_thr=0`), so that every view of a series
+        keeps the same scale: the development used for stitching, where
+        views are compared with each other.
         """
         ...
 
@@ -181,6 +197,14 @@ class RawpyDecoder:
                 reference_height=reference_height,
             )
 
+    def probe(self, path: Path) -> SourceProbe:
+        import rawpy
+
+        with rawpy.imread(str(path)) as raw:
+            width, height = _reference_size(raw)
+            wb = tuple(float(v) for v in raw.camera_whitebalance)
+            return SourceProbe(width, height, wb)
+
     def measure_highlights(self, path: Path) -> HighlightStats:
         """Part des photosites saturés par canal, mesurée sur la mosaïque brute."""
         import rawpy
@@ -195,6 +219,7 @@ class RawpyDecoder:
         user_wb: list[float] | None = None,
         linear: bool = False,
         gamma: tuple[float, float] | None = None,
+        fixed_scale: bool = False,
     ) -> RawDevelopment:
         import rawpy
 
@@ -203,6 +228,7 @@ class RawpyDecoder:
                 use_camera_wb=user_wb is None,
                 user_wb=user_wb,
                 no_auto_bright=True,
+                **({"adjust_maximum_thr": 0.0} if fixed_scale else {}),
                 output_bps=16,
                 output_color=rawpy.ColorSpace.raw if linear else rawpy.ColorSpace.sRGB,
                 **({"gamma": (1, 1)} if linear else {"gamma": gamma} if gamma else {}),

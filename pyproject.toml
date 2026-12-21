@@ -63,13 +63,15 @@ quote-style = "double"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+addopts = "-m 'not slow'"
+markers = ["slow: real series and long runs, excluded by default (run with -m slow)"]
 
 [[tool.mypy.overrides]]
 module = "exiftool.*"
 ignore_missing_imports = true
 
 [tool.coverage.run]
-source = ["scanassistant/core", "scanassistant/project", "scanassistant/watcher", "scanassistant/imaging", "scanassistant/metadata", "scanassistant/journal"]
+source = ["scanassistant/core", "scanassistant/project", "scanassistant/watcher", "scanassistant/imaging", "scanassistant/metadata", "scanassistant/journal", "scanassistant/stitching"]
 
 [tool.coverage.report]
 fail_under = 80

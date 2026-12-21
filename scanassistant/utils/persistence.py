@@ -17,7 +17,10 @@ and `positive_overrides.json`:
 from __future__ import annotations
 
 import copy
+import enum
 import logging
+import types
+import typing
 from collections.abc import Callable
 from dataclasses import dataclass, field, fields, is_dataclass
 from pathlib import Path
@@ -156,3 +159,44 @@ def to_plain(obj: Any) -> Any:
     if isinstance(obj, (list, tuple)):
         return [to_plain(v) for v in obj]
     return obj
+
+
+def from_plain(cls: type[T], data: Any) -> T:
+    """Reconstruit un modèle (dataclass imbriquées, tuples, énumérations, dictionnaires,
+    `X | None`) depuis la structure produite par `to_plain`.
+
+    Tolérante comme `Reader` : une clé inconnue est ignorée, une clé absente prend
+    la valeur par défaut de la dataclass.
+    """
+    return _build(cls, data)  # type: ignore[no-any-return]
+
+
+def _build(tp: Any, value: Any) -> Any:
+    origin = typing.get_origin(tp)
+    if value is None:
+        return None
+    if origin in (typing.Union, types.UnionType):
+        options = [a for a in typing.get_args(tp) if a is not type(None)]
+        return _build(options[0], value) if len(options) == 1 else value
+    if origin is tuple:
+        args = typing.get_args(tp)
+        if len(args) == 2 and args[1] is Ellipsis:
+            return tuple(_build(args[0], v) for v in value)
+        return tuple(_build(a, v) for a, v in zip(args, value, strict=False))
+    if origin is list:
+        (item,) = typing.get_args(tp)
+        return [_build(item, v) for v in value]
+    if origin is dict:
+        _, item = typing.get_args(tp)
+        return {k: _build(item, v) for k, v in value.items()}
+    if isinstance(tp, type) and issubclass(tp, enum.Enum):
+        return tp(value)
+    if isinstance(tp, type) and is_dataclass(tp):
+        hints = typing.get_type_hints(tp)
+        known = {
+            f.name: _build(hints[f.name], value[f.name])
+            for f in fields(tp)
+            if f.name in value and f.name != UNKNOWN_FIELDS
+        }
+        return tp(**known)
+    return value

@@ -40,7 +40,7 @@ import numpy as np
 import tifffile
 from PIL import Image
 
-from scanassistant.imaging.raw import RawDevelopment, RawThumbnail
+from scanassistant.imaging.raw import RawDevelopment, RawThumbnail, SourceProbe
 
 TIFF_SUFFIXES = frozenset({".tif", ".tiff"})
 PNG_SUFFIXES = frozenset({".png"})
@@ -312,6 +312,10 @@ def _preview_factor(width: int, height: int) -> int:
 class RasterDecoder:
     """Implémentation pour les fichiers TIFF, PNG et JPEG (voir l'en-tête du module)."""
 
+    def probe(self, path: Path) -> SourceProbe:
+        width, height = _oriented_size(_probe(path))
+        return SourceProbe(width, height, None)
+
     def read_thumbnail(self, path: Path) -> RawThumbnail:
         """Pas de miniature intégrée exploitable : `format="none"` oriente
         l'appelant vers `read_full_preview`. Les dimensions de référence sont
@@ -356,8 +360,10 @@ class RasterDecoder:
         user_wb: list[float] | None = None,
         linear: bool = False,
         gamma: tuple[float, float] | None = None,
+        fixed_scale: bool = False,
     ) -> RawDevelopment:
-        # `gamma` is ignored: the file already carries its own tone curve.
+        # `gamma` and `fixed_scale` are ignored: the file already carries its own
+        # tone curve and its own scale.
         source = _read_source(path)
         pixels = _finish(source.pixels, source.icc, user_wb=user_wb, linear=linear)
         return RawDevelopment(pixels=np.ascontiguousarray(_orient(pixels, source.orientation)))

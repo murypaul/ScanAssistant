@@ -1,0 +1,105 @@
+"""Ligne de commande : `python -m scanassistant.stitching analyse <dossier> --work <dossier>`."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from dataclasses import fields
+from pathlib import Path
+
+from scanassistant.core.longtask import (
+    Cancelled,
+    Heartbeat,
+    StageFinished,
+    StageStarted,
+    TaskError,
+    TaskEvent,
+)
+from scanassistant.stitching.params import AnalysisParams
+from scanassistant.stitching.pipeline import RESULT_FILE, analyse
+from scanassistant.stitching.report import summary_text
+from scanassistant.utils.atomic import atomic_write_text
+
+
+def _parse_value(name: str, text: str) -> object:
+    """Valeur d'un paramètre scalaire (entier, réel ou booléen) d'après le type de son défaut."""
+    default = getattr(AnalysisParams(), name, None)
+    if default is None and name not in {f.name for f in fields(AnalysisParams)}:
+        raise KeyError(f"unknown parameter {name!r}")
+    if isinstance(default, bool):
+        return text.lower() in {"1", "true", "yes"}
+    if isinstance(default, int):
+        return int(text)
+    if isinstance(default, float) or default is None:
+        return float(text) if "." in text or "e" in text.lower() else int(text)
+    raise ValueError(f"{name} cannot be set from the command line")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m scanassistant.stitching")
+    sub = parser.add_subparsers(dest="command", required=True)
+    run = sub.add_parser(
+        "analyse", help="find neighbours, grid and set-aside views of a folder of views"
+    )
+    run.add_argument("folder", type=Path, help="folder of views (never written to)")
+    run.add_argument(
+        "--work", type=Path, required=True, help="work folder, outside the views folder"
+    )
+    run.add_argument(
+        "--workers", type=int, default=None, help="parallel processes (default: from memory)"
+    )
+    run.add_argument("--min-links", type=int, default=None, help="matches needed to link two views")
+    run.add_argument("--no-refine", action="store_true", help="skip the sub-pixel refinement")
+    run.add_argument(
+        "--set", action="append", default=[], metavar="NAME=VALUE", help="any numeric parameter"
+    )
+    run.add_argument("--quiet", action="store_true")
+    args = parser.parse_args(argv)
+
+    changes: dict[str, object] = {"workers": args.workers, "refine": not args.no_refine}
+    if args.min_links is not None:
+        changes["link_min_inliers"] = args.min_links
+    try:
+        for item in args.set:
+            name, _, text = item.partition("=")
+            changes[name] = _parse_value(name, text)
+        params = AnalysisParams(**changes)  # type: ignore[arg-type]
+    except (KeyError, ValueError) as exc:
+        print(f"Error: bad --set: {exc}", file=sys.stderr)
+        return 2
+
+    def show(event: TaskEvent) -> None:
+        if args.quiet:
+            return
+        if isinstance(event, StageStarted):
+            print(f"[{event.stage}] {event.total}", file=sys.stderr, flush=True)
+        elif isinstance(event, Heartbeat):
+            eta = f", about {event.eta_s:.0f}s left" if event.eta_s is not None else ""
+            print(f"[{event.stage}] {event.done}/{event.total}{eta}", file=sys.stderr, flush=True)
+        elif isinstance(event, StageFinished):
+            print(f"[{event.stage}] done in {event.seconds:.0f}s", file=sys.stderr, flush=True)
+        elif isinstance(event, TaskError):
+            print(
+                f"[{event.stage}] error {event.item}: {event.message}", file=sys.stderr, flush=True
+            )
+
+    try:
+        result = analyse(args.folder, args.work, params, on_event=show)
+    except Cancelled:
+        print("Cancelled: the work done is kept; run the same command to resume.", file=sys.stderr)
+        return 130
+    except (OSError, ValueError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+    except Exception as exc:  # noqa: BLE001 - déjà journalisée par l'analyse
+        print(f"Error: {type(exc).__name__}: {exc} (see {args.work}/LOGS)", file=sys.stderr)
+        return 1
+    text = summary_text(result)
+    atomic_write_text(args.work / "summary.txt", text + "\n")
+    print(text)
+    print(f"\nFull result: {args.work / RESULT_FILE}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
