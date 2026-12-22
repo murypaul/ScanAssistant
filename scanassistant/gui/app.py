@@ -7,6 +7,7 @@ import sys
 from PySide6.QtWidgets import QApplication
 
 from scanassistant.app_context import AppContext
+from scanassistant.gui.action_trace import WindowOpenTrace
 from scanassistant.gui.gc_guard import MainThreadGc
 from scanassistant.gui.main_window import MainWindow
 from scanassistant.gui.preview_worker import wait_for_running_workers
@@ -33,6 +34,7 @@ def run_gui(context: AppContext | None = None) -> int:
     apply_theme(app, resolved_context.config.ui.brightness)
 
     window = MainWindow(resolved_context)
+    app.installEventFilter(WindowOpenTrace(resolved_context.camera_trace, window))
     window.show()
 
     return app.exec()

@@ -233,6 +233,7 @@ class MainWindow(QMainWindow):
             shortcuts=self._shortcuts,
             camera_config=context.config.camera,
             persist_camera_config=lambda: save_config(context.config),
+            camera_trace=context.camera_trace,
             positive_finalize_workers=context.config.processing.positive_finalize_workers,
             highlight_clip_pct=context.config.thresholds.highlight_clip_pct,
         )
@@ -241,6 +242,7 @@ class MainWindow(QMainWindow):
             shortcuts=self._shortcuts,
             camera_config=context.config.camera,
             persist_camera_config=lambda: save_config(context.config),
+            camera_trace=context.camera_trace,
             highlight_clip_pct=context.config.thresholds.highlight_clip_pct,
         )
         for screen in (self._full_capture_screen, self._simple_capture_screen):
@@ -254,6 +256,7 @@ class MainWindow(QMainWindow):
         self.positive_review_screen.closed.connect(self._show_project)
 
         self._stack = QStackedWidget()
+        self._stack.currentChanged.connect(self._trace_screen)
         self._stack.addWidget(self.home_screen)
         self._stack.addWidget(self.project_screen)
         self._stack.addWidget(self._full_capture_screen)
@@ -659,6 +662,10 @@ class MainWindow(QMainWindow):
         path = QFileDialog.getExistingDirectory(self, t("home.open_campaign"))
         if path:
             self._open_project(Path(path))
+
+    def _trace_screen(self, _index: int) -> None:
+        screen = self._stack.currentWidget()
+        self.context.camera_trace.action(f"screen opened {type(screen).__name__}")
 
     def _open_project(self, root: Path) -> None:
         if self.capture_screen.session is not None:

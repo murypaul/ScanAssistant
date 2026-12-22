@@ -30,6 +30,7 @@ class LiveViewStats:
         self._unreadable = 0
         self._failed = 0
         self._max_gap = 0.0
+        self._max_read = 0.0
         self._sizes: list[int] = []
         self._max_identical_run = 1
 
@@ -56,6 +57,10 @@ class LiveViewStats:
         else:
             self._identical_run = 1
         self._last_crc = crc if size else None
+
+    def record_duration(self, seconds: float) -> None:
+        """How long one read took, whatever its result."""
+        self._max_read = max(self._max_read, seconds)
 
     def record_unreadable(self, size: int) -> None:
         """A payload the camera returned but that cannot be decoded."""
@@ -86,7 +91,7 @@ class LiveViewStats:
         median = int(statistics.median(self._sizes)) if self._sizes else 0
         line = (
             f"{label} ({now - start:.0f} s): reads={self._reads} frames={self._frames} "
-            f"max_gap={self._max_gap:.2f} s median_jpeg={median} B "
+            f"max_gap={self._max_gap:.2f} s max_read={self._max_read:.2f} s median_jpeg={median} B "
             f"max_identical_jpegs={self._max_identical_run} "
             f"empty_or_unreadable={self._unreadable} failed={self._failed}"
         )

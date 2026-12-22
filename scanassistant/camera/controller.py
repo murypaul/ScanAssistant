@@ -17,7 +17,9 @@ from __future__ import annotations
 import queue as queue_module
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
+from dataclasses import dataclass
 from enum import Enum, auto
 from pathlib import Path
 
@@ -39,6 +41,7 @@ from scanassistant.camera.errors import (
     CameraNotFoundError,
 )
 from scanassistant.camera.live_stats import LiveViewStats
+from scanassistant.camera.trace import CameraTrace, outcome_of
 from scanassistant.journal.techlog import get_logger
 
 # Backoff before each retry of `start_live_view()` after a transient PTP
@@ -80,9 +83,7 @@ _TRIGGER_RETRY_DELAYS_S: tuple[float | None, ...] = (0.5, 1.0, 2.0, None)
 # `_download_after_trigger()`'s own wait to happen to be long enough.
 _LIVE_VIEW_RESTART_DELAY_S = 1.5
 
-_IDLE_POLL_INTERVAL_S = 0.05  # while connected but live view is off
 _LIVE_VIEW_POLL_INTERVAL_S = 0.01  # while live view is on, between frame attempts
-_IDLE_WAKEUP_S = 1.0  # while connected and idle, between housekeeping checks
 
 # How long a run of consecutive frame-read failures is tolerated before
 # actually disconnecting. Confirmed on the real D750: the read right after
@@ -126,8 +127,24 @@ _POST_TRIGGER_QUIET_S = 20.0
 _PRESENCE_PROBE_INTERVAL_S = 0.25  # between USB presence checks during a recovery pause
 _CRASH_BACKOFF_S = 0.05  # pause after an unexpected exception, never a busy loop
 
-# Camera battery reading: on connection, then every this many seconds.
-_BATTERY_LOG_INTERVAL_S = 300.0
+# Pause before the next read after an unreadable frame: asking again at once
+# only adds load on a busy camera. Grows with each unreadable frame in a row.
+_UNREADABLE_PAUSES_S: tuple[float, ...] = (0.1, 0.2, 0.35, 0.5)
+
+_BUS_PROBE_INTERVAL_S = 0.5  # USB presence checks after a failure, until the camera is back
+_FAILURE_WINDOW_S = 60.0  # how far back the failure summary counts
+
+
+@dataclass
+class _Failure:
+    """One failure of the camera link, open until the camera answers again."""
+
+    at: float
+    disconnected: bool = False
+    absent_since: float | None = None
+    absent_s: float = 0.0
+    seen_absent: bool = False
+    attempts: int = 0
 
 
 class _Command(Enum):
@@ -154,8 +171,25 @@ class CameraController:
         on_error: Callable[[CameraError], None] | None = None,
         on_live_view_recovery: Callable[[int, int, str], None] | None = None,
         on_live_view_stopped: Callable[[str], None] | None = None,
+        trace: CameraTrace | None = None,
     ) -> None:
         self._backend = backend
+        if trace is None:
+            trace = getattr(backend, "trace", None) or CameraTrace()
+        self._trace = trace
+        # What the camera is believed to be doing, to skip commands that would
+        # change nothing. `None`: unknown (error, fault), so send the command.
+        self._view_open: bool | None = None
+        self._zoom_active: int | None = None
+        self._next_read_at = 0.0
+        self._unreadable_in_a_row = 0
+        # For the failure summary.
+        self._operation = "none"
+        self._failure: _Failure | None = None
+        self._last_good_frame_at: float | None = None
+        self._unreadable_times: deque[float] = deque(maxlen=1000)
+        self._recovery_times: deque[float] = deque(maxlen=100)
+        self._next_bus_probe_at = 0.0
         self._capture_target = capture_target
         self._on_connected = on_connected
         self._on_disconnected = on_disconnected
@@ -180,7 +214,6 @@ class CameraController:
         self._last_recovery_at = 0.0
         self._last_trigger_done_at = float("-inf")
         self._stats = LiveViewStats()
-        self._next_battery_log_at = 0.0
         self._last_error_signature: tuple[str, tuple[tuple[str, object], ...]] | None = None
         self._download_folder_lock = threading.Lock()
         self._download_folder: Path | None = None
@@ -212,9 +245,8 @@ class CameraController:
         # for) — `_zoom_level_pending` keeps a fast scroll from piling up
         # redundant queue entries once one is already in flight. Matters
         # more here than it first looks: each of these is a real PTP round
-        # trip (get_config + set_config), slow enough over USB2 to
-        # noticeably stall live view frame delivery if several pile up
-        # back-to-back.
+        # trip, slow enough over USB2 to noticeably stall live view frame
+        # delivery if several pile up back-to-back.
         with self._zoom_level_lock:
             self._zoom_level_requested = level
             if self._zoom_level_pending:
@@ -257,18 +289,21 @@ class CameraController:
             while True:
                 if live_view_active:
                     timeout: float | None = _LIVE_VIEW_POLL_INTERVAL_S
+                elif self._failure is not None:
+                    timeout = _BUS_PROBE_INTERVAL_S  # watching for the camera to come back
                 else:
-                    # Wakes up now and then while connected: the battery reading is due.
-                    timeout = _IDLE_WAKEUP_S if self._connected else None
+                    timeout = None
                 try:
                     command = self._commands.get(timeout=timeout)
                 except queue_module.Empty:
                     command = None
+                self._probe_bus_if_due()
 
                 if command is not None:
                     if command is _Command.SHUTDOWN:
                         return
                     live_view_active = self._handle_command(command, live_view_active)
+                    self._operation = "none"
                     continue
 
                 if live_view_active:
@@ -279,13 +314,11 @@ class CameraController:
                         # loop iteration that sits outside it, and a bug
                         # here must not be able to kill this thread either.
                         live_view_active = self._handle_read_crash(exc)
+                    self._operation = "none"
                     self._log_stats_if_due()
-                else:
-                    time.sleep(_IDLE_POLL_INTERVAL_S)
-                self._log_battery_if_due()
         finally:
             if self._connected:
-                self._safe_disconnect()
+                self._safe_disconnect(failed=False)
 
     def _handle_command(self, command: _Command, live_view_active: bool) -> bool:
         try:
@@ -293,23 +326,29 @@ class CameraController:
                 self._handle_connect()
                 return live_view_active
             if command is _Command.DISCONNECT:
-                self._safe_disconnect()
+                self._trace.note("disconnect requested")
+                self._safe_disconnect(failed=False)
                 return False
             if command is _Command.START_LIVE_VIEW:
+                if live_view_active and self._view_open and self._recovery_restart_at is None:
+                    return True  # already open and delivering: nothing to ask the camera
                 self._reset_live_view_faults()
                 return self._handle_start_live_view()
             if command is _Command.STOP_LIVE_VIEW:
                 if live_view_active:
                     self._log_stats_summary()
-                    self._safe_call(self._backend.stop_live_view)
+                    if self._view_open is not False:
+                        self._close_live_view()
                 self._reset_live_view_faults()
                 return False
             if command is _Command.SET_LIVE_VIEW_ZOOM:
                 with self._zoom_level_lock:
                     level = self._zoom_level_requested
                     self._zoom_level_pending = False
-                if self._connected:
-                    self._safe_call(lambda: self._backend.set_live_view_zoom_level(level))
+                if self._connected and level != self._zoom_active:
+                    self._operation = "live view zoom"
+                    taken = self._safe_call(lambda: self._backend.set_live_view_zoom_level(level))
+                    self._zoom_active = None if taken is False else level
                 return live_view_active
             if command is _Command.TRIGGER_CAPTURE:
                 return self._handle_trigger(live_view_active)
@@ -332,7 +371,11 @@ class CameraController:
         # far more common in practice than the camera being genuinely
         # absent — retrying here is what used to require the operator to
         # notice the error and click Capture ▸ Release camera themselves.
+        self._operation = "connect"
         for delay in _CONNECT_RETRY_DELAYS_S:
+            if self._failure is not None:
+                self._failure.attempts += 1
+                self._probe_bus()
             try:
                 self._backend.connect()
             except CameraBusyError:
@@ -355,6 +398,10 @@ class CameraController:
                 continue
             self._connected = True
             self._last_error_signature = None
+            self._view_open = None
+            self._zoom_active = None
+            self._probe_bus()
+            self._end_failure()
             self._confirm_capture_target()
             if self._on_connected is not None:
                 self._on_connected()
@@ -391,9 +438,13 @@ class CameraController:
         if not self._connected:
             self._emit_error(CODE_NOT_DETECTED, {})
             return False
+        self._operation = "live view start"
+        self._zoom_active = None
         for delay in _LIVE_VIEW_RETRY_DELAYS_S:
             try:
                 self._backend.start_live_view()
+                self._view_open = True
+                self._reset_read_pause()
                 self._last_frame_at = 0.0
                 self._stats.start(time.monotonic())
                 return True
@@ -419,6 +470,7 @@ class CameraController:
         if not self._connected:
             self._emit_error(CODE_NOT_DETECTED, {})
             return live_view_active
+        self._operation = "trigger capture"
         for delay in _TRIGGER_RETRY_DELAYS_S:
             try:
                 self._backend.trigger_capture()
@@ -439,7 +491,7 @@ class CameraController:
             if live_view_active:
                 time.sleep(_LIVE_VIEW_RESTART_DELAY_S)
                 self._log_stats_summary()
-                self._safe_call(self._backend.stop_live_view)
+                self._close_live_view()
                 return self._handle_start_live_view()
             return live_view_active
         finally:
@@ -489,17 +541,24 @@ class CameraController:
         with self._fps_lock:
             fps = self._fps
         interval = 0.0 if fps is None else 1.0 / fps
-        if now - self._last_frame_at < interval:
+        if now - self._last_frame_at < interval or now < self._next_read_at:
             return True
+        self._operation = "frame read"
         try:
-            frame = self._backend.read_preview_frame()
+            frame = self._timed_read()
         except CameraFrameError as exc:
             # The link is fine, this one payload is not: skipped, the last
             # image stays displayed, the operator is told nothing.
             self._stats.record_unreadable(exc.size)
-            return self._note_unreadable(time.monotonic(), str(exc))
+            self._view_open = None
+            now = time.monotonic()
+            self._unreadable_times.append(now)
+            active = self._note_unreadable(now, str(exc))
+            self._pause_after_unreadable(now)
+            return active
         except CameraIOError as exc:
             self._stats.record_failure()
+            self._view_open = None
             self._emit_error(CODE_LIVE_VIEW_FAILED, {"reason": str(exc)})
             now = time.monotonic()
             if self._read_failures_since is None:
@@ -520,6 +579,7 @@ class CameraController:
                 self._safe_disconnect()
                 return False
             return True
+        self._view_open = True
         self._read_failures_since = None
         self._last_error_signature = None
         self._last_frame_at = time.monotonic()
@@ -528,10 +588,53 @@ class CameraController:
             self._on_frame(frame)
         return True
 
+    def _timed_read(self) -> LiveViewFrame:
+        """One live view read, its duration and result kept for the logs."""
+        started = time.monotonic()
+        outcome = "ok"
+        try:
+            return self._backend.read_preview_frame()
+        except CameraFrameError:
+            outcome = "unreadable"
+            raise
+        except Exception as exc:
+            outcome = outcome_of(exc)
+            raise
+        finally:
+            duration = time.monotonic() - started
+            self._stats.record_duration(duration)
+            self._trace.frame(duration * 1000, outcome)
+
+    def _pause_after_unreadable(self, now: float) -> None:
+        """Delays the next read, without blocking the command queue and never
+        past the moment the automatic recovery is due."""
+        index = min(self._unreadable_in_a_row, len(_UNREADABLE_PAUSES_S) - 1)
+        self._unreadable_in_a_row += 1
+        resume_at = now + _UNREADABLE_PAUSES_S[index]
+        if self._unreadable_since is not None:
+            recovery_due = self._unreadable_since + _UNREADABLE_RECOVERY_AFTER_S
+            if now < recovery_due:
+                resume_at = min(resume_at, recovery_due)
+        self._next_read_at = resume_at
+
+    def _reset_read_pause(self) -> None:
+        self._next_read_at = 0.0
+        self._unreadable_in_a_row = 0
+
+    def _close_live_view(self) -> None:
+        previous, self._operation = self._operation, "live view stop"
+        taken = self._safe_call(self._backend.stop_live_view)
+        self._operation = previous
+        self._view_open = None if taken is False else False
+        self._zoom_active = None
+
     # --- live view fault handling
 
     def _note_valid_frame(self, now: float, frame: LiveViewFrame) -> None:
         self._stats.record_frame(now, size=frame.source_size, crc=frame.source_crc)
+        self._last_good_frame_at = now
+        self._reset_read_pause()
+        self._end_failure()
         self._unreadable_since = None
         self._crash_logged = False
         if self._recovery_awaiting_frame:
@@ -545,6 +648,7 @@ class CameraController:
         a run of unreadable frames: recovery first, a clean stop last. The
         traceback is logged once per run."""
         self._stats.record_failure()
+        self._view_open = None
         if not self._crash_logged:
             self._crash_logged = True
             get_logger().error("live view frame read crashed unexpectedly", exc_info=exc)
@@ -577,7 +681,8 @@ class CameraController:
             reason,
         )
         self._log_stats_summary()
-        self._safe_call(self._backend.stop_live_view)
+        self._close_live_view()
+        self._recovery_times.append(now)
         self._recovery_attempts = attempt
         self._recovery_awaiting_frame = True
         self._last_recovery_at = now
@@ -628,7 +733,7 @@ class CameraController:
             reason,
         )
         self._log_stats_summary()
-        self._safe_call(self._backend.stop_live_view)
+        self._close_live_view()
         self._reset_live_view_faults()
         self._emit_error(CODE_LIVE_VIEW_FAILED, {"stopped": True, "reason": reason})
         self._notify_stopped(reason)
@@ -647,6 +752,83 @@ class CameraController:
         self._recovery_restart_at = None
         self._last_recovery_at = 0.0
         self._read_failures_since = None
+        self._reset_read_pause()
+
+    # --- failure record
+
+    def _note_failure(self, reason: str) -> None:
+        """Writes what led to a failure, once until the camera answers again.
+        Facts only: the log does not say why the camera stopped answering."""
+        if self._failure is not None:
+            return
+        now = time.monotonic()
+        self._failure = _Failure(at=now)
+        self._next_bus_probe_at = now + _BUS_PROBE_INTERVAL_S
+        try:
+            present = self._probe_bus()
+            since = now - _FAILURE_WINDOW_S
+            frame_at = self._last_good_frame_at
+            action_age = self._trace.seconds_since_action()
+            get_logger().warning(
+                "camera failure summary: reason=%s; operation=%s; last good frame %s; "
+                "last %.0f s: unreadable frames=%d, automatic recoveries=%d; "
+                "last interface action %s; on USB bus=%s",
+                reason,
+                self._operation,
+                "none" if frame_at is None else f"{now - frame_at:.1f} s ago",
+                _FAILURE_WINDOW_S,
+                sum(1 for at in self._unreadable_times if at >= since),
+                sum(1 for at in self._recovery_times if at >= since),
+                "none" if action_age is None else f"{action_age:.1f} s ago",
+                "yes" if present else "no",
+            )
+        except Exception:  # a logging fault must not reach the camera handling
+            get_logger().warning("could not write the camera failure summary", exc_info=True)
+        self._trace.dump(reason)
+
+    def _probe_bus(self) -> bool:
+        """USB presence (no camera traffic), kept in the open failure record.
+        `True` whenever it cannot tell."""
+        probe = getattr(self._backend, "camera_present", None)
+        try:
+            present = probe is None or bool(probe())
+        except Exception:
+            get_logger().warning("camera presence probe failed", exc_info=True)
+            return True
+        failure = self._failure
+        if failure is not None:
+            now = time.monotonic()
+            if not present and failure.absent_since is None:
+                failure.absent_since = now
+                failure.seen_absent = True
+            elif present and failure.absent_since is not None:
+                failure.absent_s += now - failure.absent_since
+                failure.absent_since = None
+        return present
+
+    def _probe_bus_if_due(self) -> None:
+        if self._failure is not None and time.monotonic() >= self._next_bus_probe_at:
+            self._next_bus_probe_at = time.monotonic() + _BUS_PROBE_INTERVAL_S
+            self._probe_bus()
+
+    def _end_failure(self) -> None:
+        """The camera answers again. Worth a line only when the link was
+        dropped or the camera left the bus."""
+        failure, self._failure = self._failure, None
+        if failure is None or not (failure.disconnected or failure.seen_absent):
+            return
+        now = time.monotonic()
+        absent_s = failure.absent_s
+        if failure.absent_since is not None:
+            absent_s += now - failure.absent_since
+        get_logger().info(
+            "camera back: %.1f s after the failure, %d connect attempt(s), %s",
+            now - failure.at,
+            failure.attempts,
+            f"off the USB bus for {absent_s:.1f} s"
+            if failure.seen_absent
+            else "never seen off the USB bus",
+        )
 
     # --- instrumentation
 
@@ -659,12 +841,7 @@ class CameraController:
         if line is not None:
             get_logger().info(line)
 
-    def _log_battery_if_due(self) -> None:
-        if self._connected and time.monotonic() >= self._next_battery_log_at:
-            self._log_battery()
-
     def _log_battery(self) -> None:
-        self._next_battery_log_at = time.monotonic() + _BATTERY_LOG_INTERVAL_S
         try:
             level = self._backend.read_battery_level()
         except Exception:  # best-effort: a reading must never disturb the camera thread
@@ -673,15 +850,30 @@ class CameraController:
         if level is not None:
             get_logger().info("camera battery level: %s", level)
 
-    def _safe_disconnect(self) -> None:
+    def _safe_disconnect(self, *, failed: bool = True) -> None:
+        """`failed` is False for a requested disconnection, which is not an incident."""
+        if failed:
+            if self._failure is None:
+                self._note_failure("camera disconnected")
+            elif not self._failure.disconnected:
+                present = self._probe_bus()
+                get_logger().warning(
+                    "camera link dropped %.1f s after the failure; on USB bus=%s",
+                    time.monotonic() - self._failure.at,
+                    "yes" if present else "no",
+                )
+            if self._failure is not None:
+                self._failure.disconnected = True
         self._safe_call(self._backend.disconnect)
         self._connected = False
+        self._view_open = None
+        self._zoom_active = None
         self._reset_live_view_faults()
-        self._next_battery_log_at = 0.0
         if self._on_disconnected is not None:
             self._on_disconnected()
 
-    def _safe_call(self, action: Callable[[], None]) -> None:
+    def _safe_call(self, action: Callable[[], object]) -> object:
+        """Returns what `action` returns, `False` when it raised."""
         # Every caller here is inherently best-effort cleanup (stopping live
         # view or disconnecting while the device may already be gone) —
         # broad `Exception`, not just this app's own `CameraIOError`: a raw
@@ -689,11 +881,17 @@ class CameraController:
         # narrower catch and propagate out of `_run()`'s own `finally`,
         # permanently killing the whole camera thread on a real device.
         try:
-            action()
+            return action()
         except Exception:
             get_logger().warning("camera backend call failed during cleanup", exc_info=True)
+            return False
 
     def _emit_error(self, code: str, details: dict[str, object]) -> None:
+        if code != CODE_NOT_RAW_ONLY:
+            self._view_open = None
+            self._zoom_active = None
+        if code == CODE_LIVE_VIEW_FAILED:
+            self._note_failure(f"{code}: {details.get('reason', '')}")
         # Deduplicated against the last one reported: the periodic
         # auto-reconnect poll (`gui.screens.capture`'s own
         # `_camera_reconnect_timer`) keeps calling `connect()` on a screen

@@ -441,6 +441,7 @@ class LiveViewWidget(QWidget):
     closeRequested = Signal()  # × button — panel hidden until View menu / shortcut
     # Dragged to a new spot or stretched to a new size, already stored in `camera_config`.
     positionChanged = Signal()
+    stretched = Signal()  # resized by an edge, once the drag ends
     guideToggled = Signal(bool)  # centering symbol shown/hidden, already stored in `camera_config`
     gainChanged = Signal(int)  # display-only brightening step (see `GAIN_STEPS`)
     focusZoomToggled = Signal(bool)  # camera-side 100% zoom requested / released
@@ -927,6 +928,7 @@ class LiveViewWidget(QWidget):
             self._resize_start_global = None
             self._resize_start_geometry = None
             self._store_geometry()
+            self.stretched.emit()
             event.accept()
             return
         super().mouseReleaseEvent(event)
