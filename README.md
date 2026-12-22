@@ -36,9 +36,11 @@ flat objects) run by a single operator over long, interruptible sessions.
   isn't or that need a manual touch — the archival master files always keep
   the full framed negative.
 - **Master mode for objects** — for coins and other flat objects: 16-bit
-  TIFF and full-size JPEG master with no inversion, a square frame carried
-  over from one image to the next, and an optional obverse + reverse view
+  TIFF and full-size JPEG master with no inversion, a square frame centred
+  on the coin, a Check frames screen, and an optional obverse + reverse view
   per idno.
+- **Verified copy** — copy a campaign to a disk, with every file read back
+  and compared.
 - **Metadata** — EXIF preserved, IPTC/XMP written from campaign settings,
   ICC profiles embedded.
 - **Keyboard-first capture mode** — every action during capture (accept,
@@ -48,7 +50,7 @@ flat objects) run by a single operator over long, interruptible sessions.
   full disks and inaccessible folders without losing a file, resolves name
   conflicts interactively instead of overwriting anything.
 - **Tethered capture** (optional, off by default) — remote shutter trigger
-  and a live view vignette (with an optional centering symbol) for cameras
+  and a live view vignette (with optional framing marks) for cameras
   whose own screen turns off over USB (Nikon D750 first); each shot downloads straight into the watched
   folder over the same connection, then follows the same path as any
   other file.
@@ -202,8 +204,10 @@ et interruptibles.
   gardent toujours le négatif entier.
 - **Mode master pour les objets** — pour les monnaies et autres objets à
   plat : TIFF 16 bits et JPEG maître pleine taille sans inversion, cadre
-  carré repris d'une image à l'autre, et vue avers + revers facultative
-  par idno.
+  carré centré sur la monnaie, écran Check frames, et vue avers + revers
+  facultative par idno.
+- **Copie vérifiée** — copie d'une campagne vers un disque, chaque fichier
+  étant relu et comparé.
 - **Métadonnées** — EXIF conservé, IPTC/XMP écrits à partir des réglages
   de campagne, profils ICC intégrés.
 - **Mode capture tout au clavier** — chaque action pendant la capture
@@ -213,7 +217,7 @@ et interruptibles.
   dossier devenu inaccessible sans perte de fichier, conflits de noms
   résolus au cas par cas plutôt qu'un écrasement silencieux.
 - **Capture tethered** (optionnel, désactivé par défaut) — déclenchement à
-  distance et vignette de live view (symbole de centrage facultatif) pour les appareils qui éteignent leur
+  distance et vignette de live view (repères de cadrage facultatifs) pour les appareils qui éteignent leur
   propre écran en USB (Nikon D750 en premier lieu) ; chaque prise est
   téléchargée directement dans le dossier surveillé sur cette même
   connexion, puis suit le même chemin que tout autre fichier.

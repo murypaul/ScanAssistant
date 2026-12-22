@@ -1,5 +1,68 @@
 # Changelog
 
+## 1.26.0 — 2026-12-22
+
+### New / Changed
+**Framing (coins, master mode)**
+- The square frame is now placed and centred on the coin at each shot,
+  with a margin of 10 % by default. All faces of a number get the same
+  size. Near the edge of the photo the frame is tightened, down to a 5 %
+  margin. If the coin is not found, the previous frame is kept and the
+  status bar says so; `C` centres the frame on the coin.
+- **Project > Statistics > Recenter all frames** applies this to a campaign
+  already shot (**Margin around the coin (%)**, **Also frames corrected by
+  hand**), also as `python -m scanassistant recenter` (`--force`,
+  `--include-corrected`). Existing frames and obverse + reverse views only
+  change after a recentering. RAW files are never touched.
+- New **Project > Check frames** screen: every coin with its frame,
+  doubtful images first, correction with the mouse or keyboard, and
+  **Frame is right (O)**.
+- The obverse + reverse view blends the background at the seam
+  (**Blend the seam**, on by default); the coins are not touched.
+
+**Project & Campaign**
+- New **Project > Copy campaign to…** (also `python -m scanassistant
+  copy`): copies the campaign to a disk, reads every file back, compares it
+  and writes a report. If the disk is unplugged, plug it back in and run the
+  copy again: it resumes. The campaign itself is not modified.
+
+**Capture (tethered camera)**
+- Live view: `X` or the **+** button shows the centering symbol (new full
+  cross, the default in master mode), with margin lines and the outline of
+  the first face in master mode; `B` brightens the display only; `Z` or
+  **100%** zooms the camera; the small view can be stretched. Enlarging it
+  no longer zooms the camera, and the zoom is kept after a shot.
+- The camera's dials and menus can be used as soon as live view is closed
+  (`L`), without unplugging.
+- New setting **Rotate photos 180° like the live view** (off by default).
+- A downloaded photo never overwrites one still waiting in the watched
+  folder.
+
+**Interface**
+- Menus show the keys; unavailable entries are greyed out. `F1` lists the
+  shortcuts in a table.
+- Operations that cannot run together (capture, recentering, Check frames,
+  copy...) are refused with a message.
+
+### Bug Fixes
+- An unreadable live view image no longer freezes or stops the live view.
+- A camera switched off, unplugged or no longer answering is noticed within
+  seconds and reconnected without restarting the app; the live view comes
+  back if it was open.
+- An unexpected camera error is shown and retried instead of stopping camera
+  handling.
+- A damaged value in `config.json` no longer prevents startup: it returns to
+  its default and the original is kept as `config.json.invalid.bak`.
+  `config.json` stays readable by 1.25.0.
+
+### Performance
+- Far fewer commands are sent to the camera, and the technical log records
+  them, with the last operations when the camera is lost.
+
+### Documentation
+- The user guides cover the coin campaign, changing the exposure during a
+  session, and a slower first photo when the memory card is full.
+
 ## 1.25.0 — 2026-12-19
 
 ### New / Changed

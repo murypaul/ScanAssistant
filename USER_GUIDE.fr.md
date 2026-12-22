@@ -104,6 +104,10 @@ pendant une capture.
 
 ## Mode capture
 
+Les menus affichent les touches ; les entrées indisponibles sont grisées.
+Les opérations incompatibles (capture, recentrage, Check frames, copie) sont
+refusées avec un message.
+
 Utilisable en plein écran, une image à la fois :
 
 ```
@@ -233,7 +237,7 @@ sidecar du RAW.
 ## Mode master (objets, monnaies)
 
 Pour des objets photographiés à plat, comme les monnaies et les médailles,
-pas pour des négatifs. Rien n'est inversé et aucun cadre n'est détecté.
+pas pour des négatifs. Rien n'est inversé ; le cadre carré suit la monnaie.
 Chaque image donne un TIFF 16 bits (sans compression), un JPEG maître pleine
 taille (4:4:4, courbe sRGB exacte) et aucun positif.
 
@@ -253,16 +257,21 @@ taille (4:4:4, courbe sRGB exacte) et aucun positif.
    suivante. Facultatif : appuyer sur **Chart** avant la première photo pour
    photographier une charte de couleurs.
 
-**Cadre carré.** Chaque image démarre avec le cadre de la précédente ;
-rien n'est détecté. Ne l'ajuster que si la monnaie a bougé : les flèches le
-déplacent d'1 pixel d'aperçu (Maj : 10), `+` / `-` le redimensionnent, et on
-peut le glisser, lui ou ses bords. Il reste toujours carré. `C` remet le
-carré initial, centré. La rotation
-du cadre (Ctrl+flèches) est inactive ; `V` fait toujours tourner l'image.
+**Cadre carré.** À chaque prise, le cadre est centré sur la monnaie, avec
+une marge de 10 % par défaut. Toutes les faces d'un numéro ont la même
+taille. Quand une monnaie est près du bord de la photo, le cadre est
+resserré, jusqu'à une marge de 5 %. Si la monnaie n'est pas trouvée, le
+cadre précédent est gardé et la barre d'état le dit. Pour ajuster : les
+flèches le déplacent d'1 pixel d'aperçu (Maj : 10), `+` / `-` le
+redimensionnent, ou le glisser, lui ou ses bords. Il reste toujours carré.
+`C` le centre sur la monnaie. La rotation du cadre (Ctrl+flèches) est
+inactive ; `V` fait toujours tourner l'image.
 
 **Vue avers + revers.** Case cochée, dès que `-001` et `-002` d'un idno sont
 exportés, `ASSEMBLY/{idno}-000.jpg` est écrit : avers à gauche, revers à
-droite, à la même échelle, sans fond ajouté ni rotation. Il est refait
+droite, à la même échelle, sans fond ajouté ni rotation. Avec **Blend the
+seam** (activé par défaut), le fond est harmonisé à la jonction des deux
+faces ; les monnaies ne sont pas touchées. Il est refait
 automatiquement quand une face est rejetée, renommée, refaite ou réexportée.
 La photo de charte s'appelle alors `{idno}-C` (et non `{idno}-000`). Seuls
 `-001` et `-002` sont utilisés. Le fichier garde la relation aux deux faces
@@ -274,6 +283,26 @@ different frame sizes. » Donner le même cadre aux deux faces, puis refaire
 l'une d'elles. Si le fichier ne peut pas être écrit, le bandeau indique
 « The obverse + reverse view of <idno> could not be written: <reason>. The
 two faces are safe. » (les deux faces sont intactes).
+
+**Fin de campagne de monnaies**
+
+1. Arrêter la capture, ouvrir **Project > Statistics**, vérifier **Margin
+   around the coin (%)** et cliquer sur **Recenter all frames**. Nécessaire
+   pour les campagnes faites avant la 1.26.0 : leurs cadres et leurs vues ne
+   changent qu'à ce moment. Les RAW ne sont jamais touchés ; les cadres
+   corrigés à la main sont gardés, sauf si **Also frames corrected by hand**
+   est coché.
+2. Ouvrir **Project > Check frames**. **To check** liste les images
+   douteuses. Entrée ou double-clic en ouvre une : les flèches déplacent le
+   cadre (Maj : ×10), `+` / `-` le redimensionnent pour toutes les faces du
+   numéro, `C` le centre sur la monnaie, `Ctrl+Z` annule, `O` (**Frame is
+   right**) la retire de la liste, Page préc. / Page suiv. changent d'image,
+   Échap revient. Les fichiers sont refaits quand on quitte l'image.
+3. **Project > Copy campaign to…** (voir [Copier une campagne](#copier-une-campagne)).
+
+En ligne de commande : `python -m scanassistant recenter --project <campagne>`
+(`--force` refait tous les fichiers, `--include-corrected` déplace aussi les
+cadres corrigés à la main).
 
 Sur l'écran projet, le cadrage et les exports sont verrouillés dans ce mode.
 Une version antérieure à 1.23.0 refuse d'ouvrir une campagne master.
@@ -300,13 +329,16 @@ actif à la fois.
 | R | Rejeter l'image courante |
 | V | Rotation 90° (cycle 0°→90°→180°→270°) — Maj+V tourne dans l'autre sens |
 | Ctrl+G | Aller à un nom déjà en attente (autocomplétion à la saisie) |
-| C | Recalculer le cadre (relance la détection automatique). En mode master : retour au carré initial |
+| C | Recalculer le cadre (relance la détection automatique). En mode master : centrer le cadre carré sur la monnaie |
 | T | Basculer l'aperçu maître (cadre appliqué) |
 | K | Cycler l'aperçu (négatif → maître), même bascule que T — Maj+K cycle dans l'autre sens |
 | Tab | Pause / reprendre |
 | Espace | Déclencher une capture à distance (appareil tethered uniquement, voir [Capture tethered](#capture-tethered-live-view-et-déclenchement-à-distance) ci-dessous) |
 | L | Activer/désactiver le live view (appareil tethered uniquement) |
-| (aucune) | Afficher/masquer le symbole de centrage du live view (appareil tethered uniquement ; sans touche par défaut, à régler dans Preferences) |
+| H | Afficher/masquer le panneau du live view |
+| X | Afficher/masquer les repères de cadrage du live view (symbole de centrage) |
+| B | Éclaircir le live view (affichage seul) |
+| Z | Zoom 100 % du live view (boîtier) |
 | W | Choisir la balance des blancs sur un point neutre de l'aperçu (cliquer après avoir appuyé sur W) — s'applique au reste de la séance, aperçu et exports ; Échap annule |
 | F11 | Plein écran |
 | Échap | Arrêter la capture (retour à la préparation ; les exports continuent) |
@@ -335,7 +367,7 @@ cours. Retoucher un cadrage plusieurs fois avant de passer à la suite ne
 produit jamais plus qu'un seul export final. En cas d'erreur, glissez le
 cadre en arrière ou appuyez sur `C` pour revenir à la détection
 automatique. En [mode master](#mode-master-objets-monnaies), le cadre reste
-carré et passe d'une image à la suivante ; Ctrl+flèches gauche et droite sont sans effet.
+carré et suit la monnaie ; Ctrl+flèches gauche et droite sont sans effet.
 
 ### Balance des blancs
 
@@ -388,7 +420,7 @@ la grille.
 | Ctrl+Q | Quitter |
 | F5 | Démarrer la capture |
 | Ctrl+F | Rechercher dans le visualiseur CSV |
-| F1 | Cette liste de raccourcis |
+| F1 | Cette liste de raccourcis, en tableau (grisé : inutilisé dans cette campagne) |
 | F11 | Plein écran |
 | Alt+lettre | Ouvrir le menu correspondant |
 
@@ -403,6 +435,15 @@ place, et permet de déclencher au clavier. Elle ne remplace pas le
 chargement du film et le cadrage à la main, et ne pilote à distance ni
 l'exposition, ni l'ISO, ni l'ouverture, ni la mise au point — seuls le
 flux en direct et le déclenchement sont concernés.
+
+**Changer l'exposition pendant une séance**
+
+1. Appuyer sur `L` pour fermer le live view.
+2. Régler le boîtier avec ses molettes et ses menus.
+3. Appuyer sur `L` pour rouvrir le live view.
+
+La première photo après l'allumage du boîtier peut être plus lente quand la
+carte mémoire est pleine.
 
 Le **Nikon D750** est le premier boîtier pris en charge (USB/PTP). Avant
 de connecter l'appareil :
@@ -424,6 +465,8 @@ de connecter l'appareil :
 
 Une fois activé et l'appareil connecté :
 
+- Un téléchargement n'écrase jamais une photo encore en attente dans le
+  dossier surveillé.
 - **`L`** active/désactive la vignette de live view, dans un coin de la
   zone d'aperçu. Elle ne démarre jamais toute seule — l'activer maintient
   le miroir de l'appareil relevé, pensez à la désactiver une fois le
@@ -438,13 +481,23 @@ Une fois activé et l'appareil connecté :
 - Faites glisser le curseur d'opacité de la vignette pour voir au travers
   le dernier aperçu accepté ; cliquez sur la vignette pour l'agrandir et
   utilisez la molette/le glissement de la souris pour zoomer et vous
-  déplacer et vérifier la mise au point de près, cliquez à nouveau (ou
-  sur l'icône de réduction) pour revenir à la petite vignette.
-- **Live view centering symbol** (**File > Preferences > Camera**) dessine
-  une croix, un réticule (centre vide) ou un point au centre du live view,
-  en rouge, jaune, vert, cyan ou blanc (**Symbol**, **Colour**). Désactivé
-  par défaut. Le raccourci **Show/hide the live view centering symbol** n'a
-  pas de touche par défaut : en assigner une dans **Shortcuts**.
+  déplacer, cliquez à nouveau (ou sur l'icône de réduction) pour revenir à
+  la petite vignette. Agrandir ne zoome pas le boîtier : appuyez sur `Z` ou
+  **100%** pour vérifier la mise au point.
+- Faites glisser un bord ou un coin de la petite vignette pour l'étirer.
+- **`X`** ou le bouton **+** affiche le symbole de centrage. **File >
+  Preferences > Camera** règle **Symbol** (**Automatic** : grande croix en
+  mode master, petite croix sinon) et **Colour**. En mode master, des traits
+  de marge en pointillés montrent jusqu'où la monnaie peut approcher du
+  bord, et une fois la première face d'un numéro prise, son contour aide à
+  placer la seconde.
+- **`B`** éclaircit le live view seul (x1 à x8) : la prise et l'alerte de
+  hautes lumières sont inchangées.
+- **Rotate photos 180° like the live view** (même onglet, désactivé par
+  défaut) : en mode master, chaque nouvelle photo démarre tournée de 180°.
+- Une image illisible est ignorée et la dernière reste à l'écran. Le live
+  view repart seul si rien de lisible n'arrive ; s'il s'arrête, le bandeau
+  dit d'appuyer sur `L`.
 - Faites glisser la vignette repliée elle-même pour la repositionner où
   vous voulez sur l'aperçu (un simple clic l'agrandit toujours) — elle
   reste à sa place d'une session à l'autre.
@@ -454,8 +507,10 @@ Une fois activé et l'appareil connecté :
   ingéré comme d'habitude ; le JPEG reste sur la carte, jamais dans le
   dossier surveillé.
 - Si l'appareil est tenu par le gestionnaire de fichiers (gvfs),
-  l'application démonte le volume et réessaie seule. Après une coupure
-  USB, le D750 se reconnecte sans redémarrer l'application.
+  l'application le libère et réessaie seule. Un appareil éteint, débranché
+  ou qui ne répond plus est repéré en quelques secondes et reconnecté sans
+  redémarrer l'application ; le live view revient s'il était ouvert. Aucune
+  prise n'est redéclenchée.
 - Le réglage de fréquence est un plafond, pas une garantie : le live view
   en USB 2.0 plafonne en général autour de 10-20 fps quel que soit le
   réglage choisi ; la vignette affiche la fréquence réellement atteinte à
@@ -601,6 +656,19 @@ nouvelle tentative).
 Le TIFF et le JPEG maîtres ne sont jamais affectés par tout cela — seul le
 positif de lecture change.
 
+## Copier une campagne
+
+**Project > Copy campaign to…** copie la campagne ouverte vers un disque ou
+un dossier, puis relit chaque fichier et le compare à l'original. Cocher les
+dossiers (tous sauf **Rejected** et **Backups** par défaut), choisir
+**Destination (disk or folder)** et cliquer sur **Copy and verify**. Les
+fichiers manquants, différents ou vides sont listés dans un rapport laissé à
+côté de la copie. Si le disque est débranché, le rebrancher et cliquer de
+nouveau sur **Copy and verify** : la copie reprend et vérifie ce qui est
+déjà là. La campagne n'est jamais modifiée. Arrêter la capture avant. En
+ligne de commande :
+`python -m scanassistant copy --project <campagne> --dest <dossier>`.
+
 ## Conflits de noms
 
 Si le nom que l'application s'apprête à attribuer existe déjà sur disque,
@@ -693,7 +761,7 @@ appliquées et enregistrées dès le changement :
   vérification manuelle.
 - **Camera** — active la capture tethered (voir [Capture
   tethered](#capture-tethered-live-view-et-déclenchement-à-distance)
-  ci-dessus) et règle le symbole de centrage du live view. Désactivé par
+  ci-dessus) et règle le symbole de centrage et les rotations du live view. Désactivé par
   défaut ; la capture tethered prend effet au prochain démarrage.
 - **Shortcuts** — tous les raccourcis reconfigurables (voir plus haut),
   avec réinitialisation individuelle ou globale.
@@ -701,7 +769,9 @@ appliquées et enregistrées dès le changement :
 **Export settings…**/**Import settings…**, en bas de cette fenêtre,
 sauvegardent ou rechargent l'ensemble du fichier (raccourcis reconfigurés
 compris) en JSON — pratique pour reporter ses réglages sur une autre
-machine ou garder une sauvegarde avant d'expérimenter. Tout ceci vit aussi
+machine ou garder une sauvegarde avant d'expérimenter. Une valeur invalide
+du fichier revient à son défaut, et l'original est gardé sous
+`config.json.invalid.bak`. Tout ceci vit aussi
 dans un simple fichier JSON géré par l'OS (`platformdirs` — par exemple
 `~/.config/scanassistant/config.json` sous Linux), pour qui préfère
 l'éditer directement.
