@@ -41,6 +41,7 @@ from scanassistant.camera.errors import CODE_NOT_DETECTED as _CODE_NOT_DETECTED
 from scanassistant.camera.errors import CODE_NOT_RAW_ONLY as _CODE_NOT_RAW_ONLY
 from scanassistant.camera.errors import CODE_USB_BUSY as _CODE_USB_BUSY
 from scanassistant.camera.errors import CameraError
+from scanassistant.camera.trace import CameraTrace
 from scanassistant.config import CameraConfig, ThresholdsConfig
 from scanassistant.core.crash_recovery import RecoveryReport, perform_crash_recovery
 from scanassistant.core.errors import IllegalTransitionError, NameConflictError
@@ -390,10 +391,12 @@ class CaptureScreen(QWidget):
         camera_config: CameraConfig | None = None,
         camera_backend: CameraBackend | None = None,
         persist_camera_config: Callable[[], None] | None = None,
+        camera_trace: CameraTrace | None = None,
         positive_finalize_workers: int = 3,
         highlight_clip_pct: float | None = None,
     ) -> None:
         super().__init__(parent)
+        self._camera_trace = camera_trace if camera_trace is not None else CameraTrace()
         self._highlight_clip_pct = (
             ThresholdsConfig().highlight_clip_pct
             if highlight_clip_pct is None
@@ -706,7 +709,7 @@ class CaptureScreen(QWidget):
                 release_gvfs_claim,
             )
 
-            camera_backend = GphotoCameraBackend()
+            camera_backend = GphotoCameraBackend(self._camera_trace)
             self._release_gvfs_claim = release_gvfs_claim
 
         bridge = _CameraBridge(self)
@@ -729,6 +732,7 @@ class CaptureScreen(QWidget):
             on_error=bridge.errorOccurred.emit,
             on_live_view_recovery=bridge.liveViewRecovery.emit,
             on_live_view_stopped=bridge.liveViewStopped.emit,
+            trace=self._camera_trace,
         )
         self._camera_controller.set_live_view_fps(camera_config.live_view_fps)
 
@@ -742,6 +746,17 @@ class CaptureScreen(QWidget):
         self.live_view_widget.closeRequested.connect(self.toggle_live_view_panel_visibility)
         self.live_view_widget.positionChanged.connect(self._on_live_view_position_changed)
         self.live_view_widget.guideToggled.connect(self._on_live_view_position_changed)
+        self.live_view_widget.guideToggled.connect(
+            lambda shown: self._camera_trace.action(
+                f"centering symbol {'shown' if shown else 'hidden'}"
+            )
+        )
+        self.live_view_widget.gainChanged.connect(
+            lambda gain: self._camera_trace.action(f"live view gain x{gain}")
+        )
+        self.live_view_widget.stretched.connect(
+            lambda: self._camera_trace.action("live view stretched")
+        )
         self.live_view_widget.focusZoomToggled.connect(self._on_live_view_focus_zoom_toggled)
         self.live_view_widget.show()
 
@@ -2138,6 +2153,7 @@ class CaptureScreen(QWidget):
         connecting. A no-op if tethered capture isn't enabled."""
         if self._camera_controller is None or self._release_gvfs_claim is None:
             return
+        self._camera_trace.action("release camera")
         self._release_gvfs_claim()
         self._camera_controller.connect()
         self._set_status(t("capture.camera_release_status"))
@@ -2152,7 +2168,9 @@ class CaptureScreen(QWidget):
         "manual only" rule as `toggle_live_view` itself."""
         if self.live_view_widget is None:
             return
-        if self.live_view_widget.isVisible():
+        hiding = self.live_view_widget.isVisible()
+        self._camera_trace.action(f"live view panel {'hidden' if hiding else 'shown'}")
+        if hiding:
             if self._camera_controller is not None and self.live_view_widget.is_live():
                 self._camera_controller.stop_live_view()
                 self.live_view_widget.set_live(False)
@@ -2169,6 +2187,7 @@ class CaptureScreen(QWidget):
         naming, preview, and exports all follow the usual path."""
         if self._camera_controller is None:
             return
+        self._camera_trace.action("shutter requested")
         self._camera_controller.trigger_capture()
 
     def toggle_live_view(self) -> None:
@@ -2178,9 +2197,11 @@ class CaptureScreen(QWidget):
         if self._camera_controller is None or self.live_view_widget is None:
             return
         if self.live_view_widget.is_live():
+            self._camera_trace.action("live view close")
             self._camera_controller.stop_live_view()
             self.live_view_widget.set_live(False)
         else:
+            self._camera_trace.action("live view open")
             self._camera_controller.start_live_view()
 
     def _on_camera_connected(self) -> None:
@@ -2280,12 +2301,14 @@ class CaptureScreen(QWidget):
         if self._persist_camera_config is not None:
             self._persist_camera_config()
 
-    def _on_live_view_expanded_changed(self, _expanded: bool) -> None:
+    def _on_live_view_expanded_changed(self, expanded: bool) -> None:
+        self._camera_trace.action(f"live view {'enlarged' if expanded else 'reduced'}")
         # Enlarging shows the whole image: the camera-side zoom is only
         # requested by the "100%" button of the enlarged live view.
         self._reposition_live_view()
 
     def _on_live_view_focus_zoom_toggled(self, zoomed: bool) -> None:
+        self._camera_trace.action(f"live view 100% {'on' if zoomed else 'off'}")
         if self._camera_controller is not None:
             # Camera-side zoom (real detail, not this app's own digital
             # zoom/pan re-scaling the same pixels) while checking focus —

@@ -74,9 +74,12 @@ class CameraBackend(Protocol):
         error — the caller is expected to retry with backoff."""
         ...
 
-    def stop_live_view(self) -> None: ...
+    def stop_live_view(self) -> bool | None:
+        """Never raises for a camera-side failure; `False` when the camera did
+        not take the request."""
+        ...
 
-    def set_live_view_zoom_level(self, level: int) -> None:
+    def set_live_view_zoom_level(self, level: int) -> bool | None:
         """Best-effort camera-side live view zoom/crop step (the same
         feature a Nikon body's own rear-screen zoom button drives) —
         genuinely more detail to judge focus by, not this app's own
@@ -84,7 +87,8 @@ class CameraBackend(Protocol):
         is unzoomed; higher levels ask for progressively tighter crops, up
         to whatever the body actually offers. Never raises: a body that
         doesn't support a given level, or isn't in live view yet, just
-        keeps showing whatever it last had."""
+        keeps showing whatever it last had. `False` when the level was not
+        applied."""
         ...
 
     def read_preview_frame(self) -> LiveViewFrame:
