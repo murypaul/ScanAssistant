@@ -14,10 +14,15 @@ from __future__ import annotations
 
 import time
 from collections import deque
+from collections.abc import Callable
+from dataclasses import replace
+from functools import lru_cache
 
-from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, QTimer, Signal
+import numpy as np
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
+    QCursor,
     QImage,
     QMouseEvent,
     QPainter,
@@ -41,9 +46,18 @@ from PySide6.QtWidgets import (
 
 from scanassistant.camera.backend import LiveViewFrame
 from scanassistant.config import LIVE_VIEW_FPS_CHOICES, CameraConfig
-from scanassistant.gui.theme import ACCENT, BORDER
+from scanassistant.gui.theme import (
+    ACCENT,
+    ACCENT_WARNING,
+    BORDER,
+    LIVE_VIEW_GUIDE_ALPHA_FULL,
+    LIVE_VIEW_GUIDE_COLORS,
+    LIVE_VIEW_GUIDE_HALO_ALPHA,
+    LIVE_VIEW_GUIDE_HALO_ALPHA_FULL,
+)
 from scanassistant.gui.widgets.slider_field import SliderField
 from scanassistant.i18n import t
+from scanassistant.journal.techlog import get_logger
 
 
 def _floating_text_shadow() -> QGraphicsDropShadowEffect:
@@ -71,23 +85,43 @@ _NO_IMAGE_AFTER_S = 2.0
 _NO_IMAGE_CHECK_INTERVAL_MS = 500
 _NO_IMAGE_COLOR = "#f0b429"
 _MIN_OPACITY_PERCENT = 15
-_GUIDE_COLORS = {
-    "red": QColor("#ff2a2a"),
-    "yellow": QColor("#ffe83a"),
-    "green": QColor("#3aff5c"),
-    "cyan": QColor("#3af0ff"),
-    "white": QColor("#ffffff"),
-}
-_GUIDE_HALO = QColor(0, 0, 0, 170)
 _GUIDE_RETICLE_GAP = 5  # px left empty around the centre of the reticle
 _GUIDE_RETICLE_MIN_ARM = 14
 _GUIDE_DOT_RADIUS = 3
+# Software-only brightening of the displayed live view: multiples of the
+# light (about one stop per doubling), never sent to the camera.
+GAIN_STEPS: tuple[int, ...] = (1, 2, 4, 8)
+_GAIN_GAMMA = 2.2
+# Stretching the vignette by its edges.
+_RESIZE_MARGIN_PX = 6
+_MIN_WIDTH_FRACTION = 0.15
+_MIN_VIGNETTE_WIDTH_PX = 240
+
+
+def _overlay_button_style(color: str) -> str:
+    return (
+        f"QPushButton {{ background: rgba(0, 0, 0, 120); border: 1px solid transparent;"
+        f" border-radius: 4px; color: {color}; font-weight: bold; font-size: 10pt;"
+        " padding: 0 7px; }"
+        f" QPushButton:hover {{ color: {ACCENT}; }}"
+        f" QPushButton:checked {{ color: {ACCENT_WARNING}; border-color: {ACCENT_WARNING}; }}"
+    )
+
+
+def _guide_color(color_name: str, alpha: int = 255) -> QColor:
+    color = QColor(LIVE_VIEW_GUIDE_COLORS.get(color_name, LIVE_VIEW_GUIDE_COLORS["red"]))
+    color.setAlpha(alpha)
+    return color
 
 
 def _draw_guide(painter: QPainter, rect: QRectF, symbol: str, color_name: str) -> None:
-    """Centering symbol at the middle of `rect`: 1 px lines over a dark halo,
-    readable on bright and dark images alike. Lines sit on the centre pixel."""
-    color = _GUIDE_COLORS.get(color_name, _GUIDE_COLORS["red"])
+    """Centering symbol at the middle of `rect` (the displayed image): 1 px
+    lines over a dark halo, readable on bright and dark images alike. Lines
+    sit on the centre pixel. `full`: two light semi-transparent lines over
+    the whole height and width, to square a subject up."""
+    full = symbol == "full"
+    color = _guide_color(color_name, LIVE_VIEW_GUIDE_ALPHA_FULL if full else 255)
+    halo = QColor(0, 0, 0, LIVE_VIEW_GUIDE_HALO_ALPHA_FULL if full else LIVE_VIEW_GUIDE_HALO_ALPHA)
     cx = int(rect.center().x())
     cy = int(rect.center().y())
     left, right = int(rect.left()), int(rect.right())
@@ -97,7 +131,7 @@ def _draw_guide(painter: QPainter, rect: QRectF, symbol: str, color_name: str) -
     if symbol == "dot":
         centre = QPoint(cx, cy)
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(_GUIDE_HALO)
+        painter.setBrush(halo)
         painter.drawEllipse(centre, _GUIDE_DOT_RADIUS + 2, _GUIDE_DOT_RADIUS + 2)
         painter.setBrush(color)
         painter.drawEllipse(centre, _GUIDE_DOT_RADIUS, _GUIDE_DOT_RADIUS)
@@ -113,11 +147,49 @@ def _draw_guide(painter: QPainter, rect: QRectF, symbol: str, color_name: str) -
             ]
         else:
             segments = [(left, cy, right, cy), (cx, top, cx, bottom)]
-        for pen in (QPen(_GUIDE_HALO, 3), QPen(color, 1)):
+        for pen in (QPen(halo, 3), QPen(color, 1)):
             painter.setPen(pen)
             for x1, y1, x2, y2 in segments:
                 painter.drawLine(x1, y1, x2, y2)
     painter.restore()
+
+
+def resolve_guide_symbol(symbol: str, *, master: bool) -> str:
+    """`auto` is the full cross in master mode and the plain cross otherwise."""
+    if symbol == "auto":
+        return "full" if master else "cross"
+    return symbol
+
+
+@lru_cache(maxsize=len(GAIN_STEPS))
+def _gain_lut(gain: int) -> np.ndarray:
+    """Maps 8-bit values to the same picture lit `gain` times as strongly:
+    the multiplication is done on linear light, not on the encoded values."""
+    x = np.arange(256, dtype=np.float64) / 255.0
+    y = np.minimum(1.0, (x**_GAIN_GAMMA) * gain) ** (1.0 / _GAIN_GAMMA)
+    return np.rint(y * 255.0).astype(np.uint8)
+
+
+def brighten_rgb(rgb_bytes: bytes, gain: int) -> bytes:
+    """`rgb_bytes` brightened `gain` times (see `_gain_lut`); `gain` 1 returns it as is."""
+    if gain <= 1:
+        return rgb_bytes
+    lut = _gain_lut(gain)
+    return lut[np.frombuffer(rgb_bytes, dtype=np.uint8)].tobytes()
+
+
+def image_rect_in(target: QRectF, image_width: int, image_height: int) -> QRectF:
+    """Largest rectangle of the image's aspect ratio centred in `target`."""
+    if image_width <= 0 or image_height <= 0:
+        return QRectF(target)
+    scale = min(target.width() / image_width, target.height() / image_height)
+    width, height = image_width * scale, image_height * scale
+    return QRectF(
+        target.x() + (target.width() - width) / 2,
+        target.y() + (target.height() - height) / 2,
+        width,
+        height,
+    )
 
 
 def image_from_live_view_frame(frame: LiveViewFrame) -> QImage:
@@ -163,12 +235,18 @@ class _LiveViewStage(QWidget):
     panelDragMoved = Signal(QPointF)  # delta from the press point, global pixels
     panelDragFinished = Signal()
 
-    def __init__(self, parent: QWidget | None = None, guide: CameraConfig | None = None) -> None:
+    def __init__(
+        self,
+        parent: QWidget | None = None,
+        guide: CameraConfig | None = None,
+        is_master: Callable[[], bool] | None = None,
+    ) -> None:
         super().__init__(parent)
         self._pixmap: QPixmap | None = None
         # Read at each paint (three attribute reads): a change made in
         # Preferences or by the shortcut shows without any further wiring.
         self._guide = guide
+        self._is_master = is_master
         self.expanded = False
         self._zoom = 1.0
         self._pan = QPointF(0.5, 0.5)  # normalized center of the visible crop
@@ -305,34 +383,48 @@ class _LiveViewStage(QWidget):
             self.zoom_out()
         event.accept()
 
+    def image_rect(self) -> QRectF:
+        """Where the image really sits on the stage (letterboxed: the stage
+        is not always of the image's aspect ratio)."""
+        target = QRectF(self.rect())
+        if self._pixmap is None or self._pixmap.isNull():
+            return target
+        return image_rect_in(target, self._pixmap.width(), self._pixmap.height())
+
+    def guide_symbol(self) -> str:
+        """The style actually drawn (`auto` resolved)."""
+        guide = self._guide
+        if guide is None:
+            return "cross"
+        master = False
+        if self._is_master is not None:
+            try:
+                master = bool(self._is_master())
+            except Exception:  # a failing mode probe only costs the default style
+                get_logger().warning("live view: mode probe failed", exc_info=True)
+        return resolve_guide_symbol(guide.live_view_guide_symbol, master=master)
+
     def paintEvent(self, event: QPaintEvent) -> None:
         del event
         painter = QPainter(self)
         painter.fillRect(self.rect(), QColor(BORDER).darker(160))
         if self._pixmap is None or self._pixmap.isNull():
             return
-        target = QRectF(self.rect())
+        target = self.image_rect()
         if self.expanded and self._zoom > 1.0:
             painter.drawPixmap(target, self._pixmap, self.source_rect())
         else:
             scaled = self._pixmap.scaled(
-                self.size(),
-                Qt.AspectRatioMode.KeepAspectRatio,
+                target.size().toSize(),
+                Qt.AspectRatioMode.IgnoreAspectRatio,
                 Qt.TransformationMode.SmoothTransformation,
             )
-            x = (self.width() - scaled.width()) / 2
-            y = (self.height() - scaled.height()) / 2
-            painter.drawPixmap(int(x), int(y), scaled)
+            painter.drawPixmap(int(target.x()), int(target.y()), scaled)
         guide = self._guide
         if guide is not None and guide.live_view_guide_visible:
-            # Middle of the displayed area: unaffected by the 180 degree flip,
+            # Middle of the displayed image: unaffected by the 180 degree flip,
             # and still the middle of the zoomed crop at hardware zoom.
-            _draw_guide(
-                painter,
-                QRectF(self.rect()),
-                guide.live_view_guide_symbol,
-                guide.live_view_guide_color,
-            )
+            _draw_guide(painter, target, self.guide_symbol(), guide.live_view_guide_color)
 
 
 class LiveViewWidget(QWidget):
@@ -347,11 +439,26 @@ class LiveViewWidget(QWidget):
     # unrelated resize happens to trigger one.
     expandedChanged = Signal(bool)
     closeRequested = Signal()  # × button — panel hidden until View menu / shortcut
-    positionChanged = Signal()  # dragged to a new spot, already persisted to `camera_config`
+    # Dragged to a new spot or stretched to a new size, already stored in `camera_config`.
+    positionChanged = Signal()
+    guideToggled = Signal(bool)  # centering symbol shown/hidden, already stored in `camera_config`
+    gainChanged = Signal(int)  # display-only brightening step (see `GAIN_STEPS`)
+    focusZoomToggled = Signal(bool)  # camera-side 100% zoom requested / released
 
-    def __init__(self, camera_config: CameraConfig, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        camera_config: CameraConfig,
+        parent: QWidget | None = None,
+        is_master: Callable[[], bool] | None = None,
+    ) -> None:
         super().__init__(parent)
         self._camera_config = camera_config
+        self._gain = 1
+        self._last_frame: LiveViewFrame | None = None
+        self._last_container: QRectF | None = None
+        self._resize_edges: tuple[int, int] | None = None
+        self._resize_start_global: QPointF | None = None
+        self._resize_start_geometry: QRectF | None = None
         self._measured_fps = _MeasuredFps()
         self._live = False
         self._capturing = False
@@ -362,7 +469,7 @@ class LiveViewWidget(QWidget):
         self._stall_timer.timeout.connect(self.check_stall)
         self._drag_start_widget_pos: QPointF | None = None
 
-        self.stage = _LiveViewStage(guide=camera_config)
+        self.stage = _LiveViewStage(guide=camera_config, is_master=is_master)
         self.stage.setToolTip(t("live_view.expand_tooltip"))
         self.stage.clicked.connect(self._on_stage_clicked)
         self.stage.panelDragMoved.connect(self._on_panel_drag_moved)
@@ -438,6 +545,22 @@ class LiveViewWidget(QWidget):
         self.shrink_button.clicked.connect(self.collapse)
         self.shrink_button.setVisible(False)
 
+        self.guide_button = self._overlay_text_button("+", t("live_view.guide_tooltip"))
+        self.guide_button.setCheckable(True)
+        self.guide_button.setChecked(camera_config.live_view_guide_visible)
+        self.guide_button.clicked.connect(lambda _checked=False: self.toggle_guide())
+
+        self.gain_button = self._overlay_text_button("", t("live_view.gain_tooltip"))
+        self.gain_button.clicked.connect(self.cycle_gain)
+        self._refresh_gain_button()
+
+        self.focus_zoom_button = self._overlay_text_button(
+            "100%", t("live_view.focus_zoom_tooltip")
+        )
+        self.focus_zoom_button.setCheckable(True)
+        self.focus_zoom_button.toggled.connect(self.focusZoomToggled.emit)
+        self.focus_zoom_button.setVisible(False)
+
         # The one overlay control kept as a small filled shape rather than
         # a bare glyph — a close button floating with nothing but a shadow
         # reads as part of the image, not as something to click.
@@ -463,6 +586,9 @@ class LiveViewWidget(QWidget):
         top_row.addWidget(self.live_badge)
         top_row.addStretch(1)
         top_row.addWidget(self.fps_measured_label)
+        top_row.addWidget(self.focus_zoom_button)
+        top_row.addWidget(self.gain_button)
+        top_row.addWidget(self.guide_button)
         top_row.addWidget(self.shrink_button)
         top_row.addWidget(self.close_button)
         self.stage.set_top_overlay(top_overlay)
@@ -475,7 +601,9 @@ class LiveViewWidget(QWidget):
         controls_row.addWidget(self.toggle_button)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(4, 4, 4, 4)
+        layout.setContentsMargins(
+            _RESIZE_MARGIN_PX, _RESIZE_MARGIN_PX, _RESIZE_MARGIN_PX, _RESIZE_MARGIN_PX
+        )
         layout.setSpacing(4)
         layout.addWidget(self.stage, 1)
         layout.addLayout(controls_row)
@@ -486,7 +614,18 @@ class LiveViewWidget(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setStyleSheet(f"LiveViewWidget {{ background: #14171c; border: 1px solid {BORDER}; }}")
         self.expanded = False
+        self.setMouseTracking(True)
         self._apply_opacity()
+
+    @staticmethod
+    def _overlay_text_button(text: str, tooltip: str) -> QPushButton:
+        """A small text control over the video on a dim backing, so it reads
+        as a button; lit in the warning colour while on."""
+        button = QPushButton(text)
+        button.setToolTip(tooltip)
+        button.setMinimumHeight(22)
+        button.setStyleSheet(_overlay_button_style("white"))
+        return button
 
     def showEvent(self, event: QShowEvent) -> None:
         super().showEvent(event)
@@ -499,10 +638,8 @@ class LiveViewWidget(QWidget):
     # --- fed by CaptureScreen from CameraController callbacks --------------
 
     def show_frame(self, frame: LiveViewFrame, *, now: float | None = None) -> None:
-        image = image_from_live_view_frame(frame)
-        if self._camera_config.live_view_rotate_180:
-            image = image.mirrored(True, True)
-        self.stage.set_image(image)
+        self._last_frame = frame
+        self._display(frame)
         current = time.monotonic() if now is None else now
         self._last_image_at = time.monotonic()
         self._set_no_image(False)
@@ -523,12 +660,61 @@ class LiveViewWidget(QWidget):
                 else t("live_view.fps_measured_pending")
             )
 
+    def _display(self, frame: LiveViewFrame) -> None:
+        """Puts `frame` on the stage, brightened by the display gain. Only the
+        picture shown changes: the camera, the histogram and the highlight
+        alert (which describe the RAW file) never see the gain."""
+        shown = frame
+        if self._gain > 1:
+            try:
+                shown = replace(frame, rgb_bytes=brighten_rgb(frame.rgb_bytes, self._gain))
+            except Exception:  # an odd buffer must not stop the live view: show it as received
+                get_logger().warning("live view gain not applied", exc_info=True)
+        image = image_from_live_view_frame(shown)
+        if self._camera_config.live_view_rotate_180:
+            image = image.mirrored(True, True)
+        self.stage.set_image(image)
+
+    # --- centering symbol ----------------------------------------------------
+
     def toggle_guide(self) -> bool:
         """Shows/hides the centering symbol; returns the new state."""
         config = self._camera_config
         config.live_view_guide_visible = not config.live_view_guide_visible
+        self.guide_button.setChecked(config.live_view_guide_visible)
         self.stage.update()
+        self.guideToggled.emit(config.live_view_guide_visible)
         return config.live_view_guide_visible
+
+    # --- display gain ----------------------------------------------------------
+
+    @property
+    def gain(self) -> int:
+        return self._gain
+
+    def cycle_gain(self) -> int:
+        """Next display brightening step (x1, x2, x4, x8, back to x1)."""
+        index = GAIN_STEPS.index(self._gain) if self._gain in GAIN_STEPS else 0
+        self.set_gain(GAIN_STEPS[(index + 1) % len(GAIN_STEPS)])
+        return self._gain
+
+    def set_gain(self, gain: int) -> None:
+        gain = gain if gain in GAIN_STEPS else 1
+        if gain == self._gain:
+            return
+        self._gain = gain
+        self._refresh_gain_button()
+        if self._last_frame is not None:
+            self._display(self._last_frame)  # also on a frozen image
+        self.gainChanged.emit(gain)
+
+    def _refresh_gain_button(self) -> None:
+        """Always shown; lit in the warning colour when not x1 so a brightened
+        picture is never mistaken for the real exposure."""
+        self.gain_button.setText(t("live_view.gain_button", gain=self._gain))
+        self.gain_button.setStyleSheet(
+            _overlay_button_style(ACCENT_WARNING if self._gain > 1 else "white")
+        )
 
     def check_stall(self, now: float | None = None) -> None:
         """Shows "no image" when live view is on and no frame arrived for
@@ -630,6 +816,8 @@ class LiveViewWidget(QWidget):
     def expand(self) -> None:
         self.expanded = True
         self.stage.expanded = True
+        self.stage.reset_view()
+        self.focus_zoom_button.setVisible(True)
         self.shrink_button.setVisible(True)
         self._apply_opacity()
         self.expandedChanged.emit(True)
@@ -638,6 +826,9 @@ class LiveViewWidget(QWidget):
         self.expanded = False
         self.stage.expanded = False
         self.stage.reset_view()
+        self.focus_zoom_button.setVisible(False)
+        if self.focus_zoom_button.isChecked():
+            self.focus_zoom_button.setChecked(False)  # releases the camera zoom
         self.shrink_button.setVisible(False)
         self._apply_opacity()
         self.expandedChanged.emit(False)
@@ -648,11 +839,18 @@ class LiveViewWidget(QWidget):
         when collapsed — the operator's last dragged-to spot if there is
         one, the bottom-right corner otherwise — most of the area, always
         centered, when expanded (both aspect-ratio-correct)."""
-        fraction = _EXPANDED_SIZE_FRACTION if self.expanded else _COLLAPSED_WIDTH_FRACTION
+        self._last_container = QRectF(container)
+        fraction = _EXPANDED_SIZE_FRACTION if self.expanded else self._collapsed_fraction()
         width = container.width() * fraction
         height = width / _ASPECT
-        if height > container.height() * fraction:
-            height = container.height() * fraction
+        # The built-in sizes are fractions of both sides; a stretched size only has to fit.
+        height_cap = container.height() * (
+            1.0
+            if self._camera_config.live_view_width_fraction is not None and not self.expanded
+            else fraction
+        )
+        if height > height_cap:
+            height = height_cap
             width = height * _ASPECT
         x_fraction = self._camera_config.live_view_x_fraction
         y_fraction = self._camera_config.live_view_y_fraction
@@ -667,6 +865,122 @@ class LiveViewWidget(QWidget):
             x = container.right() - width - margin
             y = container.bottom() - height - margin
         return QRectF(x, y, width, height)
+
+    # --- stretching the vignette by its edges ----------------------------------
+
+    def _collapsed_fraction(self) -> float:
+        stored = self._camera_config.live_view_width_fraction
+        if stored is None:
+            return _COLLAPSED_WIDTH_FRACTION
+        return max(_MIN_WIDTH_FRACTION, min(1.0, stored))
+
+    def _edges_at(self, pos: QPointF) -> tuple[int, int]:
+        """(-1 left / +1 right / 0, -1 top / +1 bottom / 0) of the border strip under `pos`."""
+        margin = _RESIZE_MARGIN_PX
+        x, y = pos.x(), pos.y()
+        horizontal = -1 if x < margin else (1 if x >= self.width() - margin else 0)
+        vertical = -1 if y < margin else (1 if y >= self.height() - margin else 0)
+        return horizontal, vertical
+
+    @staticmethod
+    def _resize_cursor(edges: tuple[int, int]) -> Qt.CursorShape | None:
+        horizontal, vertical = edges
+        if horizontal and vertical:
+            same = horizontal == vertical
+            return Qt.CursorShape.SizeFDiagCursor if same else Qt.CursorShape.SizeBDiagCursor
+        if horizontal:
+            return Qt.CursorShape.SizeHorCursor
+        if vertical:
+            return Qt.CursorShape.SizeVerCursor
+        return None
+
+    def _can_resize(self) -> bool:
+        return not self.expanded and self.parentWidget() is not None
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        edges = self._edges_at(event.position())
+        if event.button() == Qt.MouseButton.LeftButton and any(edges) and self._can_resize():
+            self._resize_edges = edges
+            self._resize_start_global = event.globalPosition()
+            self._resize_start_geometry = QRectF(self.geometry())
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        if self._resize_edges is not None:
+            self._resize_to(event.globalPosition())
+            event.accept()
+            return
+        shape = (
+            self._resize_cursor(self._edges_at(event.position())) if self._can_resize() else None
+        )
+        if shape is None:
+            self.unsetCursor()
+        else:
+            self.setCursor(QCursor(shape))
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        if self._resize_edges is not None:
+            self._resize_edges = None
+            self._resize_start_global = None
+            self._resize_start_geometry = None
+            self._store_geometry()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def leaveEvent(self, event: QEvent) -> None:
+        if self._resize_edges is None:
+            self.unsetCursor()
+        super().leaveEvent(event)
+
+    def _resize_to(self, global_pos: QPointF) -> None:
+        """Follows the drag: the opposite side stays put, the aspect ratio is kept."""
+        start = self._resize_start_geometry
+        origin = self._resize_start_global
+        edges = self._resize_edges
+        parent = self.parentWidget()
+        if start is None or origin is None or edges is None or parent is None:
+            return
+        horizontal, vertical = edges
+        delta = global_pos - origin
+        if horizontal:
+            width = start.width() + horizontal * delta.x()
+        else:
+            width = (start.height() + vertical * delta.y()) * _ASPECT
+        bounds = self._last_container if self._last_container is not None else QRectF(parent.rect())
+        max_width = min(bounds.width(), bounds.height() * _ASPECT)
+        min_width = min(
+            max_width, max(_MIN_VIGNETTE_WIDTH_PX, bounds.width() * _MIN_WIDTH_FRACTION)
+        )
+        width = max(min_width, min(max_width, width))
+        height = width / _ASPECT
+        x = start.right() - width if horizontal < 0 else start.left()
+        y = start.bottom() - height if vertical < 0 else start.top()
+        x = max(bounds.left(), min(bounds.right() - width, x))
+        y = max(bounds.top(), min(bounds.bottom() - height, y))
+        self.setGeometry(round(x), round(y), round(width), round(height))
+
+    def _store_geometry(self) -> None:
+        """Keeps the stretched size and the matching position in the configuration."""
+        container = self._last_container
+        if container is None or container.width() <= 0:
+            return
+        config = self._camera_config
+        config.live_view_width_fraction = max(
+            _MIN_WIDTH_FRACTION, min(1.0, self.width() / container.width())
+        )
+        available_w = container.width() - self.width()
+        available_h = container.height() - self.height()
+        config.live_view_x_fraction = (
+            max(0.0, min(1.0, (self.x() - container.x()) / available_w)) if available_w > 0 else 0.0
+        )
+        config.live_view_y_fraction = (
+            max(0.0, min(1.0, (self.y() - container.y()) / available_h)) if available_h > 0 else 0.0
+        )
+        self.positionChanged.emit()
 
     # --- controls ------------------------------------------------------------
 

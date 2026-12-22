@@ -75,6 +75,7 @@ _ACTION_LABEL_KEYS: dict[str, dict[str, str]] = {
         "focus_idno": "preferences.shortcut_focus_idno",
         "mark_chart": "preferences.shortcut_mark_chart",
         "toggle_center_cross": "preferences.shortcut_toggle_center_cross",
+        "cycle_live_view_gain": "preferences.shortcut_cycle_live_view_gain",
     },
     "name_conflict": {
         "option_1": "preferences.shortcut_option_1",

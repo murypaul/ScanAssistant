@@ -123,6 +123,14 @@ def _build_shortcuts_text(shortcuts: dict[str, dict[str, str]]) -> str:
             if c["toggle_center_cross"]
             else []
         ),
+        *(
+            [
+                f"  {c['cycle_live_view_gain']}  Brighten the live view only"
+                " (x1, x2, x4, x8; the shot is unchanged)"
+            ]
+            if c["cycle_live_view_gain"]
+            else []
+        ),
         "",
         "Crop, always available in capture mode:",
         "  Arrows  Move the frame (Shift: x10)",

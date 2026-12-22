@@ -208,8 +208,12 @@ STRINGS: dict[str, str] = {
         " itself."
     ),
     "preferences.camera_guide_visible": "Live view centering symbol",
-    "preferences.camera_guide_visible_tooltip": "Drawn at the centre of the live view.",
+    "preferences.camera_guide_visible_tooltip": (
+        "Drawn at the centre of the live view. Quick toggle: X, or the + button on the live view."
+    ),
     "preferences.camera_guide_symbol": "Symbol",
+    "preferences.camera_guide_symbol_auto": "Automatic (full cross in master mode)",
+    "preferences.camera_guide_symbol_full": "Full cross (light, semi-transparent)",
     "preferences.camera_guide_symbol_cross": "Cross",
     "preferences.camera_guide_symbol_reticle": "Reticle (empty centre)",
     "preferences.camera_guide_symbol_dot": "Dot",
@@ -261,6 +265,7 @@ STRINGS: dict[str, str] = {
     "preferences.shortcut_pick_white_balance": "Pick white balance from a neutral point",
     "preferences.shortcut_stop_capture": "Stop capture",
     "preferences.shortcut_toggle_center_cross": "Show/hide the live view centering symbol",
+    "preferences.shortcut_cycle_live_view_gain": "Brighten the live view only (x1, x2, x4, x8)",
     "preferences.shortcut_toggle_guides": "Toggle rule-of-thirds guides",
     "preferences.shortcut_option_1": "Rename current image",
     "preferences.shortcut_option_2": "Replace existing",
@@ -390,7 +395,11 @@ STRINGS: dict[str, str] = {
     "live_view.fps_measured_pending": "— fps",
     "live_view.opacity_label": "Opacity",
     "live_view.toggle_tooltip": "Toggle live view (L)",
-    "live_view.expand_tooltip": "Click to check focus in detail",
+    "live_view.expand_tooltip": "Click to enlarge",
+    "live_view.guide_tooltip": "Centering symbol (X)",
+    "live_view.gain_tooltip": "Brighten the live view only, the shot is unchanged (B)",
+    "live_view.gain_button": "Gain x{gain}",
+    "live_view.focus_zoom_tooltip": "Camera zoom 100% to check focus",
     "live_view.collapse_tooltip": "Back to thumbnail",
     "live_view.close_tooltip": "Hide the live view panel (View menu to bring it back)",
     # --- New campaign wizard ---

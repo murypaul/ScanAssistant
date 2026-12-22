@@ -91,6 +91,11 @@ class CameraBackend(Protocol):
         """Blocking call — throughput is dictated by the camera/USB link."""
         ...
 
+    def camera_present(self) -> bool:
+        """Whether the camera is still listed on the USB bus. Cheap, no USB
+        traffic, never raises; `True` whenever it cannot tell."""
+        ...
+
     def read_battery_level(self) -> str | None:
         """The camera's `batterylevel` reading ("100%", "Low"...), or `None`
         when the body has no such widget or it cannot be read. Read-only,
@@ -179,6 +184,7 @@ class FakeCameraBackend:
         self.frames_read = 0
         self.downloaded_files: list[Path] = []
         self.zoom_level_requests: list[int] = []
+        self.present = True  # what `camera_present` answers: False simulates an unplugged body
         self.stop_live_view_calls = 0
         self._start_live_view_attempts = 0
 
@@ -216,6 +222,9 @@ class FakeCameraBackend:
 
     def set_live_view_zoom_level(self, level: int) -> None:
         self.zoom_level_requests.append(level)
+
+    def camera_present(self) -> bool:
+        return self.present
 
     def read_preview_frame(self) -> LiveViewFrame:
         if not self.connected or not self.live_view_active:

@@ -129,14 +129,18 @@ class CameraConfig(Persisted):
     # drags it once. Expanded mode is always centered regardless.
     live_view_x_fraction: float | None = None
     live_view_y_fraction: float | None = None
+    # Width of the collapsed vignette as a fraction of the preview area, set
+    # by stretching its edges; `None` keeps the built-in size.
+    live_view_width_fraction: float | None = None
     # Centering aid drawn over the live view image: hidden by default.
     live_view_guide_visible: bool = False
-    live_view_guide_symbol: str = "cross"  # one of LIVE_VIEW_GUIDE_SYMBOLS
+    # "auto": full cross in master mode, cross otherwise.
+    live_view_guide_symbol: str = "auto"  # one of LIVE_VIEW_GUIDE_SYMBOLS
     live_view_guide_color: str = "red"  # one of LIVE_VIEW_GUIDE_COLORS
 
 
 LIVE_VIEW_FPS_CHOICES: tuple[int, ...] = (10, 15, 20, 25, 30)
-LIVE_VIEW_GUIDE_SYMBOLS: tuple[str, ...] = ("cross", "reticle", "dot")
+LIVE_VIEW_GUIDE_SYMBOLS: tuple[str, ...] = ("auto", "full", "cross", "reticle", "dot")
 LIVE_VIEW_GUIDE_COLORS: tuple[str, ...] = ("red", "yellow", "green", "cyan", "white")
 
 SCANNER_MODES = ("keyboard", "serial")
@@ -216,6 +220,13 @@ class GlobalConfig(Persisted):
             raise ValueError(f"camera.live_view_fps must be None or one of {LIVE_VIEW_FPS_CHOICES}")
         if not 0.0 <= self.camera.live_view_opacity <= 1.0:
             raise ValueError("camera.live_view_opacity must be within [0.0, 1.0]")
+        width_fraction = self.camera.live_view_width_fraction
+        if width_fraction is not None and not (
+            isinstance(width_fraction, (int, float)) and 0.0 < width_fraction <= 1.0
+        ):
+            # A remembered size is only a convenience: a bad value is dropped (default
+            # size) rather than refused, so it can never keep the application from starting.
+            self.camera.live_view_width_fraction = None
         if self.camera.live_view_guide_symbol not in LIVE_VIEW_GUIDE_SYMBOLS:
             symbols = ", ".join(LIVE_VIEW_GUIDE_SYMBOLS)
             raise ValueError(f"camera.live_view_guide_symbol must be one of: {symbols}")
@@ -289,6 +300,7 @@ _OMITTED_AT_DEFAULT_CAMERA_KEYS = (
     "live_view_guide_visible",
     "live_view_guide_symbol",
     "live_view_guide_color",
+    "live_view_width_fraction",
 )
 
 _OMITTED_AT_DEFAULT_THRESHOLDS_KEYS = ("highlight_clip_pct",)

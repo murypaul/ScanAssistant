@@ -123,6 +123,7 @@ _RECOVERY_RESET_AFTER_S = 30.0
 # post-trigger restart owns the live view then, and reads are expected to
 # fail for a while.
 _POST_TRIGGER_QUIET_S = 20.0
+_PRESENCE_PROBE_INTERVAL_S = 0.25  # between USB presence checks during a recovery pause
 _CRASH_BACKOFF_S = 0.05  # pause after an unexpected exception, never a busy loop
 
 # Camera battery reading: on connection, then every this many seconds.
@@ -186,6 +187,7 @@ class CameraController:
         self._zoom_level_lock = threading.Lock()
         self._zoom_level_requested = 0
         self._zoom_level_pending = False
+        self._next_presence_probe_at = 0.0
         self._thread = threading.Thread(target=self._run, name="scanassistant-camera", daemon=True)
         self._thread.start()
 
@@ -590,6 +592,13 @@ class CameraController:
         view again. Not a blocking sleep, so a trigger or a stop request
         queued meanwhile is served at once."""
         if self._recovery_restart_at is not None and now < self._recovery_restart_at:
+            if self._camera_unplugged():
+                # Unplugged during the pause: same path as a lost link, so the
+                # automatic reconnection starts now instead of at the next restart.
+                get_logger().warning("camera left the USB bus during a live view recovery pause")
+                self._log_stats_summary()
+                self._safe_disconnect()
+                return False
             return True
         self._recovery_restart_at = None
         if self._handle_start_live_view():
@@ -597,6 +606,20 @@ class CameraController:
         # `_handle_start_live_view` already put its own error on the banner.
         self._notify_stopped("restart after recovery failed")
         return False
+
+    def _camera_unplugged(self) -> bool:
+        """The backend says the camera is no longer on the USB bus (probe
+        rate-limited, errors count as "still there")."""
+        probe = getattr(self._backend, "camera_present", None)
+        now = time.monotonic()
+        if probe is None or now < self._next_presence_probe_at:
+            return False
+        self._next_presence_probe_at = now + _PRESENCE_PROBE_INTERVAL_S
+        try:
+            return not probe()
+        except Exception:
+            get_logger().warning("camera presence probe failed", exc_info=True)
+            return False
 
     def _stop_live_view_for_good(self, reason: str) -> bool:
         get_logger().error(

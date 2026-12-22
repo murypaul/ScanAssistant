@@ -252,6 +252,9 @@ class GphotoCameraBackend:
         except (gphoto2.GPhoto2Error, CameraNotFoundError):
             pass
 
+    def camera_present(self) -> bool:
+        return camera_on_usb_bus()
+
     def read_preview_frame(self) -> LiveViewFrame:
         camera = self._require_camera()
         try:

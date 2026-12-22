@@ -51,7 +51,10 @@ DEFAULT_SHORTCUTS: dict[str, dict[str, str]] = {
         "focus_idno": "F2",
         # No default key: empty means "unassigned" (the button on screen is the usual way).
         "mark_chart": "",
-        "toggle_center_cross": "",
+        # X: the cross, free in every context; a letter like the other live view keys (L, H).
+        "toggle_center_cross": "X",
+        # B: brighter. Display gain of the live view only; free in every context.
+        "cycle_live_view_gain": "B",
     },
     NAME_CONFLICT: {
         "option_1": "1",

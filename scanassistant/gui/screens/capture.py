@@ -148,11 +148,10 @@ _CAMERA_RECONNECT_POLL_MS = 5000
 # session should never get anywhere near the limit. Reset to the base
 # interval the moment a connection actually succeeds.
 _CAMERA_RECONNECT_MAX_POLL_MS = 60000
-# Camera-side zoom level requested as soon as the live view vignette is
-# expanded (see `GphotoCameraBackend.set_live_view_zoom_level`) — a fixed
+# Camera-side zoom level requested by the "100%" button of the enlarged live
+# view (see `GphotoCameraBackend.set_live_view_zoom_level`) — a fixed
 # "tight enough to actually judge focus by" step, not something the
-# operator picks: expanding is already the deliberate "let me check this"
-# gesture. Both 100% and 200% were confirmed off-center on the reference
+# operator picks. Both 100% and 200% were confirmed off-center on the reference
 # D750 (operator report); kept at level 3, the camera's 100% step (the
 # original behavior), since level 4 (200%) didn't fix it and only
 # tightened the crop further.
@@ -729,13 +728,17 @@ class CaptureScreen(QWidget):
         )
         self._camera_controller.set_live_view_fps(camera_config.live_view_fps)
 
-        self.live_view_widget = LiveViewWidget(camera_config, parent=self)
+        self.live_view_widget = LiveViewWidget(
+            camera_config, parent=self, is_master=lambda: self._is_master
+        )
         self.live_view_widget.toggleRequested.connect(self.toggle_live_view)
         self.live_view_widget.fpsChanged.connect(self._on_live_view_fps_changed)
         self.live_view_widget.opacityChanged.connect(self._on_live_view_opacity_changed)
         self.live_view_widget.expandedChanged.connect(self._on_live_view_expanded_changed)
         self.live_view_widget.closeRequested.connect(self.toggle_live_view_panel_visibility)
         self.live_view_widget.positionChanged.connect(self._on_live_view_position_changed)
+        self.live_view_widget.guideToggled.connect(self._on_live_view_position_changed)
+        self.live_view_widget.focusZoomToggled.connect(self._on_live_view_focus_zoom_toggled)
         self.live_view_widget.show()
 
         # Automatic: a tethered camera that's on and plugged in connects
@@ -1692,6 +1695,8 @@ class CaptureScreen(QWidget):
                 self.toggle_chart()
             elif matches(event, actions["toggle_center_cross"]):
                 self.toggle_live_view_guide()
+            elif matches(event, actions["cycle_live_view_gain"]):
+                self.cycle_live_view_gain()
             elif matches(event, actions["go_to_name"]):
                 self.open_go_to_name()
             elif matches(event, actions["trigger_capture"]):
@@ -1791,9 +1796,12 @@ class CaptureScreen(QWidget):
         widget = self.live_view_widget
         if widget is None:
             return
-        widget.toggle_guide()
-        if self._persist_camera_config is not None:
-            self._persist_camera_config()
+        widget.toggle_guide()  # stored through `guideToggled`
+
+    def cycle_live_view_gain(self) -> None:
+        """B key: next display-only brightening step of the live view."""
+        if self.live_view_widget is not None:
+            self.live_view_widget.cycle_gain()
 
     def toggle_white_balance_picker(self) -> None:
         """W key: arms/disarms picking a neutral point on the current
@@ -2206,14 +2214,18 @@ class CaptureScreen(QWidget):
         if self._persist_camera_config is not None:
             self._persist_camera_config()
 
-    def _on_live_view_expanded_changed(self, expanded: bool) -> None:
+    def _on_live_view_expanded_changed(self, _expanded: bool) -> None:
+        # Enlarging shows the whole image: the camera-side zoom is only
+        # requested by the "100%" button of the enlarged live view.
         self._reposition_live_view()
+
+    def _on_live_view_focus_zoom_toggled(self, zoomed: bool) -> None:
         if self._camera_controller is not None:
             # Camera-side zoom (real detail, not this app's own digital
             # zoom/pan re-scaling the same pixels) while checking focus —
             # see `GphotoCameraBackend.set_live_view_zoom_level`.
             self._camera_controller.set_live_view_zoom_level(
-                _FOCUS_CHECK_ZOOM_LEVEL if expanded else 0
+                _FOCUS_CHECK_ZOOM_LEVEL if zoomed else 0
             )
 
     def _reposition_live_view(self) -> None:
