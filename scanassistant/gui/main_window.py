@@ -43,7 +43,7 @@ from scanassistant.core.fs import RealFileSystem
 from scanassistant.core.positive_finalize_runner import PositiveFinalizeRunner
 from scanassistant.core.queue import PooledExportExecutor, ThreadedExportExecutor
 from scanassistant.core.session import CaptureSession
-from scanassistant.gui.campaign_copy_worker import stop_running_copies
+from scanassistant.gui.campaign_copy_worker import copies_running, stop_running_copies
 from scanassistant.gui.dialogs.preferences import PreferencesDialog
 from scanassistant.gui.errors import format_business_error, format_critical
 from scanassistant.gui.screens.campaign_copy import CampaignCopyScreen
@@ -673,6 +673,10 @@ class MainWindow(QMainWindow):
             self._open_project(Path(path))
 
     def _open_project(self, root: Path) -> None:
+        if self.campaign_copy_screen.is_copying():
+            # Opening another campaign would release the lock of the one being copied.
+            QMessageBox.warning(self, t("home.open_failed_title"), t("copy.busy_open"))
+            return
         if self.capture_screen.session is not None:
             # Switching projects (new/open/recent) while a capture is
             # running would otherwise leave the old campaign's watcher and
@@ -1398,7 +1402,12 @@ class MainWindow(QMainWindow):
             if answer != QMessageBox.StandardButton.Yes:
                 event.ignore()
                 return
-            stop_running_copies(_COPY_STOP_TIMEOUT_MS)
+        stop_running_copies(_COPY_STOP_TIMEOUT_MS)
+        if copies_running():
+            # Stuck on a slow disk: destroying a running thread would abort the process.
+            QMessageBox.warning(self, t("copy.title"), t("copy.still_stopping"))
+            event.ignore()
+            return
         self.campaign_copy_screen.close()
 
         self._save_dock_layout()

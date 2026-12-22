@@ -11,6 +11,7 @@ import contextlib
 import hashlib
 import os
 import shutil
+import stat
 import time
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator
@@ -36,7 +37,8 @@ GROUPS: dict[str, tuple[str, ...]] = {
 # RAW is the one thing that cannot be rebuilt: copied unless unticked.
 DEFAULT_GROUPS: tuple[str, ...] = ("jpeg", "tiff", "assembly", "logs", "raw")
 
-PART_SUFFIX = ".part"
+# Distinctive: a leftover with this ending is certainly one of ours and may be removed.
+PART_SUFFIX = ".sacopy.part"
 _CHUNK = 4 * 1024 * 1024
 _ATTEMPTS = 2
 _PROGRESS_INTERVAL_S = 0.1
@@ -199,7 +201,7 @@ class CopyReport:
             if items:
                 lines += ["", t(title, count=len(items))]
                 lines += [f"  {item}" for item in items]
-        return "\n".join(lines) + "\n"
+        return printable("\n".join(lines) + "\n")
 
     def verified_per_folder(self) -> dict[str, int]:
         counts: dict[str, int] = {}
@@ -218,6 +220,23 @@ def _reason(code: str) -> str:
     name, _, detail = code.partition(": ")
     label = t(f"copy.reason.{name}")
     return f"{label}: {detail}" if detail else label
+
+
+def printable(text: str) -> str:
+    """`text` avec les octets de noms non décodables rendus lisibles (`\\xff`)."""
+    try:
+        raw = text.encode("utf-8", "surrogateescape")
+    except UnicodeEncodeError:
+        raw = text.encode("utf-8", "backslashreplace")
+    return raw.decode("utf-8", "backslashreplace")
+
+
+def _printable_value(value: object) -> object:
+    if isinstance(value, str):
+        return printable(value)
+    if isinstance(value, list):
+        return [_printable_value(item) for item in value]
+    return value
 
 
 def format_size(size: float) -> str:
@@ -263,7 +282,8 @@ def destination_filesystem(path: Path, mounts: Path = Path("/proc/mounts")) -> s
 
 def name_problem(name: str) -> str | None:
     """Raison pour laquelle un disque exFAT, FAT ou NTFS refuserait `name`."""
-    if any(c in _FORBIDDEN_CHARS for c in name):
+    # A surrogate stands for a byte that is not valid text: such a disk cannot store it.
+    if any(c in _FORBIDDEN_CHARS or "\ud800" <= c <= "\udfff" for c in name):
         return "forbidden_character"
     if name.endswith((" ", ".")):
         return "trailing_dot_or_space"
@@ -275,7 +295,7 @@ def name_problem(name: str) -> str | None:
 
 
 def _is_working_file(name: str) -> bool:
-    return name.startswith(".ingest_") or name.endswith((".tmp", PART_SUFFIX))
+    return name.startswith(".ingest_") or name.endswith((".tmp", ".part"))
 
 
 def _walk(
@@ -283,6 +303,9 @@ def _walk(
 ) -> Iterator[PlannedFile]:
     top = root / entry
     try:
+        if top.is_symlink() and not top.exists():
+            unreadable.append(Issue(entry, "broken_link"))
+            return
         if top.is_file():
             yield PlannedFile(entry, top.stat().st_size)
             return
@@ -300,17 +323,25 @@ def _walk(
         subfolders.sort()
         if folders is not None:
             folders.append(Path(folder).relative_to(root).as_posix())
+        # Listed, never followed: a link may loop or lead out of the campaign.
+        for name in subfolders:
+            path = Path(folder) / name
+            if path.is_symlink():
+                unreadable.append(Issue(path.relative_to(root).as_posix(), "linked_folder"))
         for name in sorted(names):
             if _is_working_file(name):
                 continue
             path = Path(folder) / name
             rel = path.relative_to(root).as_posix()
             try:
-                size = path.stat().st_size
+                st = path.stat()
             except OSError as exc:
                 unreadable.append(Issue(rel, f"read_error: {exc.strerror or exc}"))
                 continue
-            yield PlannedFile(rel, size)
+            if not stat.S_ISREG(st.st_mode):  # reading a pipe would block for ever
+                unreadable.append(Issue(rel, "not_a_file"))
+                continue
+            yield PlannedFile(rel, st.st_size)
 
 
 def scan_group(root: Path, group: str) -> tuple[int, int]:
@@ -331,6 +362,23 @@ def _cluster_size(path: Path) -> int:
         return max(os.statvfs(path).f_frsize, 1)
     except (AttributeError, OSError):
         return 4096
+
+
+def _source_folders(source: Path) -> list[Path]:
+    """The campaign folder and the real location of each of its folders."""
+    found = [source]
+    for entries in GROUPS.values():
+        for entry in entries:
+            if (source / entry).is_dir():
+                found.append((source / entry).resolve())
+    return found
+
+
+def _overlaps(target: Path, folders: list[Path], *, ancestors: bool = True) -> bool:
+    return any(
+        target == folder or folder in target.parents or (ancestors and target in folder.parents)
+        for folder in folders
+    )
 
 
 def plan_copy(
@@ -359,12 +407,8 @@ def plan_copy(
 
     source_real = source.resolve()
     dest = dest_parent / source_real.name
-    dest_real = dest.resolve()
-    if (
-        dest_real == source_real
-        or source_real in dest_real.parents
-        or dest_real in source_real.parents
-    ):
+    source_folders = _source_folders(source_real)
+    if _overlaps(dest.resolve(), source_folders):
         raise CopyRefused("dest_inside_source", path=str(dest_parent))
 
     strict = (filesystem or destination_filesystem(dest_parent)) not in _PERMISSIVE_FILESYSTEMS
@@ -390,6 +434,11 @@ def plan_copy(
                     not_allowed.append(Issue(planned.rel, problem))
                 else:
                     files.append(planned)
+
+    # A link already on the destination could lead the copy back into the campaign.
+    for folder in {*folders, *(f.rel.rpartition("/")[0] for f in files)}:
+        if _overlaps((dest / folder).resolve(), source_folders, ancestors=False):
+            raise CopyRefused("dest_inside_source", path=str(dest_parent))
 
     cluster = _cluster_size(dest_parent)
     needed = 0
@@ -500,7 +549,7 @@ class _Meter:
                 files_total=self._files_total,
                 bytes_done=self.units // 2,
                 bytes_total=self._units_total // 2,
-                current=self.current,
+                current=printable(self.current),
                 bytes_per_s=None if rate is None else rate / 2,
                 eta_s=None if rate is None else (self._units_total - self.units) / rate,
             )
@@ -583,7 +632,7 @@ def _copy_one(source: Path, target: Path, meter: _Meter, report: CopyReport, rel
     except FileNotFoundError:
         existing = None
 
-    if existing == size:
+    if existing == size and not target.is_symlink():
         try:
             expected = _hash_file(source, meter)
             found = _hash_file(target, meter, from_disk=True)
@@ -635,6 +684,15 @@ def _device(path: Path) -> int | None:
         return None
 
 
+def _remove_leftovers(dest: Path) -> None:
+    """Supprime les fichiers partiels d'une copie interrompue sans ménage."""
+    for folder, _subfolders, names in os.walk(dest):  # links are not followed
+        for name in names:
+            if name.endswith(PART_SUFFIX):
+                with contextlib.suppress(OSError):
+                    os.unlink(os.path.join(folder, name))
+
+
 def run_copy(
     plan: CopyPlan,
     *,
@@ -670,10 +728,10 @@ def run_copy(
                 "COPY",
                 action,
                 level=level,  # type: ignore[arg-type]
-                details=details,
+                details={k: _printable_value(v) for k, v in details.items()},
                 result="error" if level == "error" else "ok",
             )
-        except OSError:
+        except Exception:  # a journal line never stops the copy
             get_logger().exception("copy: journal write failed")
 
     _log(
@@ -695,6 +753,7 @@ def run_copy(
             report.failed.append(Issue(folder, reason))
             _log("file_failed", "error", file=folder, reason=reason)
 
+    _remove_leftovers(plan.dest)
     meter = _Meter(plan, progress, cancelled, clock)
     for index, planned in enumerate(plan.files):
         try:
@@ -719,7 +778,7 @@ def run_copy(
                 reason = _os_reason(exc, plan.source / planned.rel)
                 report.failed.append(Issue(planned.rel, reason))
             except Exception as exc:
-                get_logger().exception("copy: %s", planned.rel)
+                get_logger().exception("copy: %s", printable(planned.rel))
                 report.failed.append(Issue(planned.rel, f"error: {type(exc).__name__}: {exc}"))
             for issue in report.retried[retries:]:
                 _log("file_retried", "warn", file=issue.rel, reason=issue.reason)
@@ -772,8 +831,8 @@ def _write_report(plan: CopyPlan, report: CopyReport, device: int | None) -> Non
     path = plan.dest / f"COPY_REPORT_{report.started:%Y%m%d-%H%M%S}.txt"
     try:
         atomic_write_text(path, report.text())
-    except OSError as exc:
+    except Exception as exc:  # the copy is done: only its report is missing
         get_logger().exception("copy: report not written")
-        report.report_error = exc.strerror or str(exc)
+        report.report_error = printable(getattr(exc, "strerror", None) or str(exc))
         return
     report.report_path = path

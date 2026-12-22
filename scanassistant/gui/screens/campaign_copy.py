@@ -19,21 +19,23 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from scanassistant.gui.campaign_copy_worker import CampaignCopyWorker
+from scanassistant.gui.campaign_copy_worker import (
+    CampaignCopyWorker,
+    CopyPreview,
+    CopyPreviewWorker,
+)
 from scanassistant.gui.widgets.pin_checkbox import make_pin_checkbox
 from scanassistant.i18n import copy_refusal, t
 from scanassistant.journal.journal import Journal
-from scanassistant.journal.techlog import get_logger
 from scanassistant.project.campaign_copy import (
     DEFAULT_GROUPS,
     GROUPS,
+    CopyPlan,
     CopyProgress,
-    CopyRefused,
     CopyReport,
     format_duration,
     format_size,
-    plan_copy,
-    scan_group,
+    printable,
 )
 
 _BAR_STEPS = 1000
@@ -63,6 +65,8 @@ class CampaignCopyScreen(QWidget):
         self._journal: Journal | None = None
         self._blocked_reason: Callable[[], str | None] = lambda: None
         self._worker: CampaignCopyWorker | None = None
+        self._preview_number = 0  # only the latest preflight is shown
+        self._scanning = False
 
         self.campaign_label = QLabel()
 
@@ -165,32 +169,22 @@ class CampaignCopyScreen(QWidget):
             return
         self._source = source
         self._journal = journal
-        self.campaign_label.setText(t("copy.campaign", name=source.name))
+        self.campaign_label.setText(t("copy.campaign", name=printable(source.name)))
         ticked = set(groups) & set(GROUPS) or set(DEFAULT_GROUPS)
         for group, check in self.group_checks.items():
             check.blockSignals(True)
             check.setChecked(group in ticked)
             check.blockSignals(False)
-            try:
-                count, size = scan_group(source, group)
-            except OSError:
-                get_logger().exception("copy: cannot size %s", group)
-                check.setText(t(f"copy.group.{group}"))
-                continue
-            check.setText(
-                t(
-                    "copy.group_size",
-                    label=t(f"copy.group.{group}"),
-                    count=count,
-                    size=format_size(size),
-                )
-            )
+            check.setText(t(f"copy.group.{group}"))
         self.destination_edit.setText(destination)
         self._show_outcome(False)
         self._show_progress(False)
-        self._refresh_preview()
+        self._refresh_preview(with_sizes=True)
 
     # --- preflight -------------------------------------------------------------
+
+    def is_scanning(self) -> bool:
+        return self._scanning
 
     def _update_start_button(self) -> None:
         self.start_button.setEnabled(
@@ -199,26 +193,54 @@ class CampaignCopyScreen(QWidget):
             and bool(self.selected_groups())
         )
 
-    def _refresh_preview(self) -> None:
+    def _refresh_preview(self, *, with_sizes: bool = False) -> None:
         self._update_start_button()
         if self._source is None or self.is_copying():
             return
+        self._preview_number += 1
         self.target_label.setText("")
         self.space_label.setText("")
+        self.warning_label.setText("")
         destination = self.destination_edit.text().strip()
         if not destination:
             self.warning_label.setText(t("copy.choose_destination"))
+        self._scanning = bool(destination) or with_sizes
+        if not self._scanning:
             return
-        try:
-            plan = plan_copy(self._source, Path(destination), self.selected_groups())
-        except CopyRefused as exc:
-            self.warning_label.setText(self._refusal_text(exc.reason, exc.details))
+        self.space_label.setText(t("copy.preparing"))
+        worker = CopyPreviewWorker(
+            self._preview_number, self._source, destination, self.selected_groups(), with_sizes
+        )
+        worker.completed.connect(self._on_preview)
+        worker.start()
+
+    def _on_preview(self, number: int, preview: CopyPreview) -> None:
+        if preview.source != self._source:
             return
-        except OSError as exc:
-            get_logger().exception("copy: preflight failed")
-            self.warning_label.setText(t("copy.refused.dest_not_writable", error=str(exc)))
-            return
-        self.target_label.setText(t("copy.target", path=plan.dest))
+        for group, (count, size) in preview.sizes.items():
+            self.group_checks[group].setText(
+                t(
+                    "copy.group_size",
+                    label=t(f"copy.group.{group}"),
+                    count=count,
+                    size=format_size(size),
+                )
+            )
+        if number != self._preview_number or self.is_copying():
+            return  # answered too late: the selection or the destination has changed
+        self._scanning = False
+        self.space_label.setText("")
+        if preview.refusal is not None:
+            self.warning_label.setText(self._refusal_text(*preview.refusal))
+        elif preview.error:
+            self.warning_label.setText(
+                t("copy.refused.dest_not_writable", error=printable(preview.error))
+            )
+        elif preview.plan is not None:
+            self._show_plan(preview.plan)
+
+    def _show_plan(self, plan: CopyPlan) -> None:
+        self.target_label.setText(t("copy.target", path=printable(str(plan.dest))))
         self.space_label.setText(
             t(
                 "copy.space",
@@ -239,7 +261,7 @@ class CampaignCopyScreen(QWidget):
             ("copy.unreadable", plan.unreadable),
         ):
             if issues:
-                warnings.append(t(key, count=len(issues), first=issues[0].rel))
+                warnings.append(t(key, count=len(issues), first=printable(issues[0].rel)))
         self.warning_label.setText("\n".join(warnings))
 
     @staticmethod
@@ -270,6 +292,10 @@ class CampaignCopyScreen(QWidget):
             return
         self.settings_changed.emit(destination, groups)
         self.warning_label.setText("")
+        if self._scanning:  # the copy lists the files itself: drop the pending preflight
+            self._preview_number += 1
+            self._scanning = False
+            self.space_label.setText("")
         worker = CampaignCopyWorker(
             self._source, Path(destination), groups, self._journal, parent=None
         )
@@ -350,7 +376,7 @@ class CampaignCopyScreen(QWidget):
         _set_role(self.status_label, _STATUS_ROLES[report.status])
         summary = [t("copy.summary", verified=report.verified, total=report.files_total)]
         if report.report_path is not None:
-            summary.append(t("copy.summary_report", path=report.report_path))
+            summary.append(t("copy.summary_report", path=printable(str(report.report_path))))
         else:
             summary.append(t("copy.summary_no_report", error=report.report_error))
         if report.status in ("cancelled", "incomplete"):
@@ -369,4 +395,4 @@ class CampaignCopyScreen(QWidget):
         self._end_without_report(self._refusal_text(reason, dict(details)))  # type: ignore[call-overload]
 
     def _on_failed(self, error: str) -> None:
-        self._end_without_report(t("copy.failed", error=error))
+        self._end_without_report(t("copy.failed", error=printable(error)))

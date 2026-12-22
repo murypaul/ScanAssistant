@@ -11,11 +11,13 @@ import json
 import logging
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from types import UnionType
+from typing import Any, Union, get_args, get_origin, get_type_hints
 
 import platformdirs
 
 from scanassistant.project.inventory import MAX_NAME_LENGTH, MAX_NAME_LENGTH_CEILING
-from scanassistant.utils.atomic import atomic_write_text
+from scanassistant.utils.atomic import atomic_write_bytes, atomic_write_text
 from scanassistant.utils.persistence import (
     Persisted,
     Reader,
@@ -24,6 +26,8 @@ from scanassistant.utils.persistence import (
     SchemaTooNewError,
     to_plain,
 )
+
+_logger = logging.getLogger("scanassistant")
 
 SCHEMA_VERSION = 1
 
@@ -277,7 +281,7 @@ def _upgrade(data: dict, path: Path) -> dict:
     try:
         return MIGRATIONS.upgrade(data)
     except SchemaTooNewError as exc:
-        logging.getLogger("scanassistant").warning(
+        _logger.warning(
             "%s: schema version %d is newer than the supported %d; read tolerantly, "
             "unknown fields kept",
             path,
@@ -289,17 +293,213 @@ def _upgrade(data: dict, path: Path) -> dict:
         raise ValueError(f"config.json: {exc}") from exc
 
 
-def load_config(path: Path | None = None) -> GlobalConfig:
-    """Loads `config.json`; returns defaults if absent."""
-    path = path or config_path()
-    if not path.exists():
-        return GlobalConfig()
+def read_config_file(path: Path) -> GlobalConfig:
+    """Strict read of a file the operator chose to import: any defect raises `ValueError`."""
     data = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(data, dict):
         raise ValueError("config.json: top level must be a JSON object")
-    config = _from_dict(_upgrade(data, path), Reader(path))
-    config.validate()
+    try:
+        config = _from_dict(_upgrade(data, path), Reader(path))
+        config.validate()
+    except TypeError as exc:
+        raise ValueError(f"config.json: {exc}") from exc
     return config
+
+
+def load_config(path: Path | None = None) -> GlobalConfig:
+    """Loads the workstation's `config.json`; returns defaults if absent.
+
+    A damaged file never keeps the application from starting: each invalid
+    value or section goes back to its default, the others are kept, and the
+    original is copied aside before anything can rewrite it.
+    """
+    path = path or config_path()
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        return GlobalConfig()
+    except OSError as exc:
+        _logger.warning("%s cannot be read (%s): default settings used", path, exc)
+        return GlobalConfig()
+    config, problems = _read_tolerant(raw, path, Reader(path))
+    if problems:
+        for problem in problems:
+            _logger.warning("%s: %s; default used", path, problem)
+        _keep_original(path, raw)
+    return config
+
+
+class _QuietReader(Reader):
+    """Reader of the check before writing: nothing to report a second time."""
+
+    def report(self, path: str) -> None:
+        pass
+
+
+def _read_tolerant(raw: bytes, path: Path, reader: Reader) -> tuple[GlobalConfig, list[str]]:
+    """The settings readable from `raw`, and what had to be replaced by defaults."""
+    try:
+        data = json.loads(raw.decode("utf-8-sig"))
+    except (ValueError, RecursionError) as exc:
+        return GlobalConfig(), [f"unreadable JSON ({exc})"]
+    if not isinstance(data, dict):
+        return GlobalConfig(), ["top level is not an object"]
+
+    problems: list[str] = []
+    try:
+        data = MIGRATIONS.upgrade(data)
+    except SchemaTooNewError:
+        if not isinstance(reader, _QuietReader):
+            _upgrade(data, path)  # says that a newer file is read tolerantly
+    except SchemaError as exc:
+        problems.append(str(exc))
+        data = {**data, "schema_version": SCHEMA_VERSION}
+
+    clean = dict(data)
+    defaults = GlobalConfig()
+    for name in _GLOBAL_KEYS - {"schema_version", "shortcuts"}:
+        if name not in data:
+            continue
+        if isinstance(data[name], dict):
+            cls = type(getattr(defaults, name))
+            clean[name] = _clean_section(name, cls, data[name], problems)
+        else:
+            problems.append(f"{name}: not an object")
+            del clean[name]
+    if "shortcuts" in data:
+        clean["shortcuts"] = _clean_shortcuts(data["shortcuts"], problems)
+
+    try:
+        config = _from_dict(clean, reader)
+        config.validate()
+    except (ValueError, TypeError) as exc:
+        return GlobalConfig(), [*problems, str(exc)]
+    return config, problems
+
+
+def _matching(value: Any, hint: Any) -> tuple[bool, Any]:
+    """Whether `value` has the annotated type `hint`, with the value to use."""
+    origin = get_origin(hint)
+    if origin in (Union, UnionType):
+        for option in get_args(hint):
+            if option is type(None):
+                if value is None:
+                    return True, None
+            elif (match := _matching(value, option))[0]:
+                return match
+        return False, value
+    if hint is int:
+        if isinstance(value, float) and value.is_integer():
+            return True, int(value)
+        return type(value) is int, value
+    if hint is float:
+        return type(value) in (int, float), value
+    return isinstance(value, origin or hint), value
+
+
+# Repaired by `validate()` itself, without a warning.
+_SELF_REPAIRING = {("camera", "live_view_width_fraction")}
+# Bounded by one another: tried together before each on its own.
+_LINKED_KEYS = ("disk_warn_gb", "disk_critical_gb")
+
+
+def _fits(section: str, values: dict[str, Any]) -> bool:
+    candidate = GlobalConfig()
+    for key, value in values.items():
+        setattr(getattr(candidate, section), key, value)
+    try:
+        candidate.validate()
+    except (ValueError, TypeError):
+        return False
+    return True
+
+
+def _clean_section(name: str, cls: type, section: dict, problems: list[str]) -> dict:
+    """`section` without the known values of the wrong type or out of bounds."""
+    hints = get_type_hints(cls)
+    hints.pop("unknown_fields", None)
+    kept = {k: v for k, v in section.items() if k not in hints}
+    typed: dict[str, Any] = {}
+    for key, hint in hints.items():
+        if key not in section:
+            continue
+        value = section[key]
+        if (name, key) in _SELF_REPAIRING:
+            typed[key] = value
+            continue
+        matches, value = _matching(value, hint)
+        if not matches:
+            problems.append(f"{name}.{key}: {value!r} has the wrong type")
+            continue
+        if get_origin(hint) is list:
+            items = [item for item in value if isinstance(item, str)]
+            if key == "recent_projects":
+                items = items[:MAX_RECENT_PROJECTS]
+            if items != value:
+                problems.append(f"{name}.{key}: invalid entries dropped")
+                value = items
+        typed[key] = value
+
+    if _fits(name, typed):
+        return {**kept, **typed}
+    units = [{k: typed[k] for k in _LINKED_KEYS if k in typed}]
+    units += [{k: v} for k, v in typed.items() if k not in _LINKED_KEYS]
+    accepted: dict[str, Any] = {}
+    for unit in filter(None, units):
+        if _fits(name, {**accepted, **unit}):
+            accepted.update(unit)
+            continue
+        for key, value in unit.items():
+            if _fits(name, {**accepted, key: value}):
+                accepted[key] = value
+            else:
+                problems.append(f"{name}.{key}: {value!r} is not allowed")
+    return {**kept, **accepted}
+
+
+def _clean_shortcuts(value: Any, problems: list[str]) -> dict[str, dict[str, str]]:
+    if not isinstance(value, dict):
+        problems.append("shortcuts: not an object")
+        return {}
+    cleaned: dict[str, dict[str, str]] = {}
+    for context, actions in value.items():
+        if isinstance(actions, dict):
+            cleaned[context] = {a: k for a, k in actions.items() if isinstance(k, str)}
+        if cleaned.get(context) != actions:
+            problems.append(f"shortcuts.{context}: invalid entries dropped")
+    return cleaned
+
+
+def _keep_original(path: Path, raw: bytes) -> bool:
+    """Copies a damaged file aside, once per content; never overwrites a copy."""
+    for number in range(1, 21):
+        suffix = ".invalid.bak" if number == 1 else f".invalid-{number}.bak"
+        backup = path.with_name(path.name + suffix)
+        try:
+            if backup.exists():
+                if backup.read_bytes() == raw:
+                    return True
+                continue
+            atomic_write_bytes(backup, raw)
+        except OSError as exc:
+            _logger.warning("%s: damaged file not copied aside (%s)", path, exc)
+            return False
+        _logger.warning("%s: damaged file copied to %s", path, backup.name)
+        return True
+    return True  # twenty earlier copies: the first originals are all there
+
+
+def _original_is_safe(path: Path) -> bool:
+    """Whether writing over `path` loses nothing that is not kept elsewhere."""
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    if not _read_tolerant(raw, path, _QuietReader(path))[1]:
+        return True
+    return _keep_original(path, raw)
 
 
 def save_config(config: GlobalConfig, path: Path | None = None) -> None:
@@ -307,6 +507,9 @@ def save_config(config: GlobalConfig, path: Path | None = None) -> None:
     config.validate()
     path = path or config_path()
     path.parent.mkdir(parents=True, exist_ok=True)
+    if not _original_is_safe(path):
+        _logger.warning("%s not rewritten: the damaged original could not be kept", path)
+        return
     atomic_write_text(path, dumps_config(config))
 
 
