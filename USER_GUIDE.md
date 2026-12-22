@@ -280,7 +280,7 @@ file cannot be written, the banner says "The obverse + reverse view of
    coin, `Ctrl+Z` undoes, `O` (**Frame is right**) takes it off the list,
    PgUp / PgDn change image, Esc goes back. The files are redone when you
    leave the image.
-3. **Project ▸ Copy campaign to…** (see [Copying a campaign](#copying-a-campaign)).
+3. **Project ▸ Export results…** (see [Exporting the results](#exporting-the-results)).
 
 From a terminal: `python -m scanassistant recenter --project <campaign>`
 (`--force` redoes every file, `--include-corrected` also moves the frames
@@ -613,17 +613,20 @@ reprocessed later (after a crash, a retry).
 The master TIFF and JPEG are never touched by any of this — only the
 reading positive is affected.
 
-## Copying a campaign
+## Exporting the results
 
-**Project ▸ Copy campaign to…** copies the open campaign to a disk or a
-folder, then reads every file back and compares it with the original. Tick
-the folders (all but **Rejected** and **Backups** by default), choose the
-**Destination (disk or folder)** and click **Copy and verify**. Missing,
+**Project ▸ Export results…** copies files of the open campaign to a disk
+or a folder, then reads every file back and compares it with the original.
+Tick what you want: **Results** (JPEG, TIFF, assemblies; ticked at first) or
+**Backup** (RAW, logs...). To back up a whole campaign, tick **RAW** and
+**Logs and campaign files** too. Choose the
+**Destination (disk or folder)** and click **Export and verify**. Missing,
 different or empty files are listed in a report left next to the copy. If
-the disk is unplugged, plug it back in and click **Copy and verify** again:
+the disk is unplugged, plug it back in and click **Export and verify** again:
 the copy resumes and checks what is already there. The campaign is never
 modified. Stop the capture first. From a terminal:
-`python -m scanassistant copy --project <campaign> --dest <folder>`.
+`python -m scanassistant copy --project <campaign> --dest <folder>`
+(everything but **Rejected** and **Backups**, RAW included; `--only` to choose).
 
 ## Name conflicts
 

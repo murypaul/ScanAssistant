@@ -169,7 +169,7 @@ class ScannerConfig(Persisted):
 
 @dataclass
 class CampaignCopyConfig(Persisted):
-    # Last choices of "Copy campaign to…". An empty list means the default selection.
+    # Last choices of "Export results…". An empty list means the default selection.
     destination: str = ""
     groups: list[str] = field(default_factory=list)
 

@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.26.1 — 2026-12-22
+
+### New / Changed
+**Project & Campaign**
+- **Project > Copy campaign to…** is now **Project > Export results…**. The
+  window separates **Results** (JPEG, TIFF, assemblies), ticked at first,
+  from **Backup** (logs and campaign files, RAW, rejected, backups). Choices
+  made earlier are kept. When RAW files are left out, the summary says so.
+  The `copy` command is unchanged and still includes RAW files by default.
+
 ## 1.26.0 — 2026-12-22
 
 ### New / Changed

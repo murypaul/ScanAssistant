@@ -1,4 +1,4 @@
-"""Window of "Copy campaign to…": destination, folders, progress and outcome."""
+"""Window of "Export results…": destination, folders, progress and outcome."""
 
 from __future__ import annotations
 
@@ -28,8 +28,8 @@ from scanassistant.gui.widgets.pin_checkbox import make_pin_checkbox
 from scanassistant.i18n import copy_refusal, t
 from scanassistant.journal.journal import Journal
 from scanassistant.project.campaign_copy import (
-    DEFAULT_GROUPS,
     GROUPS,
+    RESULT_GROUPS,
     CopyPlan,
     CopyProgress,
     CopyReport,
@@ -130,8 +130,13 @@ class CampaignCopyScreen(QWidget):
         layout.addWidget(self.campaign_label)
         layout.addWidget(QLabel(t("copy.destination")))
         layout.addLayout(destination_row)
-        for check in self.group_checks.values():
-            layout.addWidget(check)
+        for section, groups in (
+            ("results", RESULT_GROUPS),
+            ("backup", [g for g in GROUPS if g not in RESULT_GROUPS]),
+        ):
+            layout.addWidget(QLabel(t(f"copy.section_{section}")))
+            for group in groups:
+                layout.addWidget(self.group_checks[group])
         layout.addWidget(self.target_label)
         layout.addWidget(self.space_label)
         layout.addWidget(self.warning_label)
@@ -170,7 +175,7 @@ class CampaignCopyScreen(QWidget):
         self._source = source
         self._journal = journal
         self.campaign_label.setText(t("copy.campaign", name=printable(source.name)))
-        ticked = set(groups) & set(GROUPS) or set(DEFAULT_GROUPS)
+        ticked = set(groups) & set(GROUPS) or set(RESULT_GROUPS)
         for group, check in self.group_checks.items():
             check.blockSignals(True)
             check.setChecked(group in ticked)
@@ -379,6 +384,8 @@ class CampaignCopyScreen(QWidget):
             summary.append(t("copy.summary_report", path=printable(str(report.report_path))))
         else:
             summary.append(t("copy.summary_no_report", error=report.report_error))
+        if "raw" not in report.groups:
+            summary.append(t("copy.summary_no_raw"))
         if report.status in ("cancelled", "incomplete"):
             summary.append(t("copy.summary_resume"))
         self.summary_label.setText("\n".join(summary))

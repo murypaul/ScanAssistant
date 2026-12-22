@@ -298,7 +298,7 @@ two faces are safe. » (les deux faces sont intactes).
    numéro, `C` le centre sur la monnaie, `Ctrl+Z` annule, `O` (**Frame is
    right**) la retire de la liste, Page préc. / Page suiv. changent d'image,
    Échap revient. Les fichiers sont refaits quand on quitte l'image.
-3. **Project > Copy campaign to…** (voir [Copier une campagne](#copier-une-campagne)).
+3. **Project > Export results…** (voir [Exporter les résultats](#exporter-les-résultats)).
 
 En ligne de commande : `python -m scanassistant recenter --project <campagne>`
 (`--force` refait tous les fichiers, `--include-corrected` déplace aussi les
@@ -656,18 +656,22 @@ nouvelle tentative).
 Le TIFF et le JPEG maîtres ne sont jamais affectés par tout cela — seul le
 positif de lecture change.
 
-## Copier une campagne
+## Exporter les résultats
 
-**Project > Copy campaign to…** copie la campagne ouverte vers un disque ou
-un dossier, puis relit chaque fichier et le compare à l'original. Cocher les
-dossiers (tous sauf **Rejected** et **Backups** par défaut), choisir
-**Destination (disk or folder)** et cliquer sur **Copy and verify**. Les
+**Project > Export results…** copie des fichiers de la campagne ouverte vers
+un disque ou un dossier, puis relit chaque fichier et le compare à
+l'original. Cocher ce que l'on veut : **Results** (JPEG, TIFF, vues
+assemblées ; cochés au départ) ou **Backup** (RAW, journaux...). Pour
+sauvegarder toute une campagne, cocher aussi **RAW** et **Logs and campaign
+files**. Choisir
+**Destination (disk or folder)** et cliquer sur **Export and verify**. Les
 fichiers manquants, différents ou vides sont listés dans un rapport laissé à
 côté de la copie. Si le disque est débranché, le rebrancher et cliquer de
-nouveau sur **Copy and verify** : la copie reprend et vérifie ce qui est
+nouveau sur **Export and verify** : la copie reprend et vérifie ce qui est
 déjà là. La campagne n'est jamais modifiée. Arrêter la capture avant. En
 ligne de commande :
-`python -m scanassistant copy --project <campagne> --dest <dossier>`.
+`python -m scanassistant copy --project <campagne> --dest <dossier>`
+(tout sauf **Rejected** et **Backups**, RAW compris ; `--only` pour choisir).
 
 ## Conflits de noms
 

@@ -34,7 +34,8 @@ GROUPS: dict[str, tuple[str, ...]] = {
     "rejected": ("REJECTED",),
     "backup": ("BACKUP",),
 }
-# RAW is the one thing that cannot be rebuilt: copied unless unticked.
+RESULT_GROUPS: tuple[str, ...] = ("jpeg", "tiff", "assembly")  # what the window ticks at first
+# The command line is a backup. RAW is the one thing that cannot be rebuilt: copied unless unticked.
 DEFAULT_GROUPS: tuple[str, ...] = ("jpeg", "tiff", "assembly", "logs", "raw")
 
 # Distinctive: a leftover with this ending is certainly one of ours and may be removed.
