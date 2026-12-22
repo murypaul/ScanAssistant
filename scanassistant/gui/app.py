@@ -10,6 +10,7 @@ from scanassistant.app_context import AppContext
 from scanassistant.gui.gc_guard import MainThreadGc
 from scanassistant.gui.main_window import MainWindow
 from scanassistant.gui.preview_worker import wait_for_running_workers
+from scanassistant.gui.recenter_worker import stop_running_recenters
 from scanassistant.gui.theme import apply_theme
 
 _WORKERS_QUIT_TIMEOUT_MS = 20000
@@ -27,6 +28,7 @@ def run_gui(context: AppContext | None = None) -> int:
     # Safety net when the window closes without `finish_shutdown`: a detection
     # thread destroyed while running aborts the process.
     app.aboutToQuit.connect(lambda: wait_for_running_workers(_WORKERS_QUIT_TIMEOUT_MS))
+    app.aboutToQuit.connect(lambda: stop_running_recenters(_WORKERS_QUIT_TIMEOUT_MS))
     resolved_context = context or AppContext.bootstrap()
     apply_theme(app, resolved_context.config.ui.brightness)
 

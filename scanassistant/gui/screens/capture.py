@@ -90,6 +90,7 @@ from scanassistant.gui.widgets.histogram_widget import HistogramWidget
 from scanassistant.gui.widgets.live_view_widget import LiveViewWidget
 from scanassistant.gui.widgets.preview_area import PreviewArea
 from scanassistant.i18n import t
+from scanassistant.imaging.coin_detect import CoinDetection
 from scanassistant.imaging.decoders import default_decoder
 from scanassistant.imaging.framing import (
     IMPOSSIBLE,
@@ -431,6 +432,9 @@ class CaptureScreen(QWidget):
         self._current_preview_pixels: np.ndarray | None = None
         self._current_preview_scale_factor: float = 1.0
         self._current_reference_size: tuple[int, int] = (0, 0)  # width, height
+        # `master`: coin found on the current image (reference pixels), or why not.
+        self._current_coin: CoinDetection | None = None
+        self._current_coin_error = ""
         self._master_preview_active = False
         self._pending_conflict: NameConflictDetected | None = None
         # Same conflict panel, reused for a `rename_current` conflict (an
@@ -1208,6 +1212,8 @@ class CaptureScreen(QWidget):
         self._master_preview_active = False
         self._loaded_preview_for = name
         self._current_frame_result = None
+        self._current_coin = None
+        self._current_coin_error = ""
         self._update_confidence_label()
         self._reset_highlights()
         self.preview_area.show_processing(name)
@@ -1221,10 +1227,11 @@ class CaptureScreen(QWidget):
             raw_path,
             self._decoder,
             self.session.campaign.framing,
-            # `master`: the frame comes from the previous image, nothing to detect.
+            # `master`: no negative frame to detect, the coin is found instead.
             skip_detection=self._is_master,
             user_wb=self.session.campaign.imaging.white_balance,
             measure_highlights=True,
+            find_coin=self._is_master and self.session.campaign.master.auto_center,
         )
         worker.highlights_measured.connect(
             lambda stats, n=name: self._on_highlights_measured(stats, n)
@@ -1267,7 +1274,9 @@ class CaptureScreen(QWidget):
         self._current_preview_scale_factor = result.preview.scale_factor
         self._current_reference_size = _reference_size(result.preview)
         if self._is_master:
-            self._apply_master_frame(name, "reused")
+            self._current_coin = result.coin
+            self._current_coin_error = result.coin_error
+            self._apply_master_frame(name, coin=result.coin, failure=result.coin_error)
             return
         self._display_current_preview()
         self._update_confidence_label()
@@ -1490,31 +1499,57 @@ class CaptureScreen(QWidget):
             )
         self._dispatch(events)
 
-    def _apply_master_frame(self, name: str, journal_action: str, *, initial: bool = False) -> None:
-        """`master`: the frame proposed by the session (previous frame, or the initial
-        square when `initial`), applied and shown."""
+    def _apply_master_frame(
+        self,
+        name: str,
+        *,
+        coin: CoinDetection | None = None,
+        failure: str = "",
+        trigger: str = "",
+        initial: bool = False,
+    ) -> None:
+        """`master`: the frame centered on `coin` (side of the number), else the previous
+        frame; with `initial`, the campaign's initial square. Applied and shown."""
         session = self.session
         if session is None or self._current_preview_pixels is None:
             return
         size = self._current_reference_size
-        x, y, side = session.master_square(size, initial=initial)
+        proposal = None
         events: list[SessionEvent] = []
         with contextlib.suppress(IllegalTransitionError):
-            events = session.apply_frame(
-                name,
-                x=x,
-                y=y,
-                width=side,
-                height=side,
-                angle_deg=0.0,
-                confidence=1.0,
-                source="reused",
-                journal_action=journal_action,
-                level="reused",
-                image_size=size,
-            )
+            if initial:
+                x, y, side = session.master_square(size, initial=True)
+                events = session.apply_frame(
+                    name,
+                    x=x,
+                    y=y,
+                    width=side,
+                    height=side,
+                    angle_deg=0.0,
+                    confidence=1.0,
+                    source="reused",
+                    journal_action="recomputed",
+                    level="reused",
+                    image_size=size,
+                )
+            else:
+                try:
+                    proposal, events = session.apply_master_detection(
+                        name, size, coin, failure=failure, trigger=trigger
+                    )
+                except IllegalTransitionError:
+                    raise
+                except Exception as exc:
+                    # Qt swallows an exception at the slot boundary: keep the previous frame,
+                    # journal it and say so, rather than leave the image without a frame.
+                    get_logger().exception("centering on the coin failed on %s", name)
+                    proposal, events = session.apply_master_detection(
+                        name, size, None, failure=f"{type(exc).__name__}: {exc}", trigger=trigger
+                    )
         self._dispatch(events)
-        self._show_session_frame(name, level="reused")
+        self._show_session_frame(name, level="reused" if proposal is None else proposal.action)
+        if proposal is not None and not proposal.centered and session.campaign.master.auto_center:
+            self._set_status(t("capture.status_coin_not_found", reason=proposal.reason))
 
     def _show_session_frame(self, name: str, *, level: str) -> None:
         """Shows the frame the session holds for `name` (it may have squared or bounded it)."""
@@ -1537,14 +1572,19 @@ class CaptureScreen(QWidget):
         self._update_confidence_label()
 
     def recompute_frame(self) -> None:
-        """C key: reruns automatic frame detection (`master`: back to the initial square)."""
+        """C key: reruns automatic frame detection (`master`: recenters on the coin, or back
+        to the initial square when none was found)."""
         session = self.session
         current = session.state.current_image if session is not None else None
         if session is None or current is None:
             return
         if self._is_master:
             self._flush_pending_edits()
-            self._apply_master_frame(current.assigned_name, "recomputed", initial=True)
+            coin = self._current_coin
+            if coin is not None and coin.confident and session.campaign.master.auto_center:
+                self._apply_master_frame(current.assigned_name, coin=coin, trigger="recompute")
+            else:
+                self._apply_master_frame(current.assigned_name, initial=True)
             return
         self._load_preview(current.assigned_name, current.extension, journal_action="recomputed")
 

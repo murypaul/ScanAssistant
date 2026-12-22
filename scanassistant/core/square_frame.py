@@ -28,6 +28,15 @@ def initial_square(image: ImageSize, side_pct: float) -> tuple[int, int, int]:
     return clamp_square((width - side) / 2, (height - side) / 2, side, image)
 
 
+def centered_square(cx: float, cy: float, side: float, image: ImageSize) -> tuple[int, int, int]:
+    """`(x, y, side)` in pixels: square of `side` centered on `(cx, cy)`, kept inside the image.
+
+    Bounded, the frame stays as close to the centre as the image allows: a side equal
+    to the height leaves no vertical play.
+    """
+    return clamp_square(cx - side / 2, cy - side / 2, side, image)
+
+
 def to_fractions(x: int, y: int, side: int, image: ImageSize) -> LastFrameState:
     """Stored form: x and y over the width and the height, the side over the short side."""
     width, height = image

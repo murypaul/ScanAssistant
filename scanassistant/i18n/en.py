@@ -12,6 +12,20 @@ STRINGS: dict[str, str] = {
     "cli.capture_missing_watched_folder": (
         "No watched folder: pass --watched-folder or set it in campaign.json"
     ),
+    "cli.recenter_help": (
+        "Recenter every square frame of a master campaign on its coin, then regenerate the exports"
+    ),
+    "cli.recenter_margin_help": (
+        "Margin on each side of the coin, in %% of its diameter (default: the campaign's)"
+    ),
+    "cli.recenter_force_help": "Regenerate even the frames that do not move",
+    "cli.recenter_listed": "  {status}: {name} {reason}",
+    "cli.recenter_refused": "Recentering refused: {reason}",
+    "cli.recenter_summary": (
+        "Recentered {changed} of {total} images ({unchanged} already right, {kept} coin not found, "
+        "{failed} failed), {assemblies} views rebuilt, {seconds} s."
+    ),
+    "capture.status_coin_not_found": "Coin not found ({reason}): previous frame kept",
     "cli.capture_open_failed": "Could not open the campaign: {error}",
     "cli.capture_idle": "Capture finished — no more names to assign, nothing pending.",
     "cli.capture_interrupted": "Capture interrupted — finalizing the current image…",
@@ -78,6 +92,20 @@ STRINGS: dict[str, str] = {
     "statistics.regenerating": (
         "Regenerating {remaining} of {total} — please wait, this runs in the background."
     ),
+    "statistics.recenter_margin": "Margin around the coin (%)",
+    "statistics.recenter_button": "Recenter all frames",
+    "statistics.recenter_cancel": "Cancel",
+    "statistics.recenter_running": "Recentering {done} of {total}: {name}",
+    "statistics.recenter_done": (
+        "Recentered {changed} of {total} images, {assemblies} views rebuilt "
+        "({seconds} s). Coin not found: {kept}. Failed: {failed}{names}."
+    ),
+    "statistics.recenter_cancelled": (
+        "Recentering cancelled after {done} of {total}. Images already done keep their new frame."
+    ),
+    "statistics.recenter_refused_capture": "Pause the capture and finish the image first.",
+    "statistics.recenter_refused_exports": "Wait for the exports in progress to finish.",
+    "statistics.recenter_failed": "Recentering failed: {error}",
     "statistics.regeneration_complete": "Regeneration complete.",
     "statistics.regeneration_stopped_with_gaps_left": (
         "Regeneration stopped: {remaining} of {total} could not be produced — check the "

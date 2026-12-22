@@ -24,6 +24,12 @@ from datetime import datetime
 from pathlib import Path
 
 from scanassistant.core.assembly import AssemblyCoordinator, AssemblyTask
+from scanassistant.core.coin_centering import (
+    ACTION_CENTERED,
+    CenteringProposal,
+    propose_square,
+    resized_square,
+)
 from scanassistant.core.errors import (
     IllegalTransitionError,
     IntegrityCheckFailedError,
@@ -92,6 +98,7 @@ from scanassistant.core.square_frame import (
     to_fractions,
 )
 from scanassistant.core.square_frame import from_fractions as square_from_fractions
+from scanassistant.imaging.coin_detect import CoinDetection
 from scanassistant.journal.journal import Journal
 from scanassistant.journal.techlog import get_logger
 from scanassistant.metadata.xmp_sidecar import render_raw_sidecar
@@ -204,6 +211,11 @@ class SessionHistoryEntry:
     framing: FramingState
 
 
+# Journal actions that set the side of a number's frames: not `reused`, which only
+# carries the previous one over.
+_SIDE_SETTING_ACTIONS = frozenset({"centered", "recentered", "resized", "manual", "recomputed"})
+
+
 class CaptureSession:
     """State machine driving capture for an open campaign."""
 
@@ -307,6 +319,9 @@ class CaptureSession:
         # Naming by idno (`naming.source == "idno"`); every attribute below is
         # unused for a CSV campaign, whose naming path is left untouched.
         self._by_idno = campaign.naming.source == "idno"
+        # `master`: side in pixels of the square frame of each inventory number, shared by
+        # its faces; read from the journal on first use (see `_idno_side`).
+        self._idno_sides: dict[str, int] | None = None
         self._waiting_notified: set[str] = set()  # files already flagged E-27 or E-28
         self._reset_request: _SeriesResetRequest | None = None
         self._pump_failures_notified: set[str] = set()
@@ -1858,6 +1873,7 @@ class CaptureSession:
         components: dict[str, float] | None = None,
         level: str | None = None,
         image_size: tuple[int, int] | None = None,
+        details_extra: dict[str, object] | None = None,
     ) -> list[SessionEvent]:
         """Records a detected/recomputed/edited frame for the current image.
 
@@ -1887,6 +1903,8 @@ class CaptureSession:
                 self.state.last_frame = to_fractions(x, y, side, image_size)
             width = height = side
             angle_deg = 0.0
+            if journal_action in _SIDE_SETTING_ACTIONS:
+                self._remember_idno_side(name, side)
 
         current.framing = FramingState(
             x=x,
@@ -1914,6 +1932,8 @@ class CaptureSession:
             details["side_px"] = width
         if components:
             details["components"] = components
+        if details_extra:
+            details.update(details_extra)
         self.journal.log("FRAMING", journal_action, image=name, details=details)
 
         events: list[SessionEvent] = [
@@ -1935,6 +1955,175 @@ class CaptureSession:
         if initial or last is None:
             return initial_square(image_size, self.campaign.master.square_side_pct)
         return square_from_fractions(last, image_size)
+
+    # --- master: coin centering -----------------------------------------------
+
+    def _master_group(self, name: str) -> str:
+        """Inventory number whose faces share one square side, `""` for an image alone
+        (no idno naming, or a colour chart)."""
+        idno, chart = self._idno_of(name)
+        return "" if chart else idno
+
+    def _idno_side(self, idno: str) -> int | None:
+        """Side of the number's frames: the latest one set by centering or by the operator."""
+        if self._idno_sides is None:
+            sides: dict[str, int] = {}
+            try:
+                entries = read_journal_entries(self.paths, self.fs)
+            except Exception:
+                get_logger().exception("reading the journal for the square sides failed")
+                entries = []
+            for entry in entries:
+                details = entry.get("details") or {}
+                image = entry.get("image")
+                if (
+                    entry.get("type") == "FRAMING"
+                    and entry.get("action") in _SIDE_SETTING_ACTIONS
+                    and isinstance(image, str)
+                    and isinstance(details.get("side_px"), int)
+                ):
+                    group = self._master_group(image)
+                    if group:
+                        sides[group] = details["side_px"]
+            self._idno_sides = sides
+        return self._idno_sides.get(idno)
+
+    def _remember_idno_side(self, name: str, side: int) -> None:
+        group = self._master_group(name)
+        if group:
+            self._idno_side(group)  # hydrates
+            assert self._idno_sides is not None
+            self._idno_sides[group] = side
+
+    def propose_master_frame(
+        self,
+        name: str,
+        image_size: tuple[int, int],
+        coin: CoinDetection | None,
+        *,
+        failure: str = "",
+    ) -> CenteringProposal:
+        """Frame for `name` in `master` mode: centered on `coin`, else the previous frame."""
+        master = self.campaign.master
+        group = self._master_group(name)
+        group_side = self._idno_side(group) if group else None
+        if not master.auto_center:
+            coin, failure = None, "auto_center off"
+        return propose_square(
+            coin,
+            self.master_square(image_size),
+            image_size,
+            margin_pct=master.coin_margin_pct,
+            group_side=group_side,
+            failure=failure,
+        )
+
+    def apply_master_detection(
+        self,
+        name: str,
+        image_size: tuple[int, int],
+        coin: CoinDetection | None,
+        *,
+        failure: str = "",
+        trigger: str = "",
+    ) -> tuple[CenteringProposal, list[SessionEvent]]:
+        """Centers the current image's frame on `coin` (`master`), or keeps the previous one.
+
+        A face needing a larger side than its number has raises that side: the number's
+        earlier faces are resized around their own centre and their exports requeued
+        (the view built from them follows).
+        """
+        proposal = self.propose_master_frame(name, image_size, coin, failure=failure)
+        extra: dict[str, object] = dict(proposal.details)
+        if proposal.reason:
+            extra["reason"] = proposal.reason
+        if trigger:
+            extra["trigger"] = trigger
+        centered = proposal.action == ACTION_CENTERED
+        events = self.apply_frame(
+            name,
+            x=proposal.x,
+            y=proposal.y,
+            width=proposal.side,
+            height=proposal.side,
+            angle_deg=0.0,
+            confidence=proposal.confidence,
+            source="auto" if centered else "reused",
+            journal_action=proposal.action,
+            level=proposal.action,
+            image_size=image_size,
+            details_extra=extra,
+        )
+        if proposal.raises_group_side:
+            events.extend(self._resize_number_faces(name, proposal.side, image_size))
+        return proposal, events
+
+    def _resize_number_faces(
+        self, name: str, side: int, image_size: tuple[int, int]
+    ) -> list[SessionEvent]:
+        """Gives the other faces of `name`'s number the side `side`, same centre, and
+        requeues their exports. Never raises: a face that fails is journaled."""
+        group = self._master_group(name)
+        events: list[SessionEvent] = []
+        kinds = [kind for kind in EXPORT_TASK_KINDS if self._export_enabled(kind)]
+        for row in self.inventory.rows:
+            face = row[self.inventory.name_column]
+            if (
+                face == name
+                or row.get(STATUS_COLUMN) != "done"
+                or self._master_group(face) != group
+            ):
+                continue
+            try:
+                context = rebuild_export_context(
+                    face, self.paths, self.fs, self.campaign.capture.extensions
+                )
+                if context is None or context.width == side:
+                    continue
+                x, y, new_side = resized_square(
+                    (context.x, context.y, context.width), side, image_size
+                )
+                self.journal.log(
+                    "FRAMING",
+                    "resized",
+                    image=face,
+                    details={
+                        "x": x,
+                        "y": y,
+                        "width": new_side,
+                        "height": new_side,
+                        "angle_deg": 0.0,
+                        "confidence": 1.0,
+                        "side_px": new_side,
+                        "before": {"x": context.x, "y": context.y, "side": context.width},
+                        "reason": "number_side_raised",
+                        "caused_by": name,
+                    },
+                )
+                resized = replace(context, x=x, y=y, width=new_side, height=new_side, angle_deg=0.0)
+                self.enqueue_export_context(face, kinds, resized)
+            except Exception as exc:
+                get_logger().exception("resizing %s to the side of %s failed", face, name)
+                self.journal.log(
+                    "FRAMING",
+                    "resize_failed",
+                    image=face,
+                    level="error",
+                    details={"message": str(exc), "caused_by": name},
+                    result="error",
+                )
+                events.append(WarningEvent(code="E-06", details={"name": face, "reason": str(exc)}))
+        return events
+
+    def reset_number_sides(self) -> None:
+        """Forgets the sides read from the journal (after frames were rewritten elsewhere)."""
+        self._idno_sides = None
+
+    def set_last_frame(self, x: int, y: int, side: int, image_size: tuple[int, int]) -> None:
+        """Makes `(x, y, side)` the frame proposed for the next image (`master`)."""
+        x, y, side = clamp_square(x, y, side, image_size)
+        self.state.last_frame = to_fractions(x, y, side, image_size)
+        self._persist_state()
 
     # --- name conflict -----------------------------------------------------
 
