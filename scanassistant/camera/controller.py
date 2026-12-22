@@ -468,7 +468,9 @@ class CameraController:
                     level = self._zoom_level_requested
                     self._zoom_level_pending = False
                 live_view_active = self._renew_if_gone(live_view_active)
-                if self._connected and level != self._zoom_active:
+                # Refused with live view closed ([-2]), and that refusal makes the
+                # backend read the whole configuration from then on: seconds lost.
+                if self._connected and live_view_active and level != self._zoom_active:
                     self._operation = "live view zoom"
 
                     def zoom() -> object:
@@ -752,6 +754,7 @@ class CameraController:
                 self._reset_read_pause()
                 self._last_frame_at = 0.0
                 self._stats.start(time.monotonic())
+                self._restore_zoom()
                 return True
             except CameraBusyError:
                 if delay is None:
@@ -951,6 +954,17 @@ class CameraController:
     def _reset_read_pause(self) -> None:
         self._next_read_at = 0.0
         self._unreadable_in_a_row = 0
+
+    def _restore_zoom(self) -> None:
+        """After a shot: the camera drops its zoom each time live view closes, the
+        interface still shows it. A dead link shows at the next frame."""
+        with self._zoom_level_lock:
+            level = self._zoom_level_requested
+        if not level:
+            return
+        taken = self._safe_call(lambda: self._backend.set_live_view_zoom_level(level))
+        self._take_link_error()
+        self._zoom_active = None if taken is False else level
 
     def _close_live_view(self) -> None:
         previous, self._operation = self._operation, "live view stop"

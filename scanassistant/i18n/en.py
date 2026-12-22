@@ -536,8 +536,8 @@ STRINGS: dict[str, str] = {
     "wizard.step1.mode_simple": "Simple (RAW only)",
     "wizard.step1.hint_negative": "Frame detection, inverted positive, TIFF and JPEG exports.",
     "wizard.step1.hint_master": (
-        "Objects, coins: TIFF and JPEG masters, no inversion. A square frame carries over "
-        "from one image to the next."
+        "Objects, coins: TIFF and JPEG masters, no inversion. The square frame is "
+        "centered on the coin."
     ),
     "wizard.step1.hint_simple": (
         "Only renames and files the RAWs: no frame, no positive, no exports. "
@@ -570,7 +570,7 @@ STRINGS: dict[str, str] = {
     "wizard.step3.validation_warnings": " ({count} warning(s))",
     "wizard.step3.validation_errors": "{count} problem(s) found — fix the CSV and retry:",
     "wizard.master.title": "Square frame",
-    "wizard.master.subtitle": "Every image starts from the previous frame; C resets it.",
+    "wizard.master.subtitle": "The frame is centered on the coin; C centers it again.",
     "wizard.master.square_side": "Square side (% of the short side)",
     "wizard.master.assembly": "Obverse + reverse view",
     "wizard.master.blend_seam": "Blend the seam",

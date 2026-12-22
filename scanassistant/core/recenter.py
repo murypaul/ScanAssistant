@@ -224,7 +224,8 @@ def recenter_campaign(
                 last = outcome
         if faces:
             try:
-                report.assemblies += rebuild_assembly(session, faces[0].name, bool(regenerated))
+                stale = bool(regenerated) or _seam_never_blended(session, faces[0].name, entries)
+                report.assemblies += rebuild_assembly(session, faces[0].name, stale)
             except Exception as exc:
                 _failed(session, faces[0].name, "assembly", exc)
                 report.assembly_failures.append(key)
@@ -578,6 +579,19 @@ def regenerate_exports(
         )
         return message
     return ""
+
+
+def _seam_never_blended(session: CaptureSession, face: str, entries: list[dict]) -> bool:
+    """True for a view built before the seam was blended: its frames may not move."""
+    if not session.campaign.master.assembly.blend_seam:
+        return False
+    idno = (session.inventory.row(face) or {}).get(IDNO_COLUMN, "")
+    return not any(
+        entry.get("type") == "ASSEMBLY"
+        and entry.get("action") == "seam"
+        and (entry.get("details") or {}).get("idno") == idno
+        for entry in entries
+    )
 
 
 def rebuild_assembly(
