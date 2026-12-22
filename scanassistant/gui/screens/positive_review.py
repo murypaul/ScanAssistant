@@ -570,6 +570,8 @@ class PositiveReviewScreen(QWidget):
             worker.wait()
 
     def closeEvent(self, event: QCloseEvent) -> None:
+        # Otherwise a tick after this point starts a worker nothing waits for.
+        self._export_poll_timer.stop()
         self._save_pending_edits()  # flush a pending debounced auto-confirm first
         self._wait_for_workers()
         super().closeEvent(event)
@@ -597,6 +599,7 @@ class PositiveReviewScreen(QWidget):
         self._pending_decode_names.clear()
         self._pending_thumbnail_refresh.clear()
         self._print_engine_loaded_for = None
+        self._export_poll_timer.start()
         self.refresh_list()
 
     def _checked_categories(self) -> frozenset[str]:

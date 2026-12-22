@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.27.0 — 2026-12-23
+
+### New / Changed
+**Interface**
+- The interface is now in French by default. English can be chosen in
+  **Fichier > Préférences… > Général > Langue** and applies at the next
+  start.
+- Logs, including the values in the **Journal** tab, the standard headings
+  of the command-line help and some system error details remain in English.
+  "Live view" keeps its English name.
+- Decimal fields accept both the point and the comma.
+- The Preferences window is wider, so that every tab is visible.
+
+**Installation & Updates**
+- An existing installation switches to French once when updated. English
+  chosen afterwards is kept. Going back to an earlier version still works,
+  and that version shows in English.
+
+### Documentation
+- The French user guide now quotes the labels shown on screen.
+
 ## 1.26.1 — 2026-12-22
 
 ### New / Changed

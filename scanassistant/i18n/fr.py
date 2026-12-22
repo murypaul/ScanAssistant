@@ -368,7 +368,7 @@ _STRINGS: dict[str, str] = {
     "preferences.shortcut_toggle_guides": "Repères des tiers",
     "preferences.shortcut_option_1": "Renommer l'image en cours",
     "preferences.shortcut_option_2": "Remplacer l'existante",
-    "preferences.shortcut_option_3": "Renommer l'existante",
+    "preferences.shortcut_option_3": "Renommer le fichier existant",
     "preferences.shortcut_new_campaign": "Nouvelle campagne",
     "preferences.shortcut_open_campaign": "Ouvrir une campagne",
     "preferences.shortcut_quit": "Quitter",

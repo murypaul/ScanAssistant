@@ -6,6 +6,10 @@ This guide covers the full workflow: creating a campaign, running a
 capture session, and everything the interface can do. For installation,
 see [`README.md`](README.md).
 
+The interface is in French by default, and this guide gives the English
+labels. To switch: **Fichier > Préférences… > Général > Langue**, choose
+**English**, then restart the app.
+
 ## Overview
 
 A **campaign** is one digitization run: a folder tree, a settings file, and
@@ -45,9 +49,9 @@ From the home screen, **New campaign** opens a short wizard:
    validation report before anything is imported. **Idno labels**: no
    file is needed, each series is named after the idno read on its label
    — see [Naming by idno](#naming-by-idno).
-4. **Capture & framing** — default orientation, output size mode, margins,
-   whether automatic framing is on. In *Simple* mode (RAW only, files
-   renamed and moved with no crop detection and no TIFF/JPEG/positive
+4. **Shooting and cropping** — default orientation, output size mode,
+   margins, whether automatic framing is on. In *Simple* mode (RAW only,
+   files renamed and moved with no crop detection and no TIFF/JPEG/positive
    exports at all) the Framing and Exports wizard steps are skipped, since
    neither applies. In *Master* mode this step becomes **Square frame**.
 5. **Exports** — settings for TIFF, JPEG master, and JPEG positive. The
@@ -536,31 +540,31 @@ for review rather than silently accepted.
 ### The calibration screen
 
 A grid of thumbnails (reusing the already-exported JPEG files, no extra
-decode) on the left, filterable by checkable category — flagged for
-review by default, but also already applied confidently or already
-confirmed manually, if you want to double-check either — with multi-select
-(click, Ctrl/Shift-click, or `Ctrl+A` for everything in the current
-filter). The right-hand panel shows a draggable crop rectangle on the full
-(uncropped) preview, with a **Redetect frame** button for the rare case
-where you want a fresh automatic detection instead of the one already
-computed during capture, and four tone groups — film base (Dmin), scan
-exposure, film model (fixed, shown for reference only — not adjustable
-here, it's a single response curve applied to every image regardless of
-film stock, not a per-image or per-campaign choice), and paper model
-(contrast, with black point/soft-clip under an **Advanced** toggle that
-stays open or closed as you move between images). Each group starts on
-**Auto** — its own switch (labeled *Auto*, on by default) takes it to
-**Manual** when switched off, without disturbing the others, and back to
-the automatic estimate when switched on again.
+decode) on the left, filterable by checkable category — flagged for review
+by default, but also already applied confidently or already confirmed
+manually, if you want to double-check either — with multi-select (click,
+Ctrl/Shift-click, or `Ctrl+A` for everything in the current filter). The
+right-hand panel shows a draggable crop rectangle on the full (uncropped)
+preview, with a **Redetect frame** button for the rare case where you want a
+fresh automatic detection instead of the one already computed during
+capture, and four tone groups — film base (Dmin), scan exposure, film model
+(fixed, shown for reference only — not adjustable here, it's a single
+response curve applied to every image regardless of film stock, not a
+per-image or per-campaign choice), and paper model (contrast, with black
+point/soft-clip under an **Advanced** toggle that stays open or closed as
+you move between images). Each group starts on **Auto** — its own switch
+(labeled *Auto*, on by default) takes it to manual when switched off,
+without disturbing the others, and back to the automatic estimate when
+switched on again.
 
 #### Picking the film base
 
 Deciding the film base (Dmin) by eye on three RGB sliders is hard to get
 right. The **Pick from image** button next to the Dmin group arms a
-crosshair: click anywhere on the negative — ideally its own unexposed
-border — and the three sliders are set from the actual color sampled
-there, switching that group to Manual. Fine-tune with the sliders
-afterwards if needed.
+crosshair: click anywhere on the negative — ideally its own unexposed border
+— and the three sliders are set from the actual color sampled there,
+switching that group to manual. Fine-tune with the sliders afterwards if
+needed.
 
 Because a real render is expensive, the preview only updates once a change
 is committed (released a slider or the crop handle, toggled a switch,
@@ -701,7 +705,8 @@ are edited from the project screen — no manual editing needed.
 Machine-wide preferences live in **File ▸ Preferences** (disabled during
 capture, like most menus), applied and saved as soon as you change them:
 
-- **General** — reopen the last project on startup.
+- **General** — reopen the last project on startup, and **Language**
+  (**Français**, the default, or **English**), applied at the next start.
 - **Processing** — the exiftool path (with a browse/test button), whether
   closing waits for exports still in progress, the maximum negative name
   length accepted when importing a new CSV, and the number of worker

@@ -57,6 +57,9 @@ flat objects) run by a single operator over long, interruptible sessions.
 - **Full audit trail** — every significant action is logged (JSON Lines),
   independent of the CSV inventory itself.
 
+The interface is in French by default. For English: **Fichier >
+Préférences… > Général > Langue**, then restart.
+
 See [`USER_GUIDE.md`](USER_GUIDE.md) for the full workflow, screens, and
 keyboard shortcuts.
 
@@ -196,16 +199,16 @@ et interruptibles.
   argentique lui-même (base du film par canal, échantillonnée directement
   sur le négatif ou prélevée à la main, courbe de réponse du film, réponse
   du papier) pour une inversion fidèle au fonctionnement physique du
-  négatif. Il exclut aussi automatiquement la bordure non exposée du
-  négatif de son cadrage quand la confiance est suffisante, avec un écran
-  de calibrage dédié — grille de vignettes, réglage par image ou par lot,
+  négatif. Il exclut aussi automatiquement la bordure non exposée du négatif
+  de son cadrage quand la confiance est suffisante, avec un écran de réglage
+  des positifs dédié — grille de vignettes, réglage par image ou par lot,
   annulation/rétablissement — pour les cas où elle ne l'est pas ou qui
   demandent une retouche manuelle — les fichiers maîtres archivistiques
   gardent toujours le négatif entier.
 - **Mode master pour les objets** — pour les monnaies et autres objets à
   plat : TIFF 16 bits et JPEG maître pleine taille sans inversion, cadre
-  carré centré sur la monnaie, écran Check frames, et vue avers + revers
-  facultative par idno.
+  carré centré sur la monnaie, écran Vérifier les cadres, et vue avers +
+  revers facultative par idno.
 - **Copie vérifiée** — copie d'une campagne vers un disque, chaque fichier
   étant relu et comparé.
 - **Métadonnées** — EXIF conservé, IPTC/XMP écrits à partir des réglages
@@ -223,6 +226,9 @@ et interruptibles.
   connexion, puis suit le même chemin que tout autre fichier.
 - **Traçabilité complète** — chaque action significative est journalisée
   (JSON Lines), indépendamment de l'inventaire CSV lui-même.
+
+L'interface est en français par défaut ; l'anglais se choisit dans
+**Fichier > Préférences… > Général > Langue** (au redémarrage).
 
 Voir [`USER_GUIDE.fr.md`](USER_GUIDE.fr.md) pour le flux complet, les
 écrans, et les raccourcis clavier.
@@ -305,15 +311,15 @@ l'exécution, avec une seule exception explicite et ciblée pour les mises à
 jour. Deux façons de la déclencher, toutes deux volontaires, jamais
 automatiques en tâche de fond :
 
-- **Help ▸ Check for updates…**, à tout moment. Indique si vous êtes à
-  jour et, sinon, propose de mettre à jour sur place : la même commande
+- **Aide > Chercher les mises à jour…**, à tout moment. Indique si vous êtes
+  à jour et, sinon, propose de mettre à jour sur place : la même commande
   `git pull` que les scripts d'installation, puis une réinstallation des
   dépendances, exactement là où l'app se trouve déjà — pas de nouveau
   téléchargement, pas de nouveau dossier. Redémarrez ensuite pour utiliser
   la nouvelle version.
-- Une vérification automatique unique au démarrage, désactivée par défaut.
-  À activer dans **File ▸ Preferences ▸ Updates**. Si une mise à jour est
-  trouvée, une note discrète apparaît sur l'écran d'accueil — jamais de
+- Une vérification automatique unique au démarrage, désactivée par défaut. À
+  activer dans **Fichier > Préférences… > Mises à jour**. Si une mise à jour
+  est trouvée, une note discrète apparaît sur l'écran d'accueil — jamais de
   popup.
 
 Les deux nécessitent `git` et une copie du dépôt avec un remote configuré
