@@ -315,6 +315,32 @@ class GphotoCameraBackend:
         except gphoto2.GPhoto2Error as exc:
             _raise_for_gphoto_error(exc)
 
+    def release_control(self) -> bool:
+        """Takes a Nikon body out of computer control mode, so that its dials
+        and menus answer. The next trigger or preview read takes it back.
+        Returns False when the body has no such setting.
+
+        A failure here says nothing about the USB link, so it is traced but not
+        kept as a link error. The setting always reads "0": it is written
+        without looking at its value."""
+        camera = self._require_camera()
+        try:
+            write = camera.set_single_config
+            with self.trace.command("get controlmode"):
+                widget = camera.get_single_config("controlmode", self._context)
+            widget.set_value("0")
+            with self.trace.command("set controlmode=0"):
+                write("controlmode", widget, self._context)
+        except AttributeError:
+            return False
+        except gphoto2.GPhoto2Error as exc:
+            if _is_single_refusal(exc):
+                return False
+            if _is_busy(exc):
+                raise CameraBusyError(str(exc)) from exc
+            raise CameraIOError(str(exc)) from exc
+        return True
+
     def read_image_quality(self) -> str | None:
         try:
             value = str(self._read_setting("imagequality").get_value())

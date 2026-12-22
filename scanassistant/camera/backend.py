@@ -69,6 +69,13 @@ class CameraBackend(Protocol):
         read back — some bodies silently ignore an unsupported value."""
         ...
 
+    def release_control(self) -> bool:
+        """Gives the body its dials and menus back; the next trigger or preview
+        read takes control again. False when the body has no such setting.
+        Raises `CameraBusyError` or `CameraIOError`, neither of which tells
+        anything about the link."""
+        ...
+
     def read_image_quality(self) -> str | None:
         """The camera's image quality setting ("NEF (Raw)", "NEF+Fine", ...), or
         `None` when the body has no such setting or it cannot be read. Never raises."""
@@ -214,6 +221,7 @@ class FakeCameraBackend:
         self.zoom_level_requests: list[int] = []
         self.present = True  # what `camera_present` answers: False simulates an unplugged body
         self.stop_live_view_calls = 0
+        self.release_control_calls = 0
         self._start_live_view_attempts = 0
 
     def connect(self) -> None:
@@ -229,6 +237,10 @@ class FakeCameraBackend:
         if not self.connected:
             raise CameraNotFoundError("not connected")
         return self.reported_capture_target or target
+
+    def release_control(self) -> bool:
+        self.release_control_calls += 1
+        return True
 
     def read_image_quality(self) -> str | None:
         return self.image_quality

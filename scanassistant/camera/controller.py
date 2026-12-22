@@ -149,6 +149,14 @@ _LINK_RETRY_DELAY_S = 0.3  # before the single retry of a command after an I/O e
 _MAX_REOPENS = 3
 _REOPEN_WINDOW_S = 60.0
 
+# A Nikon body under computer control ignores its dials and menus. Control is
+# given back once live view is closed and nothing else is asked for, a short
+# moment after the last operation (a command queued meanwhile goes first, and
+# the body answers "busy" right after an opening or a closing). A busy body is
+# asked again a few times, then left as it is.
+_RELEASE_DELAY_S = 0.3
+_RELEASE_RETRY_DELAYS_S: tuple[float, ...] = (0.3, 0.6, 1.2)
+
 # An unexpected exception anywhere in the camera thread is logged and shown once
 # per incident, then the loop goes on after a growing pause.
 _FAULT_PAUSES_S: tuple[float, ...] = (0.1, 0.5, 1.0, 2.0, 5.0)
@@ -219,6 +227,10 @@ class CameraController:
         self._reconnect_at: float | None = None
         self._reconnect_needs_settle = False
         self._reopen_times: deque[float] = deque(maxlen=_MAX_REOPENS)
+        # Control mode of the body: when to give it back, and whether it can be.
+        self._release_at: float | None = None
+        self._release_attempts = 0
+        self._release_supported = True
         self._live_view_wanted = False  # opened by the operator and not closed since
         self._resume_live_view = False  # reopen it with the next session
         self._capture_target = capture_target
@@ -358,6 +370,8 @@ class CameraController:
                         except Exception as exc:  # recovery of the live view first
                             live_view_active = self._handle_read_crash(exc)
                         self._log_stats_if_due()
+                    else:
+                        self._release_control_if_due()
                 except Exception as exc:
                     self._report_fault(exc)
                 self._operation = "none"
@@ -403,7 +417,9 @@ class CameraController:
         if live_view_active:
             return _LIVE_VIEW_POLL_INTERVAL_S
         if self._connected:
-            return _SESSION_CHECK_INTERVAL_S
+            if self._release_at is None:
+                return _SESSION_CHECK_INTERVAL_S
+            return min(_SESSION_CHECK_INTERVAL_S, max(0.0, self._release_at - time.monotonic()))
         if self._reconnect_at is not None:
             return max(0.01, self._reconnect_at - time.monotonic())
         if self._failure is not None:
@@ -444,6 +460,7 @@ class CameraController:
                     if self._view_open is not False:
                         self._close_live_view()
                         self._check_link(retry=self._backend.stop_live_view)
+                    self._release_later()
                 self._reset_live_view_faults()
                 return False
             if command is _Command.SET_LIVE_VIEW_ZOOM:
@@ -659,7 +676,39 @@ class CameraController:
             error = self._take_link_error()
             if error is not None and (error.dead or self._session_gone()):
                 self._lose_session(str(error))
+                return
+            self._release_supported = True
+            self._release_later()
             return
+
+    # --- control of the body ------------------------------------------------------
+
+    def _release_later(self) -> None:
+        """An operation may have taken control of the body: give it back once idle."""
+        self._release_at = time.monotonic() + _RELEASE_DELAY_S
+        self._release_attempts = 0
+
+    def _release_control_if_due(self) -> None:
+        """Best effort, with live view closed: a failure is only logged."""
+        if self._release_at is None or not self._connected or time.monotonic() < self._release_at:
+            return
+        self._release_at = None
+        if not self._release_supported:
+            return
+        self._operation = "release control"
+        try:
+            self._release_supported = self._backend.release_control()
+            if not self._release_supported:
+                get_logger().info("this camera has no control mode setting: left as it is")
+        except CameraBusyError:
+            if self._release_attempts < len(_RELEASE_RETRY_DELAYS_S):
+                pause = _RELEASE_RETRY_DELAYS_S[self._release_attempts]
+                self._release_at = time.monotonic() + pause
+                self._release_attempts += 1
+            else:
+                get_logger().warning("camera still busy: its dials stay locked for now")
+        except Exception as exc:  # never worth a banner or a new session
+            get_logger().warning("camera control could not be given back: %s", exc)
 
     def _check_image_quality(self) -> None:
         """Warns when the body is not on RAW only: a RAW+JPEG shot would
@@ -692,6 +741,7 @@ class CameraController:
             return False
         self._operation = "live view start"
         self._zoom_active = None
+        self._release_later()  # done only if live view ends up closed
         link_retried = False
         for delay in _LIVE_VIEW_RETRY_DELAYS_S:
             try:
@@ -734,6 +784,7 @@ class CameraController:
             self._emit_error(CODE_NOT_DETECTED, {})
             return live_view_active
         self._operation = "trigger capture"
+        self._release_later()
         for delay in _TRIGGER_RETRY_DELAYS_S:
             try:
                 self._backend.trigger_capture()
@@ -769,6 +820,7 @@ class CameraController:
             self._recovery_restart_at = None
             self._unreadable_since = None
             self._last_trigger_done_at = time.monotonic()
+            self._release_later()  # counted from the end of the download
 
     def _download_after_trigger(self) -> None:
         with self._download_folder_lock:
