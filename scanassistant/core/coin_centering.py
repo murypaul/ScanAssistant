@@ -115,17 +115,31 @@ def holding_square(
     return clamp_square(x, y, side, image_size)
 
 
-def vertical_offsets(coins: list[Coin], side: int) -> list[float]:
+def vertical_offsets(
+    coins: list[Coin], side: int, margin_pct: float = FLOOR_MARGIN_PCT
+) -> list[float]:
     """Height of each coin's centre inside its frame, the same for all faces as far
-    as their photos allow: `side / 2` (centered) whenever every face can be."""
+    as their photos allow: `side / 2` (centered) whenever every face can be.
+
+    The floor margin above and below each coin comes first: a face is only moved off
+    centre, to match the others, within what keeps it (or all its photo has).
+    """
+    floor_pct = min(margin_pct, FLOOR_MARGIN_PCT)
     ranges = []
     for detection, (_, height) in coins:
         # The frame stays in the photo and, when it can, holds the whole coin.
         lowest = max(detection.cy - (height - side), 0.0)
         highest = min(detection.cy, float(side))
         radius = detection.diameter / 2
-        if max(lowest, radius) <= min(highest, side - radius):
-            lowest, highest = max(lowest, radius), min(highest, side - radius)
+        # Half a pixel of slack: the side is a whole number.
+        floor = max(detection.diameter * floor_pct / 100 - 0.5, 0.0)
+        above = min(floor, max(detection.cy - radius, 0.0))
+        below = min(floor, max(height - detection.cy - radius, 0.0))
+        for top, bottom in ((above, below), (0.0, 0.0)):  # else: at least whole
+            low, high = max(lowest, radius + top), min(highest, side - radius - bottom)
+            if low <= high:
+                lowest, highest = low, high
+                break
         ranges.append((lowest, highest))
     lowest_all = max(low for low, _ in ranges)
     highest_all = min(high for _, high in ranges)

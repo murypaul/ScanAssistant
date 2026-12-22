@@ -9,12 +9,13 @@ goes on to the next image meanwhile. The rules are in `core.frame_check`.
 from __future__ import annotations
 
 from collections import OrderedDict, deque
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
 import cv2
 import numpy as np
-from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QIcon, QImage, QKeyEvent, QPixmap
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -40,6 +41,7 @@ from scanassistant.core.frame_check import (
     apply_corrections,
     automatic_square,
     confirm_frame,
+    file_stamp,
     frame_doubts,
     load_records,
     plan_corrections,
@@ -66,6 +68,7 @@ from scanassistant.journal.techlog import get_logger
 _THUMB_PIXELS = 420  # long edge of the thumbnail kept in memory
 _EDIT_PIXELS = 2400  # long edge of the image opened large
 _EDIT_CACHE = 3
+_RETRY_MS = 500  # between two tries to start on files something else is writing
 _ICON_SIZE = 280
 _GRID_CELL = QSize(_ICON_SIZE + 24, 250)
 _NAME_ROLE = Qt.ItemDataRole.UserRole
@@ -145,10 +148,18 @@ class CheckFramesScreen(QWidget):
         self._failed: set[str] = set()
         self._pending: dict[str, int] = {}
         self._jobs: deque[list[Correction]] = deque()
+        # Set by the main window: why no file may be written now, `""` when one may.
+        self.write_refusal: Callable[[], str] = lambda: ""
+        self._retry = QTimer(self)
+        self._retry.setSingleShot(True)
+        self._retry.setInterval(_RETRY_MS)
+        self._retry.timeout.connect(self._start_next)
+        self._waiting = ""  # the refusal on screen
         self._applier: _ApplyWorker | None = None
         self._loader: _LoadWorker | None = None
         self._edit_loader: _LoadWorker | None = None
-        self._thumbs: dict[Path, _Image] = {}  # by RAW, kept between two openings
+        self._thumbs: dict[tuple[Path, int, int], _Image] = {}  # kept between two openings
+        self._cache_keys: dict[str, tuple[Path, int, int] | None] = {}
         self._images: dict[str, _Image] = {}
         self._previews: OrderedDict[str, _Image] = OrderedDict()
         self._editing: str | None = None
@@ -306,7 +317,8 @@ class CheckFramesScreen(QWidget):
         for name, record in self._records.items():
             if name in self._images or record.context is None:
                 continue
-            cached = self._thumbs.get(record.context.raw_path)
+            key = self._cache_keys[name] = _cache_key(record.context.raw_path)
+            cached = self._thumbs.get(key) if key is not None else None
             if cached is not None:
                 self._on_loaded(name, cached)
             else:
@@ -332,7 +344,8 @@ class CheckFramesScreen(QWidget):
         record = self._records.get(name)
         if record is None or record.context is None:
             return
-        self._thumbs[record.context.raw_path] = image
+        if (key := self._cache_keys.get(name)) is not None:
+            self._thumbs[key] = image
         self._images[name] = image
         if name not in self._first and self._doubts(name):
             self._move_to_first(name)
@@ -374,7 +387,11 @@ class CheckFramesScreen(QWidget):
         image = self._images.get(name)
         if image is not None and not record.chart:
             doubts += frame_doubts(
-                self._squares.get(name), image.detection, image.size, corrected=record.corrected
+                self._squares.get(name),
+                image.detection,
+                image.size,
+                corrected=record.corrected,
+                margin_pct=self._margin_pct(),
             )
         square = self._squares.get(name)
         if square is not None and any(
@@ -384,6 +401,9 @@ class CheckFramesScreen(QWidget):
         ):
             doubts.append(SIZES)
         return doubts
+
+    def _margin_pct(self) -> float:
+        return self._session.campaign.master.coin_margin_pct
 
     def _status_text(self, name: str) -> str:
         if self._pending.get(name):
@@ -672,7 +692,7 @@ class CheckFramesScreen(QWidget):
         if self._edit_square == self._squares[name]:
             if not self._confirmable(name):
                 return
-            error = confirm_frame(self._session, name)
+            error = confirm_frame(self._session, name, self._records[name].context.raw_path)
             if error:
                 self._message = t("check_frames.confirm_failed", error=error)
                 self._update_edit_labels()
@@ -735,6 +755,15 @@ class CheckFramesScreen(QWidget):
     def _start_next(self) -> None:
         if self._applier is not None or not self._jobs:
             return
+        if reason := self.write_refusal():
+            # Kept queued, tried again: two writers never share the files.
+            self._message = self._waiting = reason
+            self._retry.start()
+            self._update_status()
+            return
+        if self._waiting and self._message == self._waiting:
+            self._message = ""
+        self._waiting = ""
         assert self._session is not None and self._runner is not None
         applier = _ApplyWorker(self._session, self._runner, self._jobs.popleft())
         applier.done.connect(self._on_applied)
@@ -825,6 +854,12 @@ class CheckFramesScreen(QWidget):
             self.confirm_current()
         else:
             super().keyPressEvent(event)
+
+
+def _cache_key(raw_path: Path) -> tuple[Path, int, int] | None:
+    """A photo taken again under the same name must not show the old one."""
+    stamp = file_stamp(raw_path)
+    return None if stamp is None else (raw_path, *stamp)
 
 
 def _shrink(pixels: np.ndarray, long_edge: int) -> np.ndarray:

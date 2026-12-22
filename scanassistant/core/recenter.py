@@ -206,7 +206,7 @@ def recenter_campaign(
         number = _number_side(key, faces, margin)
         report.numbers.append(number)
         regenerated: list[str] = []
-        offsets = _offsets(faces, number.side_px)
+        offsets = _offsets(faces, number.side_px, margin)
         for face in faces:
             try:
                 if face.corrected:
@@ -323,12 +323,12 @@ def _coins(faces: list[_Face]) -> list[tuple[str, CoinDetection, tuple[int, int]
     ]
 
 
-def _offsets(faces: list[_Face], side: int | None) -> dict[str, float]:
+def _offsets(faces: list[_Face], side: int | None, margin_pct: float) -> dict[str, float]:
     """Height of each found coin in its frame, the same for the faces of a number."""
     coins = _coins(faces)
     if side is None or not coins:
         return {}
-    offsets = vertical_offsets([(coin, size) for _, coin, size in coins], side)
+    offsets = vertical_offsets([(coin, size) for _, coin, size in coins], side, margin_pct)
     return dict(zip((name for name, _, _ in coins), offsets, strict=True))
 
 

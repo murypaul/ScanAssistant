@@ -2109,7 +2109,7 @@ class CaptureSession:
         """Height of each coin in its frame: the current one, then `_following(others)`."""
         coins = [(coin, image_size)]
         coins += [(f.coin, image_size) for f in self._following(others)]
-        return vertical_offsets(coins, side)
+        return vertical_offsets(coins, side, self.campaign.master.coin_margin_pct)
 
     def _face_targets(
         self, name: str, image_size: tuple[int, int], coin: CoinDetection, side: int
@@ -3292,6 +3292,11 @@ class CaptureSession:
         self.export_executor.shutdown()
         if self._positive_finalize_executor is not None:
             self._positive_finalize_executor.shutdown()
+
+    @property
+    def exports_suspended(self) -> bool:
+        """A critical fault holds the export queue: nothing moves until resumed."""
+        return self._suspended_code is not None
 
     def collect_export_progress(self) -> list[SessionEvent]:
         """Non-blocking check-in while waiting out a `stop(wait_for_exports=False)`.

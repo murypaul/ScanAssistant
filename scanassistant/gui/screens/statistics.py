@@ -32,6 +32,7 @@ from scanassistant.core.completeness import (
 from scanassistant.core.recenter import RecenterReport, store_coin_margin
 from scanassistant.core.recovery import read_journal_entries
 from scanassistant.core.session import CaptureSession
+from scanassistant.gui.exclusions import Request
 from scanassistant.gui.recenter_worker import RecenterWorker
 from scanassistant.gui.widgets.pin_checkbox import make_pin_checkbox
 from scanassistant.i18n import recenter_refusal, t
@@ -115,8 +116,8 @@ class StatisticsScreen(QWidget):
         self.recenter_cancel_button.clicked.connect(self._on_recenter_cancel)
         self.recenter_cancel_button.setEnabled(False)
         self.recenter_corrected_checkbox = QCheckBox(t("statistics.recenter_include_corrected"))
-        # Set by the main window: why nothing may be rewritten now, `""` when it may.
-        self.busy_reason: Callable[[], str] = lambda: ""
+        # Set by the main window: why a request may not start now, `""` when it may.
+        self.busy_reason: Callable[[Request], str] = lambda _request: ""
         self._recenter_widgets = [
             QLabel(t("statistics.recenter_margin")),
             self.recenter_margin_spin,
@@ -231,7 +232,7 @@ class StatisticsScreen(QWidget):
         ]
         if not selected:
             return
-        if reason := self.busy_reason():
+        if reason := self.busy_reason(Request.REGENERATE):
             self.status_label.setText(reason)
             return
         # `regenerate_selection` only *submits* to the background executor
@@ -287,11 +288,15 @@ class StatisticsScreen(QWidget):
         """True while a recentering runs: a capture must not start meanwhile."""
         return self._recenter_worker is not None
 
+    def stop_recentering(self) -> None:
+        """Ends the run after the image under way (quitting)."""
+        self._on_recenter_cancel()
+
     def _on_recenter(self) -> None:
         session = self._session
         if session is None or self._recenter_worker is not None:
             return
-        if reason := self.busy_reason():
+        if reason := self.busy_reason(Request.RECENTER):
             self.status_label.setText(reason)
             return
         margin = self.recenter_margin_spin.value()

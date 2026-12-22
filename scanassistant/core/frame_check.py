@@ -11,8 +11,10 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
+from pathlib import Path
 
 from scanassistant.core.coin_centering import (
+    FLOOR_MARGIN_PCT,
     coin_margin_px,
     coin_square,
     holding_square,
@@ -42,11 +44,13 @@ LOW_CONFIDENCE = 0.8
 # Distance between the frame's centre and the coin's, in shares of the side.
 OFF_CENTRE_SHARE = 0.03
 _CUT_SHARE = 0.005  # the coin may graze the edge by this much (detection noise)
+_MARGIN_SLACK = 0.001  # share of the diameter under the floor margin that is mere rounding
 
 NOT_FOUND = "not_found"
 LOW = "low_confidence"
 OFF_CENTRE = "off_centre"
 CUT = "coin_cut"
+NARROW = "narrow_margin"
 SIZES = "sizes_differ"
 INTERRUPTED = "interrupted"
 FAILED = "failed"
@@ -112,9 +116,12 @@ def load_records(session: CaptureSession) -> list[FrameRecord]:
                     entries=entries,
                 )
                 record.problem = "" if record.context is not None else NO_FRAME
-            marks = marks_of(entries_of_image(entries, name))
+            own = entries_of_image(entries, name)
+            marks = marks_of(own)
             record.corrected, record.interrupted = marks.corrected, marks.interrupted
             record.confirmed, record.enlarged = marks.confirmed, marks.enlarged
+            if record.confirmed and record.context is not None:
+                record.confirmed = _same_photo(own, record.context.raw_path)
         except Exception:  # one unreadable image never hides the others
             get_logger().exception("frame check: reading the frame of %s failed", name)
             record.context, record.problem = None, NO_FRAME
@@ -128,6 +135,7 @@ def frame_doubts(
     image_size: tuple[int, int] | None,
     *,
     corrected: bool = False,
+    margin_pct: float = FLOOR_MARGIN_PCT,
 ) -> list[str]:
     """Why the frame deserves a look, from the coin alone. Nothing for a frame the
     operator placed, or while the coin has not been looked for (`detection` is None)."""
@@ -142,6 +150,10 @@ def frame_doubts(
         doubts.append(OFF_CENTRE)
     elif coin_margin_px(detection, x, y, side) < -_CUT_SHARE * side:
         doubts.append(CUT)
+    else:  # e.g. a coin too close to the edge of its photo for the floor margin
+        floor = min(margin_pct, FLOOR_MARGIN_PCT) / 100 - _MARGIN_SLACK
+        if coin_margin_px(detection, x, y, side) < floor * detection.diameter:
+            doubts.append(NARROW)
     return doubts
 
 
@@ -163,7 +175,7 @@ def automatic_square(
     else:
         wanted = max(measured_side(found, margin_pct, image_size)[0] for found, _ in coins)
         side = tightened_side(wanted, coins, margin_pct)
-    offset = vertical_offsets(coins, side)[0]
+    offset = vertical_offsets(coins, side, margin_pct)[0]
     return coin_square(detection, side, image_size, offset)
 
 
@@ -299,11 +311,28 @@ def _apply_one(session: CaptureSession, runner: ExportRunner, correction: Correc
     return ""
 
 
-def confirm_frame(session: CaptureSession, name: str) -> str:
+def file_stamp(path: Path) -> list[int] | None:
+    """Size and modification time of a file: tells a photo taken again apart."""
+    try:
+        status = path.stat()
+    except OSError:
+        return None
+    return [status.st_size, status.st_mtime_ns]
+
+
+def _same_photo(entries: list[dict], raw_path: Path) -> bool:
+    for entry in reversed(entries):
+        if entry.get("type") == "FRAMING" and entry.get("action") == CONFIRMED:
+            stamp = (entry.get("details") or {}).get("raw")
+            return stamp is not None and stamp == file_stamp(raw_path)
+    return False
+
+
+def confirm_frame(session: CaptureSession, name: str, raw_path: Path) -> str:
     """Records that the operator found the frame of `name` right: nothing is rewritten.
     Returns why it could not be recorded, `""` when it was."""
     try:
-        session.journal.log("FRAMING", CONFIRMED, image=name)
+        session.journal.log("FRAMING", CONFIRMED, image=name, details={"raw": file_stamp(raw_path)})
     except Exception as exc:
         get_logger().exception("frame check: confirming %s failed", name)
         return f"{type(exc).__name__}: {exc}"

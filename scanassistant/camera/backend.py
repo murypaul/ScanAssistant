@@ -105,9 +105,18 @@ class CameraBackend(Protocol):
         traffic, never raises; `True` whenever it cannot tell."""
         ...
 
-    def camera_addresses(self) -> frozenset[str] | None:
-        """USB numbers of the cameras present, `None` when it cannot tell. A new
-        number means the session opened on the old one is dead."""
+    def camera_devices(self) -> dict[str, str] | None:
+        """Cameras on the USB bus, number to identity; `None` when it cannot tell."""
+        ...
+
+    def session_address(self) -> str | None:
+        """USB number of the camera the open session is on, `None` when unknown.
+        Once gone from the bus, the session is dead."""
+        ...
+
+    def take_renamed_files(self) -> list[tuple[str, str]]:
+        """Downloaded files saved under another name because theirs was taken,
+        as (camera name, saved name), since the last call."""
         ...
 
     def take_link_error(self) -> CameraLinkError | None:

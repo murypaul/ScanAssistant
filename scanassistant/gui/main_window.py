@@ -48,6 +48,7 @@ from scanassistant.core.session import CaptureSession
 from scanassistant.gui.campaign_copy_worker import copies_running, stop_running_copies
 from scanassistant.gui.dialogs.preferences import PreferencesDialog
 from scanassistant.gui.errors import format_business_error, format_critical
+from scanassistant.gui.exclusions import Activity, Request, reason_key, refused_by
 from scanassistant.gui.screens.campaign_copy import CampaignCopyScreen
 from scanassistant.gui.screens.capture import CaptureScreen
 from scanassistant.gui.screens.capture_simple import SimpleCaptureScreen
@@ -194,6 +195,7 @@ class MainWindow(QMainWindow):
         # know about.
         self._shutdown_offline_session: CaptureSession | None = None
         self._shutdown_frames = False  # the panel waits for corrected frames' files
+        self._shutdown_recentering = False  # ... or for the recentering's image under way
         # `_build_offline_session`'s own cache: it now spins up a real
         # background thread pool (`positive_finalize_executor`), so it must
         # not be rebuilt from scratch on every Statistics/Positive review
@@ -271,7 +273,8 @@ class MainWindow(QMainWindow):
         self.positive_review_screen.closed.connect(self._show_project)
         self.check_frames_screen = CheckFramesScreen(self._shortcuts)
         self.check_frames_screen.closed.connect(self._show_project)
-        self.statistics_screen.busy_reason = self._rewrite_busy_reason
+        self.statistics_screen.busy_reason = self._refusal
+        self.check_frames_screen.write_refusal = lambda: self._refusal(Request.FRAME_WRITE)
 
         self._stack = QStackedWidget()
         self._stack.currentChanged.connect(self._trace_screen)
@@ -749,9 +752,9 @@ class MainWindow(QMainWindow):
         self.context.camera_trace.action(f"screen opened {type(screen).__name__}")
 
     def _open_project(self, root: Path) -> None:
-        if self.campaign_copy_screen.is_copying():
-            # Opening another campaign would release the lock of the one being copied.
-            QMessageBox.warning(self, t("home.open_failed_title"), t("copy.busy_open"))
+        # Opening another campaign releases the lock of this one.
+        if reason := self._refusal(Request.OPEN_PROJECT):
+            QMessageBox.warning(self, t("home.open_failed_title"), reason)
             return
         if self.capture_screen.session is not None:
             # Switching projects (new/open/recent) while a capture is
@@ -761,7 +764,7 @@ class MainWindow(QMainWindow):
             self.capture_screen.stop_capture()
         # Files of corrected frames are written under the current campaign's lock.
         self.check_frames_screen.flush()
-        if reason := self._frames_busy_reason():
+        if reason := self._refusal(Request.OPEN_PROJECT):
             QMessageBox.warning(self, t("home.open_failed_title"), reason)
             return
 
@@ -779,6 +782,7 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, t("home.open_failed_title"), format_business_error(exc))
             return
 
+        self.statistics_screen.close()  # its session is the campaign left behind
         self._release_lock()
         self._lock = lock
         self._lock_was_stale = lock.was_stale  # consumed once by `_on_start_capture`
@@ -843,17 +847,7 @@ class MainWindow(QMainWindow):
         screen.activateWindow()
 
     def _copy_blocked_reason(self) -> str | None:
-        if self.capture_screen.session is not None:
-            return t("copy.blocked_capture")
-        if self.statistics_screen.is_recentering():
-            return t("copy.blocked_recentering")
-        # The frame check rewrites files as soon as an image is left: not while it is open.
-        if (
-            self.check_frames_screen.is_regenerating()
-            or self._stack.currentWidget() is self.check_frames_screen
-        ):
-            return t("copy.blocked_check_frames")
-        return None
+        return self._refusal(Request.COPY) or None
 
     def _save_copy_choices(self, destination: str, groups: list[str]) -> None:
         self.context.config.campaign_copy.destination = destination
@@ -882,26 +876,41 @@ class MainWindow(QMainWindow):
 
     # --- check frames (master) ------------------------------------------------
 
-    def _frames_busy_reason(self) -> str:
-        """Why nothing else may work on the files while the frame check redoes some."""
-        return t("check_frames.busy") if self.check_frames_screen.is_regenerating() else ""
+    def _activities(self) -> set[Activity]:
+        """What is going on with the open campaign's files (`gui.exclusions`)."""
+        screen = self._stack.currentWidget()
+        offline = self._offline_session
+        if offline is not None and len(offline.export_queue):
+            offline.collect_export_progress()
+        ongoing = {
+            Activity.CAPTURE: self.capture_screen.session is not None,
+            Activity.RECENTERING: self.statistics_screen.is_recentering(),
+            Activity.FRAME_WRITING: self.check_frames_screen.is_regenerating(),
+            Activity.FRAME_CHECK: screen is self.check_frames_screen,
+            Activity.COPY: self.campaign_copy_screen.is_copying(),
+            # A queue held by a critical fault writes nothing: it must not hold
+            # the operator (it stays in state.json and resumes with the capture).
+            Activity.REGENERATION: offline is not None
+            and len(offline.export_queue) > 0
+            and not offline.exports_suspended,
+            Activity.POSITIVE_REVIEW: screen is self.positive_review_screen,
+        }
+        return {activity for activity, on in ongoing.items() if on}
 
-    def _rewrite_busy_reason(self) -> str:
-        """Why no file of the campaign may be rewritten now, `""` when it may."""
-        if self.campaign_copy_screen.is_copying():
-            return t("copy.blocked_rewrite")
-        return self._frames_busy_reason()
+    def _refusal(self, request: Request) -> str:
+        """Why `request` may not start now, `""` when it may."""
+        activity = refused_by(request, self._activities())
+        return "" if activity is None else t(reason_key(request, activity))
 
     def _on_open_check_frames(self) -> None:
         session = self.capture_screen.session or self._build_offline_session()
         if session is None:
             return
+        if reason := self._refusal(Request.CHECK_FRAMES):
+            QMessageBox.warning(self, t("check_frames.title"), reason)
+            return
         reason = ""
-        if self.campaign_copy_screen.is_copying():
-            reason = "copying"
-        elif self.statistics_screen.is_recentering():
-            reason = "recentering"
-        elif not self.check_frames_screen.is_regenerating():
+        if not self.check_frames_screen.is_regenerating():
             session.collect_export_progress()
             try:
                 check_can_recenter(session)
@@ -937,6 +946,9 @@ class MainWindow(QMainWindow):
             QMessageBox.information(
                 self, t("positive_review.title"), t("positive_review.unavailable")
             )
+            return
+        if reason := self._refusal(Request.POSITIVE_REVIEW):
+            QMessageBox.warning(self, t("positive_review.title"), reason)
             return
         self.positive_review_screen.load(session)
         self._show_positive_review()
@@ -1136,7 +1148,7 @@ class MainWindow(QMainWindow):
         session = self.capture_screen.session or self._build_offline_session()
         if session is None:
             return
-        if reason := self._rewrite_busy_reason():
+        if reason := self._refusal(Request.REDO):
             QMessageBox.warning(self, t("project.redo_image_title"), reason)
             return
         try:
@@ -1177,18 +1189,9 @@ class MainWindow(QMainWindow):
     )
 
     def _on_start_capture(self) -> None:
-        if self.statistics_screen.is_recentering():
-            # The recentering rewrites exports and the journal: no capture meanwhile.
-            # Same path as the other entry conditions: no capture is running yet.
-            QMessageBox.warning(
-                self, t("capture.cannot_start_title"), t("capture.blocked_recentering")
-            )
-            return
-        if reason := self._frames_busy_reason():
+        # Same path as the other entry conditions: no capture is running yet.
+        if reason := self._refusal(Request.CAPTURE):
             QMessageBox.warning(self, t("capture.cannot_start_title"), reason)
-            return
-        if self.campaign_copy_screen.is_copying():
-            QMessageBox.warning(self, t("capture.cannot_start_title"), t("capture.blocked_copy"))
             return
         campaign = self.project_screen.campaign
         state = self.project_screen.state
@@ -1555,6 +1558,15 @@ class MainWindow(QMainWindow):
 
         self._save_dock_layout()
 
+        # A recentering writes on its own thread: it stops after the image under way,
+        # and the lock is kept until then.
+        if self.statistics_screen.is_recentering():
+            event.ignore()
+            self.statistics_screen.stop_recentering()
+            self._shutdown_recentering = True
+            self._show_shutdown_panel(0)
+            return
+
         # Corrections exist nowhere but here until their files are redone: wait for
         # them, whatever `drain_on_exit` says; the panel offers to give them up.
         self.check_frames_screen.flush()
@@ -1609,9 +1621,12 @@ class MainWindow(QMainWindow):
         panel.setWindowTitle(t("shutdown.title"))
         panel.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
         key = "shutdown.frames_pending" if self._shutdown_frames else "shutdown.pending"
+        if self._shutdown_recentering:
+            key = "shutdown.recentering"
         label = QLabel(t(key, count=pending))
         button = QPushButton(t("shutdown.quit_without_waiting"))
         button.clicked.connect(self._force_quit_without_waiting)
+        button.setVisible(not self._shutdown_recentering)  # already stopping
         row = QHBoxLayout()
         row.addWidget(label, stretch=1)
         row.addWidget(button)
@@ -1628,6 +1643,11 @@ class MainWindow(QMainWindow):
         self._shutdown_timer = timer
 
     def _poll_shutdown(self) -> None:
+        if self._shutdown_recentering:
+            if not self.statistics_screen.is_recentering():
+                self._shutdown_recentering = False
+                self._finish_frames_shutdown()
+            return
         if self._shutdown_frames:
             if not self.check_frames_screen.is_regenerating():
                 self._finish_frames_shutdown()
@@ -1646,6 +1666,8 @@ class MainWindow(QMainWindow):
         self._shutdown_label.setText(t("shutdown.pending", count=pending))
 
     def _force_quit_without_waiting(self) -> None:
+        if self._shutdown_recentering:
+            return
         if self._shutdown_frames:
             # The image under way is finished, so no file is left half done.
             self.check_frames_screen.drop_pending()
@@ -1653,7 +1675,7 @@ class MainWindow(QMainWindow):
         self._finish_shutdown(wait_for_exports=False)
 
     def _finish_frames_shutdown(self) -> None:
-        """Files redone: closes the panel and takes the normal way out."""
+        """Files written: closes the panel and takes the normal way out."""
         if self._shutdown_timer is not None:
             self._shutdown_timer.stop()
             self._shutdown_timer = None

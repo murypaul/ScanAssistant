@@ -325,7 +325,8 @@ class _CameraBridge(QObject):
     disconnected = Signal()
     frameReady = Signal(object)  # LiveViewFrame
     captureTriggered = Signal()
-    captureDownloaded = Signal(object)  # list[Path]
+    captureDownloaded = Signal(object)
+    fileRenamed = Signal(str, str)  # list[Path]
     errorOccurred = Signal(object)  # CameraError
     liveViewRecovery = Signal(int, int, str)  # attempt, total, reason
     liveViewStopped = Signal(str)  # reason
@@ -723,6 +724,7 @@ class CaptureScreen(QWidget):
         bridge.frameReady.connect(self._on_camera_frame)
         bridge.captureTriggered.connect(self._on_camera_capture_triggered)
         bridge.captureDownloaded.connect(self._on_camera_capture_downloaded)
+        bridge.fileRenamed.connect(self._on_camera_file_renamed)
         bridge.errorOccurred.connect(self._on_camera_error)
         bridge.liveViewRecovery.connect(self._on_camera_live_view_recovery)
         bridge.liveViewStopped.connect(self._on_camera_live_view_stopped)
@@ -737,6 +739,7 @@ class CaptureScreen(QWidget):
             on_error=bridge.errorOccurred.emit,
             on_live_view_recovery=bridge.liveViewRecovery.emit,
             on_live_view_stopped=bridge.liveViewStopped.emit,
+            on_file_renamed=bridge.fileRenamed.emit,
             trace=self._camera_trace,
         )
         self._camera_controller.set_live_view_fps(camera_config.live_view_fps)
@@ -791,6 +794,8 @@ class CaptureScreen(QWidget):
         else:
             self._camera_reconnect_timer.stop()
             self._camera_controller.disconnect()
+            # Closed now: the next activation opens a new session by itself.
+            self._renew_camera_session = False
 
     def set_shortcuts(self, shortcuts: dict[str, dict[str, str]]) -> None:
         """Applies a new shortcut map (Preferences ▸ Shortcuts) without restarting capture."""
@@ -2284,6 +2289,16 @@ class CaptureScreen(QWidget):
         self._capture_trigger_deadline = time.monotonic() + _CAPTURE_TRIGGER_TIMEOUT_S
         if self.live_view_widget is not None:
             self.live_view_widget.show_capturing()
+
+    def _on_camera_file_renamed(self, original: str, saved: str) -> None:
+        """A file of that name was still in the watched folder: both are kept."""
+        if self.session is not None:
+            self.session.journal.log(
+                "SYSTEM",
+                "camera_file_renamed",
+                level="warn",
+                details={"camera_name": original, "saved_as": saved},
+            )
 
     def _on_camera_capture_downloaded(self, paths: list[Path]) -> None:
         # No status/banner update here: the folder monitor picks up these

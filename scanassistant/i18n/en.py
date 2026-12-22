@@ -154,11 +154,11 @@ STRINGS: dict[str, str] = {
     "check_frames.confirm_button": "Frame is right (O)",
     "check_frames.confirmed": "checked",
     "check_frames.confirm_failed": "Not recorded: {error}",
+    "check_frames.doubt.narrow_margin": "narrow margin",
     "check_frames.doubt.enlarged": "enlarged to keep the coin whole",
     "check_frames.undo_button": "Undo changes (Ctrl+Z)",
     "check_frames.grid_button": "Back to grid (Esc)",
     "check_frames.busy": "Files of corrected frames are being redone: wait for it to end.",
-    "check_frames.refused.copying": "Wait for the campaign copy to finish.",
     "check_frames.refused.capture_active": "Finish the current image in capture first.",
     "check_frames.refused.exports_pending": "Wait for the exports in progress to finish.",
     "check_frames.refused.recentering": (
@@ -221,6 +221,11 @@ STRINGS: dict[str, str] = {
     "export_queue.column_name": "Name",
     "export_queue.column_kind": "Kind",
     # --- Shutdown while exports are pending (processing.drain_on_exit) ---
+    "busy.recentering": "Wait for the recentering to end.",
+    "busy.frame_check": "Leave Check frames first.",
+    "busy.copy": "Wait for the campaign copy to finish.",
+    "busy.positive_review": "Leave the positive review first.",
+    "shutdown.recentering": "Finalizing: the recentering stops after this image…",
     "shutdown.title": "Finalizing",
     "shutdown.pending": "Finalizing: {count} export(s) pending…",
     "shutdown.quit_without_waiting": "Quit without waiting",
@@ -718,6 +723,10 @@ STRINGS: dict[str, str] = {
         "Live view stopped: the camera sends no readable image. "
         "Press L to restart it, or turn the camera off and on."
     ),
+    "error.E-21_fault": (
+        "Camera control error, retrying. Photos stay on the card. "
+        "If it lasts: Capture ▸ Release camera from file manager."
+    ),
     "error.E-22": (
         "The camera reported a capture, but no file arrived (memory card full or missing?)."
     ),
@@ -859,9 +868,6 @@ STRINGS: dict[str, str] = {
     "copy.summary_no_report": "Report not written: {error}",
     "copy.summary_resume": "Press Copy and verify to resume.",
     "copy.blocked_capture": "Stop the capture first (Esc).",
-    "copy.blocked_check_frames": "Leave Check frames first.",
-    "copy.blocked_rewrite": "Wait for the campaign copy to finish.",
-    "copy.blocked_recentering": "Wait for the recentering to end.",
     "copy.quit_question": "A copy is running. Stop it and quit? Running it again resumes it.",
     "capture.blocked_copy": (
         "A campaign copy is running: wait for it, or cancel it in Project > Copy campaign to…"

@@ -523,6 +523,24 @@ _OMITTED_AT_DEFAULT_CAMERA_KEYS = (
 _OMITTED_AT_DEFAULT_THRESHOLDS_KEYS = ("highlight_clip_pct",)
 
 
+# Centering symbols that 1.25.0 refuses, at the price of not starting: written
+# as its "cross", the real choice in a key it ignores and writes back.
+_GUIDE_STYLE_KEY = "live_view_guide_style"
+_GUIDE_STYLES = ("full", "cross")
+
+
+def _restore_guide_style(data: dict) -> dict:
+    camera = data.get("camera")
+    if not isinstance(camera, dict) or _GUIDE_STYLE_KEY not in camera:
+        return data
+    camera = dict(camera)
+    style = camera.pop(_GUIDE_STYLE_KEY)
+    # A symbol changed by an older version since then wins over the kept choice.
+    if style in _GUIDE_STYLES and camera.get("live_view_guide_symbol", "cross") == "cross":
+        camera["live_view_guide_symbol"] = style
+    return {**data, "camera": camera}
+
+
 def dumps_config(config: GlobalConfig) -> str:
     """JSON text of `config` (unknown keys of a newer version included)."""
     data = to_plain(config)
@@ -536,6 +554,10 @@ def dumps_config(config: GlobalConfig) -> str:
         # Same reason: an untouched centering symbol leaves older files as they were.
         if data["camera"].get(key) == camera_defaults[key]:
             del data["camera"][key]
+    symbol = data["camera"].get("live_view_guide_symbol")
+    if symbol in _GUIDE_STYLES:
+        data["camera"][_GUIDE_STYLE_KEY] = symbol
+        data["camera"]["live_view_guide_symbol"] = "cross"
     thresholds_defaults = to_plain(ThresholdsConfig())
     for key in _OMITTED_AT_DEFAULT_THRESHOLDS_KEYS:
         if data["thresholds"].get(key) == thresholds_defaults[key]:
@@ -553,6 +575,7 @@ _GLOBAL_KEYS = frozenset(
 
 def _from_dict(data: dict, reader: Reader | None = None) -> GlobalConfig:
     reader = reader or Reader("config.json")
+    data = _restore_guide_style(data)
     config = GlobalConfig(
         schema_version=data.get("schema_version", SCHEMA_VERSION),
         general=reader.build(GeneralConfig, data.get("general", {}), "general"),

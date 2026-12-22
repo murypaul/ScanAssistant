@@ -103,10 +103,11 @@ def camera_on_usb_bus(devices_dir: Path | None = None) -> bool:
     return False
 
 
-def camera_usb_addresses(devices_dir: Path | None = None) -> frozenset[str] | None:
-    """Bus and device numbers of the cameras listed on the USB bus. A camera
-    switched off and on again, or replugged, comes back with a new number: a
-    session opened on the old one is dead. Reads sysfs only.
+def camera_usb_devices(devices_dir: Path | None = None) -> dict[str, str] | None:
+    """Cameras listed on the USB bus: bus and device number, mapped to the
+    identity of the body (vendor, product, serial). A camera switched off and on
+    again, or replugged, comes back with the same identity under a new number: a
+    session opened on the old number is dead. Reads sysfs only.
 
     `None` when it cannot tell (not Linux, sysfs missing or unreadable)."""
     if sys.platform != "linux":
@@ -118,7 +119,7 @@ def camera_usb_addresses(devices_dir: Path | None = None) -> frozenset[str] | No
         return None
     if not entries:
         return None
-    found: set[str] = set()
+    found: dict[str, str] = {}
     for entry in entries:
         if _sysfs_text(entry / "idVendor") == _NIKON_USB_VENDOR_ID:
             device = entry
@@ -127,8 +128,11 @@ def camera_usb_addresses(devices_dir: Path | None = None) -> frozenset[str] | No
         else:
             continue
         number = f"{_sysfs_text(device / 'busnum')}.{_sysfs_text(device / 'devnum')}"
-        found.add(f"{device.name}" if number == "." else number)
-    return frozenset(found)
+        identity = ":".join(
+            _sysfs_text(device / name) for name in ("idVendor", "idProduct", "serial")
+        )
+        found[device.name if number == "." else number] = identity
+    return found
 
 
 def _sysfs_text(path: Path) -> str:

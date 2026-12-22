@@ -26,7 +26,7 @@ from scanassistant.camera.errors import (
     CameraLinkError,
     CameraNotFoundError,
 )
-from scanassistant.camera.gvfs import camera_on_usb_bus, camera_usb_addresses, release_gvfs_claim
+from scanassistant.camera.gvfs import camera_on_usb_bus, camera_usb_devices, release_gvfs_claim
 from scanassistant.camera.preview import decode_preview_jpeg
 from scanassistant.camera.trace import CameraTrace
 from scanassistant.journal.techlog import get_logger
@@ -91,6 +91,9 @@ def _find_choice_index(widget: gphoto2.CameraWidget, value: str) -> int | None:
 # still gets to fire on genuine silence instead of this wait swallowing it.
 _DOWNLOAD_WAIT_TIMEOUT_S = 10.0
 _DOWNLOAD_POLL_MS = 500
+# Short retries of a transfer refused by a busy camera.
+_BUSY_RETRY_DELAYS_S = (0.3, 0.6, 1.2)
+_NIKON_IDENTITY_PREFIX = "04b0:"
 
 # After `CAPTURE_COMPLETE`, a body set to RAW+JPEG may still announce its
 # second file: keep draining events for a short while (a `GP_EVENT_TIMEOUT`
@@ -101,6 +104,21 @@ _DRAIN_MAX_S = 1.5
 # A JPEG or TIFF is never downloaded into the watched folder: the card keeps it
 # (`capturetarget=card`) and the operator is told the body is not on RAW only.
 _NON_RAW_SUFFIXES = frozenset({".jpg", ".jpeg", ".jpe", ".tif", ".tiff"})
+
+
+def _is_busy(exc: gphoto2.GPhoto2Error) -> bool:
+    message = str(exc).lower()
+    return getattr(exc, "code", None) == -110 or any(m in message for m in _DEVICE_BUSY_MARKERS)
+
+
+def _free_path(path: Path) -> Path:
+    """`path`, or a numbered neighbour when a file already has that name: a RAW
+    still waiting in the watched folder is never overwritten."""
+    candidate, number = path, 1
+    while candidate.exists():
+        number += 1
+        candidate = path.with_name(f"{path.stem}_{number}{path.suffix}")
+    return candidate
 
 
 def _save_whole(camera_file: gphoto2.CameraFile, path: Path) -> None:
@@ -161,6 +179,7 @@ class GphotoCameraBackend:
         # Settings this connection refuses to access one at a time.
         self._single_refused: set[str] = set()
         self._link_error: CameraLinkError | None = None
+        self._renamed: list[tuple[str, str]] = []
 
     @contextlib.contextmanager
     def _command(self, name: str) -> Iterator[None]:
@@ -185,8 +204,31 @@ class GphotoCameraBackend:
         error, self._link_error = self._link_error, None
         return error
 
-    def camera_addresses(self) -> frozenset[str] | None:
-        return camera_usb_addresses()
+    def camera_devices(self) -> dict[str, str] | None:
+        return camera_usb_devices()
+
+    def session_address(self) -> str | None:
+        if self._camera is None:
+            return None
+        devices = camera_usb_devices()
+        if not devices:
+            return None
+        try:  # "usb:001,007": the port libgphoto2 opened
+            path = self._camera.get_port_info().get_path()
+            bus, number = path.removeprefix("usb:").split(",")
+            address = f"{int(bus)}.{int(number)}"
+        except (AttributeError, ValueError, gphoto2.GPhoto2Error):
+            address = ""
+        if address in devices:
+            return address
+        # Port unknown: only an unambiguous camera is watched.
+        nikons = [a for a, i in devices.items() if i.startswith(_NIKON_IDENTITY_PREFIX)]
+        candidates = nikons or list(devices)
+        return candidates[0] if len(candidates) == 1 else None
+
+    def take_renamed_files(self) -> list[tuple[str, str]]:
+        renamed, self._renamed = self._renamed, []
+        return renamed
 
     def connect(self) -> None:
         # No attempt while the kernel does not list the camera: each attempt
@@ -435,7 +477,13 @@ class GphotoCameraBackend:
                 break
             poll_ms = _DOWNLOAD_POLL_MS if draining_until is None else _DRAIN_POLL_MS
             wait_ms = min(poll_ms, max(1, int(remaining_s * 1000)))
-            event_type, event_data = camera.wait_for_event(wait_ms, self._context)
+            try:
+                event_type, event_data = camera.wait_for_event(wait_ms, self._context)
+            except gphoto2.GPhoto2Error as exc:
+                if not _is_busy(exc):
+                    raise
+                time.sleep(_BUSY_RETRY_DELAYS_S[0])
+                continue
             if event_type == gphoto2.GP_EVENT_FILE_ADDED:
                 if Path(event_data.name).suffix.lower() in _NON_RAW_SUFFIXES:
                     self._skipped.append(event_data.name)
@@ -443,16 +491,15 @@ class GphotoCameraBackend:
                         "camera file %s is not a RAW: left on the card", event_data.name
                     )
                     continue
-                camera_file = gphoto2.CameraFile()
-                with self._command(f"file_get {event_data.name}"):
-                    camera.file_get(
-                        event_data.folder,
+                camera_file = self._fetch(camera, event_data.folder, event_data.name)
+                local_path = _free_path(destination_dir / event_data.name)
+                if local_path.name != event_data.name:
+                    get_logger().warning(
+                        "%s is already in the watched folder: the new file is saved as %s",
                         event_data.name,
-                        gphoto2.GP_FILE_TYPE_NORMAL,
-                        camera_file,
-                        self._context,
+                        local_path.name,
                     )
-                local_path = destination_dir / event_data.name
+                    self._renamed.append((event_data.name, local_path.name))
                 _save_whole(camera_file, local_path)
                 written.append(local_path)
             elif event_type == gphoto2.GP_EVENT_CAPTURE_COMPLETE and (written or self._skipped):
@@ -462,6 +509,22 @@ class GphotoCameraBackend:
                 draining_until = time.monotonic() + _DRAIN_MAX_S
             elif event_type == gphoto2.GP_EVENT_TIMEOUT and draining_until is not None:
                 break
+
+    def _fetch(self, camera: gphoto2.Camera, folder: str, name: str) -> gphoto2.CameraFile:
+        """One file off the card into memory; a busy camera is asked again."""
+        for delay in (*_BUSY_RETRY_DELAYS_S, None):
+            camera_file = gphoto2.CameraFile()
+            try:
+                with self._command(f"file_get {name}"):
+                    camera.file_get(
+                        folder, name, gphoto2.GP_FILE_TYPE_NORMAL, camera_file, self._context
+                    )
+                return camera_file
+            except gphoto2.GPhoto2Error as exc:
+                if delay is None or not _is_busy(exc):
+                    raise
+                time.sleep(delay)
+        raise AssertionError("unreachable")
 
     def _require_camera(self) -> gphoto2.Camera:
         if self._camera is None:
