@@ -16,6 +16,7 @@ from typing import Any, Union, get_args, get_origin, get_type_hints
 
 import platformdirs
 
+from scanassistant.i18n import LANGUAGES, msg
 from scanassistant.project.inventory import MAX_NAME_LENGTH, MAX_NAME_LENGTH_CEILING
 from scanassistant.utils.atomic import atomic_write_bytes, atomic_write_text
 from scanassistant.utils.persistence import (
@@ -29,10 +30,23 @@ from scanassistant.utils.persistence import (
 
 _logger = logging.getLogger("scanassistant")
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+# Screen language of a new installation.
+DEFAULT_LANGUAGE = "fr"
 
-# Steps bringing an older `config.json` to `SCHEMA_VERSION`; none yet.
+# Steps bringing an older `config.json` to `SCHEMA_VERSION`.
 MIGRATIONS = SchemaMigrations(SCHEMA_VERSION)
+
+
+@MIGRATIONS.register(1)
+def _french_by_default(data: dict[str, Any]) -> dict[str, Any]:
+    # English was the only language then: a stored "en" is not a choice the operator made.
+    ui = data.get("ui")
+    if isinstance(ui, dict) and ui.get("language") == "en":
+        ui["language"] = "fr"
+    return data
+
+
 APP_NAME = "scanassistant"
 MAX_RECENT_PROJECTS = 10
 
@@ -52,7 +66,8 @@ class GeneralConfig(Persisted):
 @dataclass
 class UiConfig(Persisted):
     brightness: str = "normal"  # normal | dimmed | minimal
-    language: str = "en"  # en for now; fr planned
+    # fr | en, applied at the next start.
+    language: str = field(default_factory=lambda: DEFAULT_LANGUAGE)
     # Base64 of QMainWindow.saveState(): visibility, dock area, floating
     # position/size and tab order of the Export queue / Session history /
     # Positive settings panels. Empty until the app has been closed once.
@@ -197,25 +212,74 @@ class GlobalConfig(Persisted):
     def validate(self) -> None:
         """Checks the normative bounds. Raises `ValueError` otherwise."""
         if not 1 <= self.processing.workers <= 4:
-            raise ValueError("processing.workers must be within [1, 4]")
+            raise ValueError(
+                msg(
+                    "msg.config.rule",
+                    key="processing.workers",
+                    rule=msg("msg.value.within", low=1, high=4),
+                )
+            )
         if not 1 <= self.processing.positive_finalize_workers <= 4:
-            raise ValueError("processing.positive_finalize_workers must be within [1, 4]")
+            raise ValueError(
+                msg(
+                    "msg.config.rule",
+                    key="processing.positive_finalize_workers",
+                    rule=msg("msg.value.within", low=1, high=4),
+                )
+            )
         if not 1 <= self.thresholds.disk_warn_gb <= 500:
-            raise ValueError("thresholds.disk_warn_gb must be within [1, 500]")
+            raise ValueError(
+                msg(
+                    "msg.config.rule",
+                    key="thresholds.disk_warn_gb",
+                    rule=msg("msg.value.within", low=1, high=500),
+                )
+            )
         if not 1 <= self.thresholds.disk_critical_gb <= 100:
-            raise ValueError("thresholds.disk_critical_gb must be within [1, 100]")
+            raise ValueError(
+                msg(
+                    "msg.config.rule",
+                    key="thresholds.disk_critical_gb",
+                    rule=msg("msg.value.within", low=1, high=100),
+                )
+            )
         if not self.thresholds.disk_critical_gb < self.thresholds.disk_warn_gb:
-            raise ValueError("thresholds.disk_critical_gb must be < thresholds.disk_warn_gb")
+            raise ValueError(msg("msg.config.disk_order"))
         if not 5 <= self.thresholds.export_queue_warn <= 500:
-            raise ValueError("thresholds.export_queue_warn must be within [5, 500]")
+            raise ValueError(
+                msg(
+                    "msg.config.rule",
+                    key="thresholds.export_queue_warn",
+                    rule=msg("msg.value.within", low=5, high=500),
+                )
+            )
         if not 0.01 <= self.thresholds.highlight_clip_pct <= 50:
-            raise ValueError("thresholds.highlight_clip_pct must be within [0.01, 50]")
+            raise ValueError(
+                msg(
+                    "msg.config.rule",
+                    key="thresholds.highlight_clip_pct",
+                    rule=msg("msg.value.within", low=0.01, high=50),
+                )
+            )
         if self.ui.brightness not in {"normal", "dimmed", "minimal"}:
-            raise ValueError("ui.brightness must be one of: normal, dimmed, minimal")
-        if self.ui.language not in {"en"}:
-            raise ValueError("ui.language must be one of: en")
+            raise ValueError(
+                msg(
+                    "msg.config.rule",
+                    key="ui.brightness",
+                    rule=msg("msg.value.one_of", choices="normal, dimmed, minimal"),
+                )
+            )
+        if self.ui.language not in LANGUAGES:
+            # An unknown language never keeps the application from starting.
+            self.ui.language = "en"
         if not 10 <= self.csv.max_name_length <= MAX_NAME_LENGTH_CEILING:
-            raise ValueError(f"csv.max_name_length must be within [10, {MAX_NAME_LENGTH_CEILING}]")
+            raise ValueError(
+                msg(
+                    "msg.config.rule",
+                    key="csv.max_name_length",
+                    rule=msg("msg.value.within", low=10, high=MAX_NAME_LENGTH_CEILING),
+                )
+            )
         if len(self.general.recent_projects) > MAX_RECENT_PROJECTS:
             raise ValueError(
                 f"general.recent_projects must contain at most {MAX_RECENT_PROJECTS} entries"
@@ -226,14 +290,32 @@ class GlobalConfig(Persisted):
         ):
             raise ValueError("shortcuts must be a mapping of context -> action -> key string")
         if self.camera.capture_target not in {"card", "sdram"}:
-            raise ValueError("camera.capture_target must be one of: card, sdram")
+            raise ValueError(
+                msg(
+                    "msg.config.rule",
+                    key="camera.capture_target",
+                    rule=msg("msg.value.one_of", choices="card, sdram"),
+                )
+            )
         if (
             self.camera.live_view_fps is not None
             and self.camera.live_view_fps not in LIVE_VIEW_FPS_CHOICES
         ):
-            raise ValueError(f"camera.live_view_fps must be None or one of {LIVE_VIEW_FPS_CHOICES}")
+            raise ValueError(
+                msg(
+                    "msg.config.rule",
+                    key="camera.live_view_fps",
+                    rule=msg("msg.value.one_of", choices=f"None, {LIVE_VIEW_FPS_CHOICES}"),
+                )
+            )
         if not 0.0 <= self.camera.live_view_opacity <= 1.0:
-            raise ValueError("camera.live_view_opacity must be within [0.0, 1.0]")
+            raise ValueError(
+                msg(
+                    "msg.config.rule",
+                    key="camera.live_view_opacity",
+                    rule=msg("msg.value.within", low=0.0, high=1.0),
+                )
+            )
         width_fraction = self.camera.live_view_width_fraction
         if width_fraction is not None and not (
             isinstance(width_fraction, (int, float)) and 0.0 < width_fraction <= 1.0
@@ -243,12 +325,30 @@ class GlobalConfig(Persisted):
             self.camera.live_view_width_fraction = None
         if self.camera.live_view_guide_symbol not in LIVE_VIEW_GUIDE_SYMBOLS:
             symbols = ", ".join(LIVE_VIEW_GUIDE_SYMBOLS)
-            raise ValueError(f"camera.live_view_guide_symbol must be one of: {symbols}")
+            raise ValueError(
+                msg(
+                    "msg.config.rule",
+                    key="camera.live_view_guide_symbol",
+                    rule=msg("msg.value.one_of", choices=symbols),
+                )
+            )
         if self.camera.live_view_guide_color not in LIVE_VIEW_GUIDE_COLORS:
             colors = ", ".join(LIVE_VIEW_GUIDE_COLORS)
-            raise ValueError(f"camera.live_view_guide_color must be one of: {colors}")
+            raise ValueError(
+                msg(
+                    "msg.config.rule",
+                    key="camera.live_view_guide_color",
+                    rule=msg("msg.value.one_of", choices=colors),
+                )
+            )
         if self.scanner.mode not in SCANNER_MODES:
-            raise ValueError(f"scanner.mode must be one of: {', '.join(SCANNER_MODES)}")
+            raise ValueError(
+                msg(
+                    "msg.config.rule",
+                    key="scanner.mode",
+                    rule=msg("msg.value.one_of", choices=", ".join(SCANNER_MODES)),
+                )
+            )
         if not isinstance(self.campaign_copy.destination, str):
             raise ValueError("campaign_copy.destination must be a string")
         if not isinstance(self.campaign_copy.groups, list) or not all(
@@ -331,6 +431,16 @@ def load_config(path: Path | None = None) -> GlobalConfig:
     return config
 
 
+def peek_language(path: Path | None = None) -> str:
+    """Screen language of the configuration, read without touching or reporting anything."""
+    path = path or config_path()
+    try:
+        raw = path.read_bytes()
+        return _read_tolerant(raw, path, _QuietReader(path))[0].ui.language
+    except OSError:
+        return DEFAULT_LANGUAGE
+
+
 class _QuietReader(Reader):
     """Reader of the check before writing: nothing to report a second time."""
 
@@ -400,7 +510,7 @@ def _matching(value: Any, hint: Any) -> tuple[bool, Any]:
 
 
 # Repaired by `validate()` itself, without a warning.
-_SELF_REPAIRING = {("camera", "live_view_width_fraction")}
+_SELF_REPAIRING = {("camera", "live_view_width_fraction"), ("ui", "language")}
 # Bounded by one another: tried together before each on its own.
 _LINKED_KEYS = ("disk_warn_gb", "disk_critical_gb")
 
@@ -544,6 +654,22 @@ def _restore_guide_style(data: dict) -> dict:
     return {**data, "camera": camera}
 
 
+# Versions up to 1.26.1 accept "en" only, and 1.25.0 does not start otherwise: the chosen
+# language is written in a key they ignore and write back.
+_LANGUAGE_KEY = "display_language"
+
+
+def _restore_language(data: dict) -> dict:
+    ui = data.get("ui")
+    if not isinstance(ui, dict) or _LANGUAGE_KEY not in ui:
+        return data
+    ui = dict(ui)
+    chosen = ui.pop(_LANGUAGE_KEY)
+    if chosen in LANGUAGES and ui.get("language", "en") == "en":
+        ui["language"] = chosen
+    return {**data, "ui": ui}
+
+
 def dumps_config(config: GlobalConfig) -> str:
     """JSON text of `config` (unknown keys of a newer version included)."""
     data = to_plain(config)
@@ -561,6 +687,9 @@ def dumps_config(config: GlobalConfig) -> str:
     if symbol in _GUIDE_STYLES:
         data["camera"][_GUIDE_STYLE_KEY] = symbol
         data["camera"]["live_view_guide_symbol"] = "cross"
+    if data["ui"]["language"] != "en":
+        data["ui"][_LANGUAGE_KEY] = data["ui"]["language"]
+        data["ui"]["language"] = "en"
     thresholds_defaults = to_plain(ThresholdsConfig())
     for key in _OMITTED_AT_DEFAULT_THRESHOLDS_KEYS:
         if data["thresholds"].get(key) == thresholds_defaults[key]:
@@ -578,7 +707,7 @@ _GLOBAL_KEYS = frozenset(
 
 def _from_dict(data: dict, reader: Reader | None = None) -> GlobalConfig:
     reader = reader or Reader("config.json")
-    data = _restore_guide_style(data)
+    data = _restore_language(_restore_guide_style(data))
     config = GlobalConfig(
         schema_version=data.get("schema_version", SCHEMA_VERSION),
         general=reader.build(GeneralConfig, data.get("general", {}), "general"),

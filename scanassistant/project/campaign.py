@@ -24,6 +24,7 @@ from scanassistant.core.naming import (
     name_base,
     render,
 )
+from scanassistant.i18n import msg
 from scanassistant.imaging import framing
 from scanassistant.journal.journal import Journal
 from scanassistant.project.errors import InvalidCampaignError, MissingInventoryError
@@ -297,171 +298,206 @@ class Campaign(Persisted):
         """Validates `campaign.json`. Raises `InvalidCampaignError` (E-10)."""
         if self.schema_version != SCHEMA_VERSION:
             raise InvalidCampaignError(
-                "schema_version", f"unsupported schema version {self.schema_version}"
+                "schema_version", msg("msg.value.unsupported_schema", version=self.schema_version)
             )
         if not self.name or _INVALID_FOLDER_NAME_CHARS.search(self.name):
-            raise InvalidCampaignError("name", f"not a valid folder name: {self.name!r}")
+            raise InvalidCampaignError("name", msg("msg.value.folder_name", name=self.name))
 
         if not isinstance(self.mode, str) or self.mode not in CAMPAIGN_MODES:
             raise InvalidCampaignError(
-                "mode", f"must be one of {', '.join(CAMPAIGN_MODES)}: {self.mode!r}"
+                "mode",
+                msg("msg.value.one_of_got", choices=", ".join(CAMPAIGN_MODES), value=self.mode),
             )
         if self.mode == MODE_MASTER:
             _validate_master(self)
         if self.mode == MODE_SIMPLE:
             if self.framing.enabled:
-                raise InvalidCampaignError("framing.enabled", "must be false when mode is 'simple'")
+                raise InvalidCampaignError(
+                    "framing.enabled", msg("msg.value.false_when_mode", mode="simple")
+                )
             if (
                 self.exports.tiff.enabled
                 or self.exports.jpeg_master.enabled
                 or self.exports.jpeg_positive.enabled
             ):
-                raise InvalidCampaignError(
-                    "exports", "every export kind must be disabled when mode is 'simple'"
-                )
+                raise InvalidCampaignError("exports", msg("msg.value.simple_no_exports"))
 
         if self.capture.watch_mode not in {"auto", "native", "polling"}:
             raise InvalidCampaignError(
                 "capture.watch_mode",
-                f"must be one of auto, native, polling: {self.capture.watch_mode!r}",
+                msg(
+                    "msg.value.one_of_got",
+                    choices="auto, native, polling",
+                    value=self.capture.watch_mode,
+                ),
             )
         if not self.capture.extensions:
-            raise InvalidCampaignError("capture.extensions", "must not be empty")
+            raise InvalidCampaignError("capture.extensions", msg("msg.value.not_empty"))
         for ext in self.capture.extensions:
             if not ext.startswith("."):
                 raise InvalidCampaignError(
-                    "capture.extensions", f"extension must start with '.': {ext!r}"
+                    "capture.extensions", msg("msg.value.extension_dot", extension=ext)
                 )
         for suffix in self.capture.extra_ignored_suffixes:
             if not suffix:
                 raise InvalidCampaignError(
-                    "capture.extra_ignored_suffixes", "suffixes must not be empty"
+                    "capture.extra_ignored_suffixes", msg("msg.value.suffixes_not_empty")
                 )
             if suffix.lower() in {ext.lower() for ext in self.capture.extensions}:
                 raise InvalidCampaignError(
                     "capture.extra_ignored_suffixes",
-                    f"{suffix!r} matches a RAW extension — would hide captured files",
+                    msg("msg.value.suffix_is_raw", suffix=suffix),
                 )
         if not 0.5 <= self.capture.stabilization_delay_s <= 30:
-            raise InvalidCampaignError("capture.stabilization_delay_s", "must be within [0.5, 30]")
+            raise InvalidCampaignError(
+                "capture.stabilization_delay_s", msg("msg.value.within", low=0.5, high=30)
+            )
         if not 10 <= self.capture.stabilization_timeout_s <= 3600:
             raise InvalidCampaignError(
-                "capture.stabilization_timeout_s", "must be within [10, 3600]"
+                "capture.stabilization_timeout_s", msg("msg.value.within", low=10, high=3600)
             )
 
         if not self.naming.csv_column:
-            raise InvalidCampaignError("naming.csv_column", "must not be empty")
+            raise InvalidCampaignError("naming.csv_column", msg("msg.value.not_empty"))
         _validate_naming(self.naming)
 
         if self.framing.size_mode not in {"native", "fixed"}:
             raise InvalidCampaignError(
-                "framing.size_mode", f"must be one of native, fixed: {self.framing.size_mode!r}"
+                "framing.size_mode",
+                msg("msg.value.one_of_got", choices="native, fixed", value=self.framing.size_mode),
             )
         if self.framing.default_orientation not in {"horizontal", "vertical"}:
             raise InvalidCampaignError(
-                "framing.default_orientation", "must be one of horizontal, vertical"
+                "framing.default_orientation",
+                msg("msg.value.one_of", choices="horizontal, vertical"),
             )
         if not 0 <= self.framing.margin_pct <= 20:
-            raise InvalidCampaignError("framing.margin_pct", "must be within [0, 20]")
+            raise InvalidCampaignError(
+                "framing.margin_pct", msg("msg.value.within", low=0, high=20)
+            )
         if not 0 <= self.framing.review_threshold < self.framing.reliable_threshold <= 1:
             raise InvalidCampaignError(
                 "framing.reliable_threshold",
-                "reliable_threshold must be > review_threshold, both within [0, 1]",
+                msg("msg.value.thresholds_order"),
             )
         if not 0 <= self.framing.max_deskew_deg <= 15:
-            raise InvalidCampaignError("framing.max_deskew_deg", "must be within [0, 15]")
+            raise InvalidCampaignError(
+                "framing.max_deskew_deg", msg("msg.value.within", low=0, high=15)
+            )
         if not -80 <= self.framing.threshold_bias <= 80:
-            raise InvalidCampaignError("framing.threshold_bias", "must be within [-80, 80]")
+            raise InvalidCampaignError(
+                "framing.threshold_bias", msg("msg.value.within", low=-80, high=80)
+            )
         if self.framing.detection_budget_s not in framing.BUDGET_TIERS_S:
             raise InvalidCampaignError(
                 "framing.detection_budget_s",
-                f"must be one of {sorted(framing.BUDGET_TIERS_S)}: "
-                f"{self.framing.detection_budget_s!r}",
+                msg(
+                    "msg.value.one_of_got",
+                    choices=str(sorted(framing.BUDGET_TIERS_S)),
+                    value=self.framing.detection_budget_s,
+                ),
             )
         if len(self.framing.final_dimensions_px) != 2 or not all(
             512 <= v <= 20000 for v in self.framing.final_dimensions_px
         ):
-            raise InvalidCampaignError(
-                "framing.final_dimensions_px", "each dimension must be within [512, 20000]"
-            )
+            raise InvalidCampaignError("framing.final_dimensions_px", msg("msg.value.dimensions"))
 
         if self.exports.tiff.bits not in {8, 16}:
-            raise InvalidCampaignError("exports.tiff.bits", "must be one of 8, 16")
+            raise InvalidCampaignError(
+                "exports.tiff.bits", msg("msg.value.one_of", choices="8, 16")
+            )
         if self.exports.tiff.compression not in {"none", "lzw"}:
-            raise InvalidCampaignError("exports.tiff.compression", "must be one of none, lzw")
+            raise InvalidCampaignError(
+                "exports.tiff.compression", msg("msg.value.one_of", choices="none, lzw")
+            )
         if self.exports.tiff.colorspace not in {"srgb", "gray"}:
-            raise InvalidCampaignError("exports.tiff.colorspace", "must be one of srgb, gray")
+            raise InvalidCampaignError(
+                "exports.tiff.colorspace", msg("msg.value.one_of", choices="srgb, gray")
+            )
 
         for label, jpeg in (
             ("jpeg_master", self.exports.jpeg_master),
             ("jpeg_positive", self.exports.jpeg_positive),
         ):
             if not 1 <= jpeg.quality <= 100:
-                raise InvalidCampaignError(f"exports.{label}.quality", "must be within [1, 100]")
+                raise InvalidCampaignError(
+                    f"exports.{label}.quality", msg("msg.value.within", low=1, high=100)
+                )
             if jpeg.long_edge_px != 0 and not 512 <= jpeg.long_edge_px <= 20000:
                 raise InvalidCampaignError(
-                    f"exports.{label}.long_edge_px", "must be 0 or within [512, 20000]"
+                    f"exports.{label}.long_edge_px",
+                    msg("msg.value.zero_or_within", low=512, high=20000),
                 )
 
         if _INVALID_FOLDER_NAME_CHARS.search(self.exports.jpeg_positive.suffix):
             raise InvalidCampaignError(
                 "exports.jpeg_positive.suffix",
-                "must not contain path separators or control characters",
+                msg("msg.value.path_separators"),
             )
 
         if self.imaging.white_balance is not None:
             if len(self.imaging.white_balance) != 4:
                 raise InvalidCampaignError(
-                    "imaging.white_balance", "must have exactly 4 multipliers [R, G1, B, G2]"
+                    "imaging.white_balance", msg("msg.value.four_multipliers")
                 )
             if not all(0.1 <= v <= 10 for v in self.imaging.white_balance):
                 raise InvalidCampaignError(
-                    "imaging.white_balance", "each multiplier must be within [0.1, 10]"
+                    "imaging.white_balance", msg("msg.value.multiplier_range")
                 )
 
 
 def _validate_master(self: Campaign) -> None:
     """E-10 unless a `master` campaign has its fixed framing and exports."""
     if not self.framing.enabled:
-        raise InvalidCampaignError("framing.enabled", "must be true when mode is 'master'")
-    if self.framing.size_mode != "native":
-        raise InvalidCampaignError("framing.size_mode", "must be 'native' when mode is 'master'")
-    if not (self.exports.tiff.enabled and self.exports.jpeg_master.enabled):
         raise InvalidCampaignError(
-            "exports", "the TIFF and JPEG master exports must be enabled when mode is 'master'"
+            "framing.enabled", msg("msg.value.true_when_mode", mode="master")
         )
+    if self.framing.size_mode != "native":
+        raise InvalidCampaignError(
+            "framing.size_mode", msg("msg.value.value_when_mode", value="native", mode="master")
+        )
+    if not (self.exports.tiff.enabled and self.exports.jpeg_master.enabled):
+        raise InvalidCampaignError("exports", msg("msg.value.master_exports"))
     if self.exports.jpeg_positive.enabled:
         raise InvalidCampaignError(
-            "exports.jpeg_positive.enabled", "must be false when mode is 'master'"
+            "exports.jpeg_positive.enabled", msg("msg.value.false_when_mode", mode="master")
         )
     master = self.master
     _require_type("master.square_side_pct", master.square_side_pct, (int, float))
     if not 20 <= master.square_side_pct <= 100:
-        raise InvalidCampaignError("master.square_side_pct", "must be within [20, 100]")
+        raise InvalidCampaignError(
+            "master.square_side_pct", msg("msg.value.within", low=20, high=100)
+        )
     if not isinstance(master.jpeg_subsampling, str) or master.jpeg_subsampling not in (
         JPEG_SUBSAMPLINGS
     ):
         raise InvalidCampaignError(
             "master.jpeg_subsampling",
-            f"must be one of {', '.join(JPEG_SUBSAMPLINGS)}: {master.jpeg_subsampling!r}",
+            msg(
+                "msg.value.one_of_got",
+                choices=", ".join(JPEG_SUBSAMPLINGS),
+                value=master.jpeg_subsampling,
+            ),
         )
     _require_type("master.auto_center", master.auto_center, bool)
     _require_type("master.coin_margin_pct", master.coin_margin_pct, (int, float))
     if not 0 <= master.coin_margin_pct <= 50:
-        raise InvalidCampaignError("master.coin_margin_pct", "must be within [0, 50]")
+        raise InvalidCampaignError(
+            "master.coin_margin_pct", msg("msg.value.within", low=0, high=50)
+        )
     assembly = master.assembly
     _require_type("master.assembly.enabled", assembly.enabled, bool)
     _require_type("master.assembly.blend_seam", assembly.blend_seam, bool)
     _require_type("master.assembly.quality", assembly.quality, int)
     if not 50 <= assembly.quality <= 100:
-        raise InvalidCampaignError("master.assembly.quality", "must be within [50, 100]")
+        raise InvalidCampaignError(
+            "master.assembly.quality", msg("msg.value.within", low=50, high=100)
+        )
     template = _parse_idno_template(_ASSEMBLY_FIELD, assembly.template, counters=0)
     if self.naming.source == "idno":
         _check_assembly_template(self.naming, template, assembly.enabled)
     elif assembly.enabled:
-        raise InvalidCampaignError(
-            "master.assembly.enabled", "needs names built from an idno (naming.source 'idno')"
-        )
+        raise InvalidCampaignError("master.assembly.enabled", msg("msg.value.needs_idno"))
 
 
 def _check_assembly_template(naming: NamingConfig, assembly: NamingTemplate, enabled: bool) -> None:
@@ -479,13 +515,12 @@ def _check_assembly_template(naming: NamingConfig, assembly: NamingTemplate, ena
         if is_series_name(series, name_base(idno, transforms), name):
             raise InvalidCampaignError(
                 _ASSEMBLY_FIELD,
-                f"gives {name!r} for idno {idno!r}, a name the series counter can produce",
+                msg("msg.value.series_name", name=name, idno=idno),
             )
         if enabled and name == chart_name:
             raise InvalidCampaignError(
                 _ASSEMBLY_FIELD,
-                f"gives {name!r} for idno {idno!r}, the name of the chart image "
-                "(set naming.chart_template to another name)",
+                msg("msg.value.chart_name", name=name, idno=idno),
             )
 
 
@@ -493,18 +528,19 @@ def _validate_naming(naming: NamingConfig) -> None:
     """E-10 on an invalid `naming` section; the idno settings only count for "idno"."""
     if not isinstance(naming.source, str) or naming.source not in NAMING_SOURCES:
         raise InvalidCampaignError(
-            "naming.source", f"must be one of {', '.join(NAMING_SOURCES)}: {naming.source!r}"
+            "naming.source",
+            msg("msg.value.one_of_got", choices=", ".join(NAMING_SOURCES), value=naming.source),
         )
     if naming.source != "idno":
         return
     reserved = {STATUS_COLUMN, SOURCE_FILE_COLUMN, IDNO_COLUMN, KIND_COLUMN}
     if naming.csv_column.strip().lower() in reserved:
         raise InvalidCampaignError(
-            "naming.csv_column", f"must not be one of the managed columns: {sorted(reserved)}"
+            "naming.csv_column", msg("msg.value.managed_column", columns=str(sorted(reserved)))
         )
     _require_type("naming.counter_start", naming.counter_start, int)
     if naming.counter_start < 1:
-        raise InvalidCampaignError("naming.counter_start", "must be at least 1")
+        raise InvalidCampaignError("naming.counter_start", msg("msg.value.at_least", low=1))
     naming.build_template()
     transforms = naming.build_transforms()
     _require_type("naming.idno_pattern", naming.idno_pattern, str)
@@ -515,18 +551,20 @@ def _validate_naming(naming: NamingConfig) -> None:
 def _require_type(field_name: str, value: Any, kind: type | tuple[type, ...]) -> None:
     if (isinstance(value, bool) and kind is not bool) or not isinstance(value, kind):
         names = " or ".join(k.__name__ for k in (kind if isinstance(kind, tuple) else (kind,)))
-        raise InvalidCampaignError(field_name, f"must be of type {names}: {value!r}")
+        raise InvalidCampaignError(field_name, msg("msg.value.type_got", kind=names, value=value))
 
 
 def _check_regex(field_name: str, pattern: str) -> None:
     if len(pattern) > MAX_REGEX_LENGTH:
         raise InvalidCampaignError(
-            field_name, f"must not be longer than {MAX_REGEX_LENGTH} characters"
+            field_name, msg("msg.value.regex_too_long", max=MAX_REGEX_LENGTH)
         )
     try:
         re.compile(pattern)
     except re.error as exc:
-        raise InvalidCampaignError(field_name, f"invalid regular expression: {exc}") from exc
+        raise InvalidCampaignError(
+            field_name, msg("msg.naming.invalid_regex", error=str(exc))
+        ) from exc
 
 
 def _parse_idno_template(field_name: str, pattern: Any, *, counters: int) -> NamingTemplate:
@@ -535,17 +573,18 @@ def _parse_idno_template(field_name: str, pattern: Any, *, counters: int) -> Nam
     try:
         template = NamingTemplate(pattern)
     except NamingError as exc:
-        raise InvalidCampaignError(field_name, str(exc)) from exc
+        raise InvalidCampaignError(field_name, exc.args[0]) from exc
     others = [label for label in template.field_labels if label != _IDNO_FIELD]
     if others:
         raise InvalidCampaignError(
-            field_name, f"only the {{{_IDNO_FIELD}}} field is allowed, found: {', '.join(others)}"
+            field_name, msg("msg.value.only_idno_field", fields=", ".join(others))
         )
     if _IDNO_FIELD not in template.field_labels:
-        raise InvalidCampaignError(field_name, f"must contain {{{_IDNO_FIELD}}}")
+        raise InvalidCampaignError(field_name, msg("msg.value.contains_idno"))
     if template.counter_count != counters:
-        expected = "exactly one counter (#)" if counters else "no counter (#)"
-        raise InvalidCampaignError(field_name, f"must contain {expected}")
+        raise InvalidCampaignError(
+            field_name, msg("msg.value.one_counter" if counters else "msg.value.no_counter")
+        )
     return template
 
 
@@ -560,12 +599,12 @@ def _build_chart_template(pattern: Any) -> NamingTemplate:
 
 def _build_transforms(items: Any) -> tuple[CharTransform, ...]:
     if not isinstance(items, list):
-        raise InvalidCampaignError("naming.transforms", "must be a list")
+        raise InvalidCampaignError("naming.transforms", msg("msg.value.list"))
     built: list[CharTransform] = []
     for index, item in enumerate(items):
         where = f"naming.transforms[{index}]"
         if not isinstance(item, dict):
-            raise InvalidCampaignError(where, "must be an object")
+            raise InvalidCampaignError(where, msg("msg.value.object"))
         old, new = item.get("old"), item.get("new", "")
         regex, scope = item.get("regex", False), item.get("scope", "field")
         fields = item.get("fields", [])
@@ -576,13 +615,17 @@ def _build_transforms(items: Any) -> tuple[CharTransform, ...]:
             ("scope", scope, str),
         ):
             if not isinstance(value, kind):
-                raise InvalidCampaignError(f"{where}.{key}", f"must be of type {kind.__name__}")
+                raise InvalidCampaignError(
+                    f"{where}.{key}", msg("msg.value.type", kind=kind.__name__)
+                )
         if not isinstance(fields, list) or not all(isinstance(f, str) for f in fields):
-            raise InvalidCampaignError(f"{where}.fields", "must be a list of strings")
+            raise InvalidCampaignError(f"{where}.fields", msg("msg.value.string_list"))
         if not old:
-            raise InvalidCampaignError(f"{where}.old", "must not be empty")
+            raise InvalidCampaignError(f"{where}.old", msg("msg.value.not_empty"))
         if scope not in ("field", "name"):
-            raise InvalidCampaignError(f"{where}.scope", "must be one of field, name")
+            raise InvalidCampaignError(
+                f"{where}.scope", msg("msg.value.one_of", choices="field, name")
+            )
         try:
             transform = CharTransform(old, new, regex, scope, tuple(fields))
         except NamingError as exc:
@@ -607,7 +650,7 @@ def _check_chart_template(naming: NamingConfig, transforms: tuple[CharTransform,
         if is_series_name(series, name_base(idno, transforms), name.name):
             raise InvalidCampaignError(
                 "naming.chart_template",
-                f"gives {name.name!r} for idno {idno!r}, a name the series counter can produce",
+                msg("msg.value.series_name", name=name.name, idno=idno),
             )
 
 
@@ -617,16 +660,15 @@ def load_campaign(path: Path) -> Campaign:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:
-        raise InvalidCampaignError("(file)", f"not valid JSON: {exc}") from exc
+        raise InvalidCampaignError("(file)", msg("msg.value.invalid_json", error=str(exc))) from exc
     if not isinstance(data, dict):
-        raise InvalidCampaignError("(file)", "top level must be a JSON object")
+        raise InvalidCampaignError("(file)", msg("msg.value.top_level"))
     try:
         data = MIGRATIONS.upgrade(data)
     except SchemaTooNewError as exc:
         raise InvalidCampaignError(
             "schema_version",
-            f"written by a newer version of ScanAssistant (schema {exc.found}, "
-            f"this version reads up to {exc.supported}); update the application",
+            msg("msg.value.newer_version", found=exc.found, supported=exc.supported),
         ) from exc
     except SchemaError as exc:
         raise InvalidCampaignError("schema_version", str(exc)) from exc
@@ -742,8 +784,7 @@ def open_campaign(root: Path) -> OpenedCampaign:
     except SchemaTooNewError as exc:
         raise InvalidCampaignError(
             "state.json schema_version",
-            f"written by a newer version of ScanAssistant (schema {exc.found}, "
-            f"this version reads up to {exc.supported}); update the application",
+            msg("msg.value.newer_version", found=exc.found, supported=exc.supported),
         ) from exc
     if not paths.inventory_csv.exists():
         raise MissingInventoryError(has_backup=paths.inventory_csv_bak.exists())
@@ -798,9 +839,13 @@ def _from_dict(data: dict[str, Any], reader: Reader | None = None) -> Campaign:
             master=_master_from_dict(data.get("master", {}), reader),
         )
     except KeyError as exc:
-        raise InvalidCampaignError("(file)", f"missing required field: {exc}") from exc
+        raise InvalidCampaignError(
+            "(file)", msg("msg.value.missing_field", error=str(exc))
+        ) from exc
     except TypeError as exc:
-        raise InvalidCampaignError("(file)", f"malformed section: {exc}") from exc
+        raise InvalidCampaignError(
+            "(file)", msg("msg.value.malformed_section", error=str(exc))
+        ) from exc
     for key, value in data.items():
         if key not in _CAMPAIGN_KEYS:
             campaign.unknown_fields[key] = value

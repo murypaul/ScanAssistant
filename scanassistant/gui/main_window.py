@@ -68,7 +68,7 @@ from scanassistant.gui.widgets.export_queue_panel import ExportQueuePanel
 from scanassistant.gui.widgets.hint_menu import HintMenu, text_with_hint
 from scanassistant.gui.widgets.history_panel import HistoryPanel
 from scanassistant.gui.wizard.new_campaign import NewCampaignWizard
-from scanassistant.i18n import check_frames_refusal, t
+from scanassistant.i18n import check_frames_refusal, localized, t
 from scanassistant.imaging.decoders import default_decoder
 from scanassistant.journal.journal import Journal
 from scanassistant.journal.techlog import get_logger
@@ -858,7 +858,7 @@ class MainWindow(QMainWindow):
             self.check_frames_screen.load(session, runner, default_decoder())
         except Exception as exc:
             get_logger().exception("opening the frame check failed")
-            QMessageBox.warning(self, t("check_frames.title"), str(exc))
+            QMessageBox.warning(self, t("check_frames.title"), localized(exc))
             return
         self._show_check_frames()
 
@@ -1055,7 +1055,7 @@ class MainWindow(QMainWindow):
         try:
             inventory.go_to_name(name)
         except ValueError as exc:
-            QMessageBox.warning(self, t("project.invalid_setting_title"), str(exc))
+            QMessageBox.warning(self, t("project.invalid_setting_title"), localized(exc))
             return
         state.csv_cursor = inventory.cursor
         journal.log(
@@ -1086,7 +1086,7 @@ class MainWindow(QMainWindow):
             )
             return
         except ValueError as exc:
-            QMessageBox.warning(self, t("project.invalid_setting_title"), str(exc))
+            QMessageBox.warning(self, t("project.invalid_setting_title"), localized(exc))
             return
         for event in events:
             if isinstance(event, CriticalError):
@@ -1442,7 +1442,7 @@ class MainWindow(QMainWindow):
             shown = changed_files[:10]
             listing = "\n".join(f"  {name}" for name in shown)
             if len(changed_files) > len(shown):
-                listing += f"\n  … and {len(changed_files) - len(shown)} more"
+                listing += "\n" + t("update.more_files", count=len(changed_files) - len(shown))
             answer = QMessageBox.warning(
                 self,
                 t("update.check_title"),

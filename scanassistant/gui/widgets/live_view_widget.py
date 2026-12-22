@@ -57,7 +57,7 @@ from scanassistant.gui.theme import (
 )
 from scanassistant.gui.widgets.live_view_marks import MarksDrawing
 from scanassistant.gui.widgets.slider_field import SliderField
-from scanassistant.i18n import t
+from scanassistant.i18n import display_key, t
 from scanassistant.journal.techlog import get_logger
 
 
@@ -726,7 +726,7 @@ class LiveViewWidget(QWidget):
 
     def set_zoom_key(self, key: str) -> None:
         tooltip = t("live_view.focus_zoom_tooltip")
-        self.focus_zoom_button.setToolTip(f"{tooltip} ({key})" if key else tooltip)
+        self.focus_zoom_button.setToolTip(f"{tooltip} ({display_key(key)})" if key else tooltip)
 
     # --- centering symbol ----------------------------------------------------
 

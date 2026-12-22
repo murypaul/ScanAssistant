@@ -1,0 +1,1117 @@
+"""French catalog, the default screen language. Same keys and parameters as `en.py`.
+
+The non-breaking spaces of French typography are added once, below: the strings
+are written with ordinary spaces.
+"""
+
+from __future__ import annotations
+
+import re
+
+_STRINGS: dict[str, str] = {
+    "cli.description": "ScanAssistant : assistant de numérisation de négatifs photographiques",
+    "cli.version_help": "Affiche la version et quitte",
+    "cli.debug_help": "Journal technique détaillé (LOGS/debug.log)",
+    "app.version_line": "ScanAssistant {version}",
+    "cli.create_campaign_help": "Crée une campagne depuis un inventaire CSV (sans interface)",
+    "cli.capture_help": "Prise de vue sans interface sur un dossier surveillé",
+    "cli.create_campaign_done": "Campagne créée : {root}",
+    "cli.create_campaign_failed": "Campagne non créée : {error}",
+    "cli.capture_missing_watched_folder": (
+        "Aucun dossier surveillé : ajoutez --watched-folder ou réglez-le dans campaign.json"
+    ),
+    "cli.recenter_help": (
+        "Recentre chaque cadre carré d'une campagne master sur sa pièce, puis refait les exports"
+    ),
+    "cli.recenter_margin_help": (
+        "Marge autour de la pièce, en %% de son diamètre (par défaut : celle de la campagne)"
+    ),
+    "cli.recenter_force_help": "Refait aussi les cadres qui ne bougent pas",
+    "cli.recenter_include_corrected_help": (
+        "Recentre aussi les cadres corrigés dans Vérifier les cadres"
+    ),
+    "cli.recenter_listed": "  {status} : {name} {reason}",
+    "cli.recenter_refused": "Recentrage refusé : {reason}",
+    "cli.recenter_summary": (
+        "{changed} images recentrées sur {total} ({unchanged} déjà justes, {kept} pièce "
+        "introuvable, {corrected} corrigées à la main conservées, {failed} en échec), "
+        "{assemblies} vues refaites, {seconds} s."
+    ),
+    "capture.status_coin_not_found": "Pièce introuvable ({reason}) : cadre précédent gardé",
+    "cli.capture_open_failed": "Campagne non ouverte : {error}",
+    "cli.capture_idle": "Prise de vue terminée : plus de nom à attribuer, rien en attente.",
+    "cli.capture_interrupted": "Prise de vue interrompue : validation de l'image en cours...",
+    "cli.capture_recovery_report": "Reprise après interruption :",
+    # --- CSV viewer ---
+    "csv.column_line": "#",
+    "csv.column_name": "Nom",
+    "csv.column_status": "État",
+    "csv.column_source_file": "Fichier source",
+    # --- Log tab ---
+    "log.column_ts": "Heure",
+    "log.column_level": "Niveau",
+    "log.column_type": "Type",
+    "log.column_action": "Action",
+    "log.column_image": "Image",
+    "log.column_details": "Détails",
+    "log.column_result": "Résultat",
+    # --- Home screen ---
+    "home.title": "ScanAssistant",
+    "home.new_campaign": "Nouvelle campagne",
+    "home.open_campaign": "Ouvrir une campagne",
+    "home.recent_projects": "Campagnes récentes",
+    "home.recent_empty": "Aucune campagne récente.",
+    "home.recent_entry": "{path}  -  ouverte le {date}",
+    "home.recent_unavailable": "{path}  -  introuvable",
+    "home.recent_unknown_date": "date inconnue",
+    "home.open_failed_title": "Campagne non ouverte",
+    # --- Menus ---
+    "menu.file": "Fichier",
+    "menu.file_new": "Nouvelle campagne",
+    "menu.file_open": "Ouvrir…",
+    "menu.file_recent": "Campagnes récentes",
+    "menu.file_preferences": "Préférences…",
+    "menu.file_quit": "Quitter",
+    "menu.project": "Campagne",
+    "menu.project_settings": "Réglages de la campagne…",
+    "menu.project_csv": "CSV",
+    "menu.project_csv_view": "Afficher",
+    "menu.project_csv_reload": "Recharger",
+    "menu.project_csv_export": "Exporter vers…",
+    "menu.project_statistics": "Statistiques…",
+    "menu.project_check_frames": "Vérifier les cadres…",
+    "menu.project_positive_review": "Réglage des positifs…",
+    "statistics.title": "Statistiques",
+    "statistics.total": "Total : {count}",
+    "statistics.done": "Faites : {count}",
+    "statistics.remaining": "Restantes : {count}",
+    "statistics.rejected": "Rejetées : {count}",
+    "statistics.errors": "Erreurs : {count}",
+    "statistics.explanation": (
+        "Vérifier les fichiers : compare chaque image faite aux fichiers présents sur le disque "
+        "(TIFF, JPEG master, JPEG positif). Régénérer la sélection refait les exports cochés, en "
+        "arrière-plan : quelques secondes à plus d'une minute par image."
+    ),
+    "statistics.completeness_check": "Vérifier les fichiers",
+    "statistics.regenerate_selection": "Régénérer la sélection",
+    "statistics.column_name": "Nom",
+    "statistics.column_missing": "Manquant",
+    "statistics.raw_missing": "Fichier RAW manquant",
+    "statistics.no_gaps": "Rien ne manque : toutes les images faites ont leurs fichiers.",
+    "statistics.unavailable": "Statistiques indisponibles : aucune campagne ouverte.",
+    "statistics.regenerating": "Régénération : {remaining} sur {total} restantes, patientez.",
+    "statistics.recenter_margin": "Marge autour de la pièce (%)",
+    "statistics.recenter_button": "Recentrer tous les cadres",
+    "statistics.recenter_cancel": "Annuler",
+    "statistics.recenter_include_corrected": "Aussi les cadres corrigés à la main",
+    "statistics.recenter_running": "Recentrage {done} sur {total} : {name}",
+    "statistics.recenter_done": (
+        "{changed} images recentrées sur {total}, {assemblies} vues refaites ({seconds} s). "
+        "Pièce introuvable : {kept}. Corrigées à la main, gardées : {corrected}. "
+        "En échec : {failed}{names}."
+    ),
+    "statistics.recenter_cancelled": (
+        "Recentrage annulé après {done} sur {total}. Les images faites gardent leur nouveau cadre."
+    ),
+    "recenter.refused.not_master": "Recentrage réservé aux campagnes master.",
+    "recenter.refused.capture_active": "Mettez la prise de vue en pause et validez l'image.",
+    "recenter.refused.exports_pending": "Attendez la fin des exports en cours.",
+    "recenter.refused.other": "Recentrage impossible pour l'instant ({reason}).",
+    "statistics.recenter_failed_list": " ({names}, voir le journal)",
+    "statistics.recenter_more": " et {count} autres",
+    "capture.status_frame_failed": "Cadre non appliqué ({error}) : ajustez-le à la main",
+    "capture.blocked_recentering": (
+        "Recentrage en cours : attendez la fin, ou annulez-le dans Statistiques."
+    ),
+    "cli.recenter_view_failed": "vue en échec",
+    "check_frames.title": "Vérifier les cadres",
+    "check_frames.filter_to_check": "À vérifier ({count})",
+    "check_frames.filter_all": "Toutes ({count})",
+    "check_frames.hint": "Entrée ou double-clic : ouvrir. Échap : retour à la campagne.",
+    "check_frames.reading": "Lecture des images : {done} sur {total}.",
+    "check_frames.nothing_to_check": "Rien à vérifier.",
+    "check_frames.empty": "Aucune image terminée.",
+    "check_frames.regenerating": "Mise à jour des fichiers : {count} image(s).",
+    "check_frames.regenerate_failed": (
+        "Fichiers non refaits : {names}. Ouvrez l'image puis quittez-la pour réessayer."
+    ),
+    "check_frames.doubt.not_found": "pièce introuvable",
+    "check_frames.doubt.low_confidence": "pièce incertaine",
+    "check_frames.doubt.off_centre": "décentrée",
+    "check_frames.doubt.coin_cut": "pièce coupée",
+    "check_frames.doubt.sizes_differ": "faces de tailles différentes",
+    "check_frames.doubt.interrupted": "fichiers à refaire",
+    "check_frames.doubt.failed": "fichiers non refaits",
+    "check_frames.doubt.no_frame": "aucun cadre enregistré",
+    "check_frames.doubt.no_raw": "RAW manquant",
+    "check_frames.corrected": "corrigé",
+    "check_frames.pending": "fichiers en cours",
+    "check_frames.position": "{name} ({index}/{total})",
+    "check_frames.keys": "Flèches : déplacer (Maj : x10). +/- : taille, pour toutes les faces.",
+    "check_frames.changed": "Modifié : les fichiers sont refaits quand vous quittez l'image.",
+    "check_frames.loading": "Chargement de {name}…",
+    "check_frames.unreadable": "Image illisible : {error}",
+    "check_frames.not_editable": "Correction impossible : {reason}.",
+    "check_frames.coin_not_found": "Pièce introuvable : déplacez le cadre à la main.",
+    "check_frames.center_button": "Centrer sur la pièce ({shortcut})",
+    "check_frames.previous_button": "Précédente (Page préc.)",
+    "check_frames.next_button": "Suivante (Page suiv.)",
+    "check_frames.confirm_button": "Cadre juste (O)",
+    "check_frames.confirmed": "vérifié",
+    "check_frames.confirm_failed": "Non enregistré : {error}",
+    "check_frames.doubt.narrow_margin": "marge étroite",
+    "check_frames.doubt.enlarged": "agrandi pour garder la pièce entière",
+    "check_frames.undo_button": "Annuler (Ctrl+Z)",
+    "check_frames.grid_button": "Retour à la grille (Échap)",
+    "check_frames.busy": "Mise à jour des fichiers corrigés : attendez la fin.",
+    "check_frames.refused.capture_active": "Validez d'abord l'image en cours de la prise de vue.",
+    "check_frames.refused.exports_pending": "Attendez la fin des exports en cours.",
+    "check_frames.refused.recentering": (
+        "Recentrage en cours : attendez la fin, ou annulez-le dans Statistiques."
+    ),
+    "check_frames.refused.other": "Vérification des cadres impossible pour l'instant ({reason}).",
+    "cli.recenter_margin_refused": "Marge refusée : {error}",
+    "statistics.recenter_failed": "Recentrage en échec : {error}",
+    "statistics.regeneration_complete": "Régénération terminée.",
+    "statistics.regeneration_stopped_with_gaps_left": (
+        "Régénération arrêtée : {remaining} sur {total} non produites. Vérifiez les RAW et "
+        "l'historique de cadrage de ces lignes."
+    ),
+    "positive_review.title": "Réglage des positifs",
+    "positive_review.back_hint": "Réglage des positifs - Échap : retour à la campagne",
+    "positive_review.category_deferred": "À revoir",
+    "positive_review.category_applied": "Appliqué automatiquement",
+    "positive_review.category_manual": "Déjà confirmé à la main",
+    "positive_review.nothing_to_review": "Rien à revoir.",
+    "positive_review.reviewing": "{name} - {index}/{total}",
+    "positive_review.master_unavailable": "Image master indisponible pour {name}.",
+    "positive_review.unavailable": "Réglage des positifs indisponible : aucune campagne ouverte.",
+    "positive_review.apply_to_selection": "Appliquer à la sélection (Ctrl+Entrée)",
+    "positive_review.include_dmin": "Inclure Dmin",
+    "positive_review.confirm_propagation_title": "Appliquer à la sélection",
+    "positive_review.confirm_propagation_body": (
+        "{count} image(s) seront régénérées avec les réglages de l'image en cours. Appliquer ?"
+    ),
+    "positive_review.propagation_done": "Appliqué à {count} image(s).",
+    "positive_review.propagation_empty": "Sélectionnez d'abord au moins une autre image.",
+    "positive_review.undo": "Annuler (Ctrl+Z)",
+    "positive_review.redo": "Rétablir (Ctrl+Y)",
+    "positive_review.loading": "Chargement de {name}…",
+    "positive_review.rendering": "Mise à jour de l'aperçu de {name}…",
+    "positive_review.regenerating": "Régénération de {name}…",
+    "positive_review.rotating": "Rotation de {name}…",
+    "positive_review.redetect_frame": "Redétecter le cadre",
+    "positive_review.picking_dmin": "Cliquez une bordure non exposée du négatif…",
+    "positive_review.picking_dmin_cancelled": "Choix de Dmin annulé",
+    "positive_calibration.auto": "Auto",
+    "positive_calibration.group_dmin": "Base du film (Dmin)",
+    "positive_calibration.pick_dmin": "Prélever sur l'image",
+    "positive_calibration.dmin_r": "Rouge",
+    "positive_calibration.dmin_g": "Vert",
+    "positive_calibration.dmin_b": "Bleu",
+    "positive_calibration.group_exposure": "Exposition du scan",
+    "positive_calibration.exposure_shift": "Décalage",
+    "positive_calibration.group_film_model": "Modèle de film",
+    "positive_calibration.film_model_caption": (
+        "Non réglable pour l'instant : même courbe de réponse fixe pour toutes les images."
+    ),
+    "positive_calibration.group_paper": "Modèle de papier",
+    "positive_calibration.contrast": "Contraste",
+    "positive_calibration.advanced": "Avancé",
+    "positive_calibration.paper_black": "Point noir",
+    "positive_calibration.paper_soft_clip": "Adoucir les hautes lumières",
+    "export_queue.title": "Traitements en cours",
+    "export_queue.column_name": "Nom",
+    "export_queue.column_kind": "Type",
+    # --- Shutdown while exports are pending ---
+    "busy.recentering": "Attendez la fin du recentrage.",
+    "busy.frame_check": "Quittez d'abord Vérifier les cadres.",
+    "busy.copy": "Attendez la fin de la copie de la campagne.",
+    "busy.positive_review": "Quittez d'abord le réglage des positifs.",
+    "shutdown.recentering": "Fermeture : le recentrage s'arrête après cette image…",
+    "shutdown.title": "Fermeture",
+    "shutdown.pending": "Fermeture : {count} export(s) en cours…",
+    "shutdown.quit_without_waiting": "Quitter sans attendre",
+    "shutdown.frames_pending": "Fermeture : fichiers de {count} image(s) corrigée(s) à refaire…",
+    # --- Preferences dialog ---
+    "preferences.title": "Préférences",
+    "preferences.tab_general": "Général",
+    "preferences.tab_processing": "Traitement",
+    "preferences.tab_thresholds": "Seuils",
+    "preferences.tab_updates": "Mises à jour",
+    "preferences.tab_camera": "Appareil",
+    "preferences.tab_shortcuts": "Raccourcis",
+    "preferences.reopen_last": "Rouvrir la dernière campagne au démarrage",
+    "preferences.exiftool": "Chemin d'exiftool",
+    "preferences.exiftool_tooltip": (
+        "Vide : recherche automatique. Sans exiftool, les exports sont écrits sans métadonnées."
+    ),
+    "preferences.test": "Tester",
+    "preferences.drain_on_exit": "Attendre les exports en cours avant de fermer",
+    "preferences.drain_on_exit_tooltip": (
+        "Coché : la fermeture attend les conversions, avec « Quitter sans attendre ». Décoché : "
+        "fermeture immédiate, les conversions reprennent à la prochaine ouverture."
+    ),
+    "preferences.max_name_length": "Longueur maximale d'un nom",
+    "preferences.max_name_length_tooltip": (
+        "Nom le plus long accepté à l'import d'un CSV. Les campagnes existantes restent lisibles."
+    ),
+    "preferences.positive_finalize_workers": "Calculs simultanés (positifs)",
+    "preferences.positive_finalize_workers_tooltip": (
+        "Calcul des positifs pendant la prise de vue ; sans effet sur les exports TIFF et JPEG."
+    ),
+    "preferences.disk_warn": "Alerte d'espace disque",
+    "preferences.disk_warn_tooltip": (
+        "Sous cet espace libre, une alerte s'affiche ; la prise de vue continue."
+    ),
+    "preferences.disk_critical": "Espace disque critique",
+    "preferences.disk_critical_tooltip": (
+        "Sous cet espace libre, le traitement est suspendu jusqu'à libération et reprise. "
+        "Doit être inférieur au seuil d'alerte."
+    ),
+    "preferences.export_queue_warn": "Alerte de traitements en attente",
+    "preferences.export_queue_warn_tooltip": (
+        "Au-delà de ce nombre d'exports en attente, une alerte s'affiche."
+    ),
+    "preferences.updates_check_enabled": "Chercher les mises à jour au démarrage",
+    "preferences.updates_check_enabled_tooltip": (
+        "Seul accès réseau de l'application : un git fetch à l'ouverture. La recherche manuelle "
+        "(Aide > Chercher les mises à jour…) reste toujours possible."
+    ),
+    "preferences.camera_enabled": "Activer l'appareil relié (déclenchement et live view)",
+    "preferences.camera_enabled_tooltip": (
+        "Nikon D750 en USB. Ajoute le déclenchement à distance et le live view à la prise de "
+        "vue ; le RAW arrive toujours par le dossier surveillé."
+    ),
+    "preferences.camera_enabled_restart_note": "Pris en compte au prochain démarrage.",
+    "preferences.camera_rotate_photos_180": "Tourner les photos de 180° comme le live view",
+    "preferences.camera_rotate_photos_180_tooltip": (
+        "Mode Master : chaque nouvelle photo démarre tournée de 180° (V la tourne encore)."
+    ),
+    "preferences.camera_rotate_180": "Tourner le live view de 180°",
+    "preferences.camera_rotate_180_tooltip": (
+        "Appareil monté à l'envers au-dessus du négatif : seule l'image du live view est "
+        "tournée, jamais le RAW."
+    ),
+    "preferences.camera_guide_visible": "Repère de centrage du live view",
+    "preferences.camera_guide_visible_tooltip": (
+        "Dessiné au centre du live view. Bascule rapide : X, ou le bouton + du live view."
+    ),
+    "preferences.camera_guide_symbol": "Repère",
+    "preferences.camera_guide_symbol_auto": "Automatique (grande croix en mode Master)",
+    "preferences.camera_guide_symbol_full": "Grande croix (claire, translucide)",
+    "preferences.camera_guide_symbol_cross": "Croix",
+    "preferences.camera_guide_symbol_reticle": "Réticule (centre vide)",
+    "preferences.camera_guide_symbol_dot": "Point",
+    "preferences.camera_guide_color": "Couleur",
+    "preferences.camera_guide_color_red": "Rouge",
+    "preferences.camera_guide_color_yellow": "Jaune",
+    "preferences.camera_guide_color_green": "Vert",
+    "preferences.camera_guide_color_cyan": "Cyan",
+    "preferences.camera_guide_color_white": "Blanc",
+    "preferences.camera_install_title": "Prise en charge de l'appareil relié",
+    "preferences.camera_install_question": (
+        "Il manque le paquet Python gphoto2. L'installer maintenant ? Il est téléchargé de PyPI "
+        "dans l'environnement de ScanAssistant, sans autre changement."
+    ),
+    "preferences.camera_install_success": "Installé. L'appareil relié est activé.",
+    "preferences.camera_install_failed": "Paquet appareil non installé : {error}",
+    "capture.camera_unavailable": (
+        "Appareil relié activé mais paquet absent : la prise de vue continue sans lui. "
+        "Installez-le dans Préférences > Appareil."
+    ),
+    "preferences.export_settings": "Exporter les réglages…",
+    "preferences.import_settings": "Importer des réglages…",
+    "preferences.restart_notice": "Réglages importés. Redémarrez ScanAssistant.",
+    "preferences.shortcuts_press_key": "Appuyez sur une touche…",
+    "preferences.shortcuts_reset": "Par défaut",
+    "preferences.shortcuts_reset_all": "Tout remettre par défaut",
+    "preferences.shortcuts_invalid_key": (
+        "{shortcut} impossible : seules les lettres, chiffres, touches F, flèches, Entrée, "
+        "Échap, Espace, Tab (avec Ctrl, Maj, Alt) sont permis, jamais Ctrl+S."
+    ),
+    "preferences.shortcuts_conflict": "{shortcut} déjà utilisé par « {action} » ici.",
+    "preferences.shortcuts_context_capture": "Prise de vue",
+    "preferences.shortcuts_context_name_conflict": "Conflit de nom",
+    "preferences.shortcuts_context_global": "Général",
+    "shortcuts_window.shot": "Photo",
+    "shortcuts_window.view": "Affichage",
+    "shortcuts_window.frame": "Cadre",
+    "shortcuts_window.application": "Application",
+    "shortcuts_window.conflict": "Conflit de nom",
+    "shortcuts_window.unassigned": "non défini",
+    "shortcuts_window.greyed": "Grisé : sans effet dans cette campagne.",
+    "shortcuts_window.frame_move": "Déplacer",
+    "shortcuts_window.frame_move_fast": "Déplacer 10 fois plus vite",
+    "shortcuts_window.frame_resize": "Redimensionner",
+    "shortcuts_window.frame_resize_fast": "Redimensionner par grands pas",
+    "shortcuts_window.frame_turn": "Redresser",
+    "shortcuts_window.frame_drag": "Déplacer ou redimensionner",
+    "shortcuts_window.next_field": "Champ suivant",
+    "preferences.shortcut_toggle_live_view_zoom": "Zoom 100 % du live view",
+    "preferences.shortcut_finalize": "Valider l'image en cours",
+    "preferences.shortcut_reject": "Rejeter l'image en cours",
+    "preferences.shortcut_rotate": "Tourner de 90°",
+    "preferences.shortcut_recompute_frame": "Recalculer le cadre",
+    "preferences.shortcut_master_preview": "Aperçu master",
+    "preferences.shortcut_cycle_preview": "Changer d'aperçu",
+    "preferences.shortcut_go_to_name": "Aller au nom",
+    "preferences.shortcut_rename_current": "Renommer (prise de vue simple)",
+    "preferences.shortcut_trigger_capture": "Déclencher l'appareil",
+    "preferences.shortcut_pause_resume": "Pause / Reprendre",
+    "preferences.shortcut_toggle_live_view": "Live view marche / arrêt",
+    "preferences.shortcut_toggle_live_view_panel": "Panneau du live view",
+    "preferences.shortcut_pick_white_balance": "Choisir la balance des blancs",
+    "preferences.shortcut_stop_capture": "Arrêter la prise de vue",
+    "preferences.shortcut_toggle_center_cross": "Repères de cadrage du live view",
+    "preferences.shortcut_cycle_live_view_gain": "Gain du live view",
+    "preferences.shortcut_toggle_guides": "Repères des tiers",
+    "preferences.shortcut_option_1": "Renommer l'image en cours",
+    "preferences.shortcut_option_2": "Remplacer l'existante",
+    "preferences.shortcut_option_3": "Renommer l'existante",
+    "preferences.shortcut_new_campaign": "Nouvelle campagne",
+    "preferences.shortcut_open_campaign": "Ouvrir une campagne",
+    "preferences.shortcut_quit": "Quitter",
+    "preferences.shortcut_search_csv": "Chercher dans le CSV",
+    "preferences.shortcut_start_capture": "Démarrer la prise de vue",
+    "preferences.shortcut_shortcuts_help": "Aide des raccourcis",
+    "preferences.shortcut_fullscreen": "Plein écran",
+    "history.title": "Historique de séance",
+    "menu.project_open_folder": "Ouvrir le dossier de la campagne",
+    "menu.project_today_log": "Journal du jour",
+    "menu.capture": "Prise de vue",
+    "menu.capture_start": "Démarrer la prise de vue",
+    "menu.capture_stop": "Arrêter",
+    "menu.capture_pause_resume": "Pause / Reprendre",
+    "menu.capture_finalize": "Valider l'image en cours",
+    "menu.capture_reject": "Rejeter l'image en cours",
+    "menu.capture_rename": "Renommer l'image en cours…",
+    "menu.capture_go_to_name": "Aller au nom…",
+    "menu.capture_release_camera": "Libérer l'appareil du gestionnaire de fichiers",
+    "menu.view_live_view": "Afficher / masquer le live view",
+    "menu.processing": "Traitement",
+    "menu.processing_recompute_frame": "Recalculer le cadre",
+    "menu.processing_rotate": "Tourner de 90°",
+    "menu.processing_master_preview": "Aperçu master",
+    "menu.processing_regenerate": "Régénérer les exports de l'image",
+    "menu.metadata": "Métadonnées",
+    "menu.metadata_campaign_iptc": "IPTC de la campagne…",
+    "menu.metadata_check_exiftool": "Vérifier exiftool",
+    "metadata.exiftool_available": "exiftool présent : les exports porteront les métadonnées.",
+    "metadata.exiftool_unavailable": (
+        "exiftool introuvable : les exports seront écrits sans métadonnées."
+    ),
+    "menu.view": "Affichage",
+    "menu.view_fullscreen": "Plein écran",
+    "menu.view_brightness": "Luminosité de l'interface",
+    "menu.view_brightness_normal": "Normale",
+    "menu.view_brightness_dimmed": "Atténuée",
+    "menu.view_brightness_minimal": "Minimale",
+    "menu.view_export_queue": "Traitements en cours",
+    "menu.view_history": "Historique de séance",
+    "menu.help": "Aide",
+    "menu.help_shortcuts": "Raccourcis clavier",
+    "menu.help_check_updates": "Chercher les mises à jour…",
+    "menu.help_about": "À propos",
+    # --- Updates ---
+    "update.check_title": "Mises à jour",
+    "update.up_to_date": "ScanAssistant est à jour.",
+    "update.not_git": (
+        "Installation faite sans git : réinstallez avec install.sh ou install.ps1 pour mettre à "
+        "jour."
+    ),
+    "update.check_failed": "Recherche de mise à jour impossible : {error}",
+    "update.available_question": "Mise à jour disponible ({local} -> {remote}). L'installer ?",
+    "update.apply_success": "Mise à jour installée. Redémarrez ScanAssistant.",
+    "update.apply_failed": "Mise à jour en échec : {error}",
+    "update.local_changes_blocking": (
+        "Mise à jour bloquée par des modifications locales non enregistrées dans git :\n\n"
+        "{files}\n\nLes abandonner et mettre à jour ? Action irréversible.\n\n{error}"
+    ),
+    "home.update_available": (
+        "Mise à jour disponible ({local} -> {remote}) : Aide > Chercher les mises à jour."
+    ),
+    # --- Capture screen ---
+    "capture.preview_ready_next": "Prêt - suivant : {name}",
+    "capture.preview_copying": "{name} - copie…",
+    "capture.preview_processing": "{name} - traitement…",
+    "capture.preview_unavailable": "Aperçu indisponible (RAW illisible) : {error}",
+    "capture.highlights_ok": "Hautes lumières RAW : OK",
+    "capture.highlights_clipped": "Hautes lumières RAW brûlées : {channels}",
+    "capture.highlights_unmeasured": "Hautes lumières RAW : non mesurées, RAW intact",
+    "capture.progress": "{done}/{total} · {pct} %",
+    "capture.next": "suivant : {name}",
+    "capture.queue": "exports en attente : {count}",
+    "capture.mode_capture": "● PRISE DE VUE",
+    "capture.mode_pause": "● PAUSE",
+    "capture.status_rejected": "{name} rejetée",
+    "capture.status_conflict": "Conflit de nom : {name} existe déjà",
+    "capture.conflict_title": "Conflit de nom : {name} existe déjà - choisissez 1, 2 ou 3.",
+    "capture.conflict_option1": "1 - Renommer l'image en cours",
+    "capture.conflict_use_next_free": "Prendre le prochain nom libre",
+    "capture.conflict_option2": "2 - Remplacer l'existante",
+    "capture.conflict_option3": "3 - Renommer le fichier existant",
+    "capture.status_export_done": "Exports terminés ({name})",
+    "capture.status_rotation": "Rotation : {rotation_deg}°",
+    "capture.status_reopened": "{name} rouverte pour correction",
+    "capture.status_reopen_busy": "Validez ou rejetez l'image en cours avant d'en rouvrir une",
+    "capture.status_unknown_name": "Nom inconnu ou déjà utilisé : {name}",
+    "capture.dismiss_warning": "Fermer",
+    "capture.status_image_errored": (
+        "{name} en erreur ({code}) : voir Statistiques pour réessayer."
+    ),
+    "capture.status_white_balance_pick": (
+        "Cliquez un point neutre de l'aperçu pour la balance des blancs…"
+    ),
+    "capture.status_white_balance_cancelled": "Choix de la balance des blancs annulé",
+    "capture.status_white_balance_set": "Balance des blancs réglée pour le reste de la séance",
+    "capture.status_white_balance_error": "RAW illisible : balance des blancs non réglée",
+    "capture.camera_release_status": "Appareil libéré du gestionnaire de fichiers, reconnexion…",
+    "capture.resume_processing": "Reprendre le traitement",
+    "capture.overwrite_inventory": "Écraser le CSV avec l'état actuel",
+    "capture.recovery_report_title": "Reprise après interruption",
+    "capture.go_to_name_placeholder": "Aller au nom… (Entrée : y aller, Échap : annuler)",
+    "capture.exhaustion_name_placeholder": (
+        "Plus de nom dans l'inventaire : tapez-en un (Entrée : valider, Échap : annuler)"
+    ),
+    "capture.confidence_reliable": "● FIABLE {score}",
+    "capture.confidence_review": "● À VÉRIFIER {score}",
+    "capture.confidence_impossible": "● IMPOSSIBLE {score}",
+    "capture.confidence_manual": "● MANUEL",
+    "capture.frame_square": "Cadre carré {side} px",
+    "capture.cannot_start_title": "Prise de vue impossible",
+    "capture.error_csv_exhausted": (
+        "Plus de nom dans l'inventaire. Ajoutez des lignes au CSV ou clôturez la campagne."
+    ),
+    "capture.error_watched_folder_missing": "Dossier surveillé non réglé ou introuvable.",
+    "capture.error_watched_folder_inaccessible": "Dossier surveillé inaccessible : {error}",
+    # --- Live view / remote trigger ---
+    "live_view.live_badge": "DIRECT",
+    "live_view.capturing": "Déclenchement…",
+    "live_view.no_image": "PAS D'IMAGE",
+    "live_view.recovering": "Live view sans image, redémarrage ({attempt}/{total})",
+    "live_view.fps_unlimited": "Illimité",
+    "live_view.fps_label": "i/s",
+    "live_view.fps_measured": "{fps:.0f} i/s",
+    "live_view.fps_measured_pending": "- i/s",
+    "live_view.opacity_label": "Opacité",
+    "live_view.toggle_tooltip": "Live view marche / arrêt (L)",
+    "live_view.expand_tooltip": "Cliquer pour agrandir",
+    "live_view.guide_tooltip": "Repères de cadrage (X)",
+    "live_view.gain_tooltip": "Éclaircit le live view seulement, la photo est inchangée (B)",
+    "live_view.gain_button": "Gain x{gain}",
+    "live_view.focus_zoom_tooltip": "Zoom 100 % de l'appareil pour la mise au point",
+    "live_view.collapse_tooltip": "Revenir en vignette",
+    "live_view.close_tooltip": "Masquer le live view (menu Affichage pour le retrouver)",
+    # --- New campaign wizard ---
+    "wizard.title": "Nouvelle campagne",
+    "wizard.browse": "Parcourir…",
+    "wizard.creation_failed_title": "Campagne non créée",
+    "common.horizontal": "Horizontale",
+    "common.vertical": "Verticale",
+    "common.pin_on_top": "Toujours devant",
+    "wizard.step1.title": "Identité",
+    "wizard.step1.subtitle": "Nom et description de la campagne.",
+    "wizard.step1.name": "Nom",
+    "wizard.step1.description": "Description",
+    "wizard.step1.operator": "Opérateur",
+    "wizard.step1.institution": "Institution",
+    "wizard.step1.negative_format": "Format du négatif (indicatif)",
+    "wizard.step1.mode": "Mode de prise de vue",
+    "wizard.step1.mode_negative": "Négatif (positif inversé)",
+    "wizard.step1.mode_master": "Master (TIFF + JPEG, sans inversion)",
+    "wizard.step1.mode_simple": "Simple (RAW seul)",
+    "wizard.step1.hint_negative": "Détection du cadre, positif inversé, exports TIFF et JPEG.",
+    "wizard.step1.hint_master": (
+        "Objets, monnaies : masters TIFF et JPEG, sans inversion. Cadre carré centré sur la pièce."
+    ),
+    "wizard.step1.hint_simple": (
+        "Renomme et range les RAW seulement : ni cadre, ni positif, ni export."
+    ),
+    "wizard.step1.clone_button": "Copier les réglages d'une campagne…",
+    "wizard.step1.clone_browse_title": "Choisir le dossier d'une campagne",
+    "wizard.step1.clone_failed_title": "Réglages non copiés",
+    "wizard.step1.clone_applied": "Réglages copiés depuis {name}.",
+    "wizard.step2.title": "Dossiers",
+    "wizard.step2.subtitle": "Où ranger la campagne, et où l'appareil dépose les fichiers.",
+    "wizard.step2.location": "Emplacement de la campagne",
+    "wizard.step2.campaign_folder_preview": "Dossier de la campagne : {root}",
+    "wizard.step2.watched_folder": "Dossier surveillé",
+    "wizard.step2.watched_folder_help": (
+        "Les fichiers déposés ici sont déplacés dans la campagne après vérification (un seul "
+        "exemplaire)."
+    ),
+    "wizard.step3.title": "Nommage",
+    "wizard.step3.subtitle": (
+        "Origine des noms d'images : une liste CSV ordonnée, ou l'idno lu sur chaque étiquette."
+    ),
+    "wizard.step3.csv_path": "Fichier CSV",
+    "wizard.step3.csv_browse": "Choisir un fichier CSV",
+    "wizard.step3.name_column": "Colonne des noms",
+    "wizard.step3.has_header": "Première ligne = en-têtes (décocher pour une liste de noms seuls)",
+    "wizard.step3.preview_label": "Aperçu (20 premières lignes) :",
+    "wizard.step3.validation_ok": "{rows} ligne(s) prêtes à importer.",
+    "wizard.step3.validation_warnings": " ({count} avertissement(s))",
+    "wizard.step3.validation_errors": "{count} problème(s) : corrigez le CSV puis recommencez :",
+    "wizard.master.title": "Cadre carré",
+    "wizard.master.subtitle": "Cadre centré sur la pièce ; C la recentre.",
+    "wizard.master.square_side": "Côté du carré (% du petit côté)",
+    "wizard.master.assembly": "Vue assemblée avers + revers",
+    "wizard.master.blend_seam": "Fondre la jointure",
+    "wizard.master.blend_seam_tooltip": (
+        "Unifie le fond à la rencontre des deux faces ; la pièce n'est pas touchée"
+    ),
+    "wizard.master.assembly_tooltip": (
+        "Un JPEG par idno avec les deux premières images côte à côte, dans ASSEMBLY. "
+        "Demande un nommage par idno."
+    ),
+    "wizard.step4.title": "Prise de vue et cadrage",
+    "wizard.step4.subtitle": "Orientation et cadrage par défaut de la campagne.",
+    "wizard.step4.framing_enabled": "Détection automatique du cadre",
+    "wizard.step4.default_orientation": "Orientation par défaut",
+    "wizard.step4.size_mode": "Dimensions",
+    "wizard.step4.size_mode_native": "Natives (taille détectée de chaque négatif)",
+    "wizard.step4.size_mode_fixed": "Fixes (taille finale constante)",
+    "wizard.step4.final_width": "Largeur finale (px)",
+    "wizard.step4.final_height": "Hauteur finale (px)",
+    "wizard.step4.margin_pct": "Marge",
+    "wizard.step4.detection_budget": "Temps de détection du cadre",
+    "wizard.step4.detection_budget_hint": (
+        "Plus de temps : détection plus fine. 4 s convient à presque tous les négatifs."
+    ),
+    "wizard.step5.title": "Exports",
+    "wizard.step5.subtitle": "Réglages des masters et du positif.",
+    "wizard.step5.enabled": "Activé",
+    "wizard.step5.tiff_group": "Master TIFF",
+    "wizard.step5.jpeg_master_group": "Master JPEG",
+    "wizard.step5.jpeg_positive_group": "Positif de lecture JPEG",
+    "wizard.step5.bits": "Profondeur (bits)",
+    "wizard.step5.compression": "Compression",
+    "wizard.step5.compression_none": "Aucune",
+    "wizard.step5.compression_lzw": "LZW",
+    "wizard.step5.colorspace": "Espace colorimétrique",
+    "wizard.step5.colorspace_srgb": "sRGB (couleur)",
+    "wizard.step5.colorspace_gray": "Niveaux de gris",
+    "wizard.step5.quality": "Qualité JPEG",
+    "wizard.step5.long_edge": "Grand côté (px)",
+    "wizard.step5.long_edge_full": "Taille réelle",
+    "wizard.step5.horizontal_flip": "Miroir horizontal (sens de lecture)",
+    "wizard.step5.suffix": "Suffixe du nom",
+    "wizard.step6.title": "Métadonnées IPTC",
+    "wizard.step6.subtitle": "Écrites dans chaque export.",
+    "wizard.step6.creator": "Auteur",
+    "wizard.step6.institution": "Institution",
+    "wizard.step6.copyright": "Droits",
+    "wizard.step6.collection": "Collection",
+    "wizard.step6.keywords": "Mots-clés",
+    "wizard.step6.keywords_placeholder": "Séparés par des virgules",
+    "wizard.step7.title": "Récapitulatif",
+    "wizard.step7.subtitle": "Vérifiez avant de créer la campagne.",
+    "wizard.step7.create_button": "Créer la campagne",
+    # --- Project screen ---
+    "project.tab_summary": "Résumé",
+    "project.tab_folders": "Dossiers",
+    "project.tab_capture": "Prise de vue",
+    "project.tab_framing": "Cadrage",
+    "project.tab_exports": "Exports",
+    "project.tab_metadata": "Métadonnées",
+    "project.tab_csv": "CSV",
+    "project.tab_export_queue": "Traitements en cours",
+    "project.tab_log": "Journal",
+    "project.invalid_setting_title": "Réglage non valide",
+    "project.summary_counts": "Faites : {done} · restantes : {remaining} · total : {total}",
+    "project.summary_root": "Dossier de la campagne : {root}",
+    "project.reset_campaign_button": "Réinitialiser la campagne…",
+    "project.reset_campaign_title": "Réinitialiser cette campagne ?",
+    "project.reset_campaign_confirm": (
+        "Toutes les lignes repassent à faire et le curseur revient au début. Les exports TIFF et "
+        "JPEG sont supprimés (régénérables). Les négatifs ne sont jamais supprimés : ils vont "
+        "dans un dossier daté de BACKUP/. Les réglages sont gardés. Annulation impossible dans "
+        "l'application."
+    ),
+    "project.open_campaign_folder": "Ouvrir le dossier de la campagne",
+    "project.open_watched_folder": "Ouvrir le dossier surveillé",
+    "project.export_group": "Copies des exports",
+    "project.export_destination": "Dossier de destination",
+    "project.export_layout": "Rangement",
+    "project.export_layout_flat": "Tous les fichiers dans un dossier",
+    "project.export_layout_by_type": "Un sous-dossier par type de fichier",
+    "project.export_button": "Exporter",
+    "project.export_no_destination_title": "Pas de destination",
+    "project.export_no_destination": "Choisissez d'abord un dossier de destination.",
+    "project.export_done_title": "Export terminé",
+    "project.export_done": "{copied} fichier(s) copiés, {skipped} déjà présents (ignorés).",
+    "project.extensions": "Extensions RAW",
+    "project.watch_mode": "Surveillance",
+    "project.watch_mode_auto": "Automatique",
+    "project.watch_mode_native": "Native (watchdog)",
+    "project.watch_mode_polling": "Par interrogation",
+    "project.stabilization_delay": "Délai de stabilisation",
+    "project.stabilization_timeout": "Délai maximal de stabilisation",
+    "project.verify_checksum": "Vérifier le SHA-256 entre deux disques",
+    "project.extra_ignored_suffixes": "Autres suffixes ignorés",
+    "project.extra_ignored_suffixes_tooltip": (
+        "Ajoutés à la liste intégrée (.tmp, .part, .crdownload, fichiers cachés). Un suffixe de "
+        "vraie prise de vue cacherait les fichiers du dossier surveillé."
+    ),
+    "project.csv_search_placeholder": "Chercher un nom (Ctrl+F)",
+    "project.csv_filter_all": "Tous les états",
+    "project.csv_filter_todo": "À faire",
+    "project.csv_filter_done": "Faites",
+    "project.csv_set_cursor_here": "Placer le curseur ici",
+    "project.csv_redo_image": "Refaire cette image…",
+    "project.redo_image_title": "Refaire cette image",
+    "project.redo_unavailable_while_capturing": (
+        "Impossible pendant la prise de vue : arrêtez-la ou mettez-la en pause."
+    ),
+    "project.log_filter_all_types": "Tous les types",
+    "project.log_filter_all_levels": "Tous les niveaux",
+    "project.open_logs_folder": "Ouvrir le dossier LOGS",
+    # --- Error catalog ---
+    "error.E-01_warning": "Espace disque faible : {free_gb:.1f} Go libres.",
+    "error.E-01_critical": (
+        "Espace disque insuffisant ({free_gb:.1f} Go). "
+        "Traitement suspendu : libérez de la place, puis reprenez."
+    ),
+    "error.E-02": "Dossier de la campagne inaccessible. Vérifiez le support, puis reprenez.",
+    "error.E-03": (
+        "Le fichier {path} ne s'est pas stabilisé (copie interrompue ?). Nouvel essai à son "
+        "prochain changement."
+    ),
+    "error.E-04": "Contrôle d'intégrité en échec pour {name}. Copie relancée.",
+    "error.E-07": "Dossier surveillé inaccessible. Prise de vue suspendue.",
+    "error.E-08": ("{name} non retiré du dossier surveillé. Marqué comme traité, il sera ignoré."),
+    "error.E-09": (
+        "Erreur interne du traitement automatique. Rien de pris n'est perdu, mais les nouvelles "
+        "photos peuvent ne plus être reprises : redémarrez l'application."
+    ),
+    "error.E-10": "Fichier de campagne non valide : {field} - {detail}.",
+    "error.E-11": "CSV non importé : {count} problème(s).",
+    "error.E-12": (
+        "Plus de nom dans l'inventaire. Tapez-en un pour cette image, ou ajoutez des lignes au "
+        "CSV et clôturez la campagne."
+    ),
+    "error.E-13": "L'inventaire a été modifié par un autre programme.",
+    "error.E-14": "Campagne déjà ouverte (poste {host}, PID {pid}).",
+    "project.foreign_lock": (
+        "Campagne restée ouverte sur {host}. Vérifiez qu'elle y est fermée avant la prise de vue."
+    ),
+    "error.E-15": "La file de traitement s'allonge ({queue_size} en attente).",
+    "error.E-16": "Fichier inventory.csv absent du dossier de la campagne.",
+    "error.E-16_backup_hint": (
+        " Une sauvegarde existe (inventory.csv.bak), antérieure à la progression : vérifiez-la "
+        "avant de la restaurer."
+    ),
+    "error.E-17": "Appareil non détecté. Vérifiez le câble USB et l'alimentation.",
+    "error.E-18": (
+        "La liaison USB de l'appareil est prise par un autre programme (sous Linux Mint, "
+        "vérifiez gvfs) : fermez-le et réessayez."
+    ),
+    "error.E-19": (
+        "L'appareil se présente comme une clé USB : passez son mode USB en PTP/MTP dans son menu."
+    ),
+    "error.E-20": "Déclenchement en échec. Vérifiez l'appareil et réessayez.",
+    "error.E-21": "Live view non démarré. Éteignez et rallumez l'appareil, puis réessayez.",
+    "error.E-21_stopped": (
+        "Live view arrêté : aucune image lisible. L pour le relancer, ou éteignez et rallumez "
+        "l'appareil."
+    ),
+    "error.E-21_fault": (
+        "Erreur de commande de l'appareil, nouvel essai. Les photos restent sur la carte. Si ça "
+        "dure : Prise de vue > Libérer l'appareil du gestionnaire de fichiers."
+    ),
+    "error.E-22": (
+        "L'appareil a signalé une photo mais aucun fichier n'est arrivé (carte pleine ou "
+        "absente ?)."
+    ),
+    "error.A-16": (
+        "Appareil non réglé sur RAW seul : son JPEG reste sur la carte, pas dans la campagne. "
+        "Réglez la qualité d'image sur RAW dans le menu de l'appareil."
+    ),
+    "error.A-03": (
+        "Métadonnées EXIF/IPTC non écrites dans l'export {kind} de {name}. L'image est exportée. "
+        "Voir la cause au journal (METADATA/missing), puis réexportez."
+    ),
+    "error.E-27": (
+        "{file} attend un idno. Rien n'est perdu. Scannez l'étiquette, ou F2 et tapez l'idno."
+    ),
+    "error.E-28": ("Nom impossible pour l'idno {idno} : {reason}. Corrigez l'idno ou le nommage."),
+    "error.E-29": (
+        "Redémarrage de {idno} à 001 interrompu : {n} images sur {m} déplacées dans BACKUP. "
+        "Rien n'est perdu. Relancez pour terminer."
+    ),
+    "error.E-30": (
+        "Redémarrage de {idno} impossible : {reason}. Validez l'image en cours ou attendez les "
+        "exports, puis réessayez."
+    ),
+    "error.A-10": "L'idno {idno} a déjà {n} image(s). Les suivantes continuent à {next}.",
+    "error.A-11": (
+        "L'idno {idno} donne le même nom que {other}. Vérifiez les remplacements de caractères."
+    ),
+    "error.A-12": "L'idno {idno} ne suit pas le motif attendu {pattern}.",
+    "error.A-15": (
+        "Pas de vue avers + revers pour {idno} : les deux faces n'ont pas la même taille de cadre."
+    ),
+    "error.E-31": (
+        "Vue avers + revers de {idno} non écrite : {reason}. Les deux faces sont intactes."
+    ),
+    # --- naming by idno ---
+    "naming.template": "Formule du nom",
+    "naming.template_tooltip": (
+        "Doit contenir {{idno}} et un seul compteur fait de signes #, par exemple {{idno}}-###."
+    ),
+    "naming.counter_start": "Premier numéro",
+    "naming.transforms": "Remplacements de caractères",
+    "naming.transform_old": "Remplacer",
+    "naming.transform_new": "Par",
+    "naming.transform_add": "Ajouter un remplacement",
+    "naming.transform_remove": "Supprimer le remplacement choisi",
+    "naming.advanced_kept": "{count} règle(s) de remplacement avancée(s) gardées telles quelles.",
+    "naming.idno_pattern": "Motif attendu de l'idno",
+    "naming.idno_pattern_tooltip": (
+        "Expression régulière facultative que l'idno entier doit suivre. Sinon : simple alerte, "
+        "idno accepté."
+    ),
+    "naming.chart_template": "Nom de la charte couleur",
+    "naming.chart_template_tooltip": (
+        "Doit contenir {{idno}} sans compteur, par exemple {{idno}}-000. Ne doit jamais "
+        "ressembler à une image numérotée."
+    ),
+    "naming.example_idno": "Idno d'exemple",
+    "naming.preview": "Exemple : {name} (charte couleur : {chart})",
+    "naming.preview_problem": "Exemple : aucun nom possible ({problem}).",
+    "naming.restart_menu": "Redémarrer la numérotation de l'idno",
+    "naming.source": "Origine des noms",
+    "naming.source_csv": "Liste CSV",
+    "naming.source_idno": "Étiquettes idno",
+    "naming.idno_help": (
+        "Chaque série porte l'idno lu sur son étiquette, par exemple 2024_5_4-001, "
+        "2024_5_4-002. Aucun CSV."
+    ),
+    "naming.locked_hint": "Nommage non modifiable pendant la prise de vue.",
+    "capture.idno_placeholder": "Scanner l'étiquette ou {shortcut} pour taper",
+    "capture.idno_tooltip": "Idno du prochain objet photographié ({shortcut} pour le taper)",
+    "capture.idno_next_name": "Prochain nom : {name}",
+    "capture.idno_next_waiting": "Prochain nom : (en attente d'un idno)",
+    "capture.idno_next_problem": "Prochain nom : impossible ({problem})",
+    "capture.idno_confirmed": "Idno confirmé",
+    "capture.idno_restored": "Champ idno rétabli",
+    "capture.chart_button": "Charte",
+    "capture.chart_tooltip": "La prochaine photo est une charte couleur, nommée sans numéro",
+    "capture.chart_armed": "Prochaine photo : charte couleur",
+    "capture.series_restart_button": "Redémarrer à 001",
+    "capture.series_restart_question": (
+        "Redémarrer {idno} à 001 ? {count} image(s) et leurs fichiers vont dans BACKUP."
+    ),
+    "capture.series_restart_confirm": "Confirmer",
+    "capture.series_restart_cancel": "Annuler",
+    "capture.series_restart_expired": ("Redémarrage de {idno} non confirmé. Rien n'a été déplacé."),
+    "capture.series_restart_cancelled": "Redémarrage annulé. Rien n'a été déplacé.",
+    "capture.series_restart_done": (
+        "{idno} redémarré : {count} image(s), {files} fichier(s) déplacés dans BACKUP."
+    ),
+    "capture.idno_internal_error": "Saisie de l'idno en échec, voir LOGS/debug.log.",
+    "menu.capture_mark_chart": "Prochaine photo = charte couleur",
+    "preferences.shortcut_focus_idno": "Champ idno",
+    "preferences.shortcut_mark_chart": "Prochaine photo = charte couleur",
+    "project.tab_images": "Images",
+    "project.naming_group": "Noms tirés des étiquettes idno",
+    "project.naming_locked": "Nommage verrouillé pendant une prise de vue.",
+    "project.naming_invalid": "Nommage non appliqué : {problem}",
+    "project.idno_table_hint": (
+        "Une ligne par image prise. Les noms viennent de l'idno, sans liste à suivre."
+    ),
+    "error.generic": "Erreur interne : voir LOGS/debug.log.",
+    "menu.project_copy": "Exporter les résultats…",
+    "copy.title": "Exporter les résultats",
+    "copy.campaign": "Campagne : {name}",
+    "copy.destination": "Destination (disque ou dossier)",
+    "copy.browse": "Parcourir…",
+    "copy.section_results": "Résultats",
+    "copy.section_backup": "Sauvegarde",
+    "copy.group.jpeg": "JPEG (master et positif)",
+    "copy.group.tiff": "TIFF",
+    "copy.group.assembly": "Vues assemblées",
+    "copy.group.logs": "Journaux et fichiers de campagne",
+    "copy.group.raw": "RAW",
+    "copy.group.rejected": "Rejetées",
+    "copy.group.backup": "Sauvegardes",
+    "copy.group_size": "{label}  ({count} fichier(s), {size})",
+    "copy.target": "Export vers : {path}",
+    "copy.space": "À écrire : {needed}. Libre sur la destination : {free}.",
+    "copy.start": "Exporter et vérifier",
+    "copy.cancel": "Annuler",
+    "copy.choose_destination": "Choisissez une destination.",
+    "copy.not_allowed": (
+        "{count} noms de fichiers impossibles sur ce disque, non copiés, ex. {first}"
+    ),
+    "copy.unreadable": "{count} élément(s) illisible(s), non copié(s), ex. {first}",
+    "copy.preparing": "Liste des fichiers…",
+    "copy.progress": "{done} fichiers sur {total}, {bytes_done} sur {bytes_total}",
+    "copy.speed": "{rate}/s, reste {eta}",
+    "copy.speed_pending": "Estimation du temps restant…",
+    "copy.cancelling": "Annulation…",
+    "copy.still_stopping": "L'export s'arrête encore. Refermez dans un instant.",
+    "copy.busy_open": "Export en cours : attendez ou annulez avant d'ouvrir une campagne.",
+    "copy.failed": "Export arrêté : {error}. Exporter et vérifier pour reprendre.",
+    "copy.summary": "{verified} fichiers sur {total} vérifiés sur la destination.",
+    "copy.summary_report": "Rapport : {path}",
+    "copy.summary_no_report": "Rapport non écrit : {error}",
+    "copy.summary_no_raw": "Fichiers RAW non compris.",
+    "copy.summary_resume": "Exporter et vérifier pour reprendre.",
+    "copy.blocked_capture": "Arrêtez d'abord la prise de vue (Échap).",
+    "copy.quit_question": "Export en cours. L'arrêter et quitter ? Le relancer le reprend.",
+    "capture.blocked_copy": (
+        "Export en cours : attendez, ou annulez dans Campagne > Exporter les résultats…"
+    ),
+    "copy.refused.source_missing": "Pas un dossier de campagne : {path}",
+    "copy.refused.nothing_selected": "Cochez au moins un dossier.",
+    "copy.refused.dest_missing": "Destination introuvable : le disque est-il branché ?",
+    "copy.refused.dest_inside_source": "La destination ne peut pas être dans la campagne.",
+    "copy.refused.campaign_name": "Ce disque ne peut pas contenir un dossier nommé {name}.",
+    "copy.refused.dest_not_writable": "Écriture impossible sur la destination : {error}",
+    "copy.refused.no_space": "Place insuffisante : {needed} à écrire, {free} libres.",
+    "copy.status.complete": "Export terminé",
+    "copy.status.source_empty": "Export terminé, mais certains fichiers de la campagne sont vides",
+    "copy.status.incomplete": "EXPORT INCOMPLET",
+    "copy.status.cancelled": "Export annulé",
+    "copy.reason.forbidden_character": "caractère interdit dans le nom",
+    "copy.reason.trailing_dot_or_space": "nom terminé par un point ou une espace",
+    "copy.reason.reserved_name": "nom réservé par Windows",
+    "copy.reason.name_too_long": "nom trop long",
+    "copy.reason.same_name_other_case": "même nom qu'un autre fichier, à la casse près",
+    "copy.reason.read_error": "original illisible",
+    "copy.reason.write_error": "copie impossible à écrire",
+    "copy.reason.copy_empty": "copie vide",
+    "copy.reason.size_differs": "taille de la copie différente",
+    "copy.reason.content_differs": "contenu de la copie différent",
+    "copy.reason.destination_lost": "destination débranchée",
+    "copy.reason.broken_link": "lien cassé",
+    "copy.reason.linked_folder": "lien vers un dossier, non suivi",
+    "copy.reason.not_a_file": "pas un fichier ordinaire",
+    "copy.reason.missing_at_end": "copie absente ou modifiée au contrôle final",
+    "copy.reason.error": "erreur inattendue",
+    "copy.report.title": "Rapport d'export ScanAssistant",
+    "copy.report.result": "Résultat : {result}",
+    "copy.report.source": "Source : {path}",
+    "copy.report.dest": "Destination : {path}",
+    "copy.report.folders": "Sélection : {folders}",
+    "copy.report.time": "Début : {started}, durée {duration}",
+    "copy.report.selected": "Fichiers choisis : {count} ({size})",
+    "copy.report.copied": "  copiés et vérifiés : {count}",
+    "copy.report.identical": "  déjà présents et identiques : {count}",
+    "copy.report.failed": "  non copiés : {count}",
+    "copy.report.source_empty_count": "  dont fichier source vide : {count}",
+    "copy.report.not_processed": "  non traités (annulation) : {count}",
+    "copy.report.per_folder": "Fichiers vérifiés par dossier :",
+    "copy.report.root_files": "fichiers de la campagne",
+    "copy.report.destination_lost": "La destination a été débranchée pendant l'export.",
+    "copy.report.failed_title": "Non copiés ({count}) :",
+    "copy.report.source_empty_title": (
+        "Fichier source vide ({count}) : copie fidèle, l'original ne contient rien :"
+    ),
+    "copy.report.replaced_title": "Copies fautives déjà présentes, remplacées ({count}) :",
+    "copy.report.retried_title": "Refusés au premier essai, recopiés ({count}) :",
+    "cli.copy_help": "Copie une campagne sur un disque et vérifie chaque fichier",
+    "cli.copy_dest_help": "Dossier de destination existant ; le dossier de campagne y est créé",
+    "cli.copy_only_help": "Groupes parmi {groups}, séparés par des virgules. Défaut : {default}",
+    "cli.copy_unknown_group": "Groupe inconnu : {name}",
+    "cli.copy_refused": "Copie refusée : {reason}",
+    "cli.copy_in_use": "Campagne ouverte dans ScanAssistant (processus {pid}) : fermez-la d'abord.",
+    "cli.copy_progress": "{done}/{total} fichiers, {bytes_done} sur {bytes_total}, {speed}",
+    # --- language, units, key names ---
+    "preferences.language": "Langue",
+    "preferences.language_fr": "Français",
+    "preferences.language_en": "English",
+    "preferences.language_restart_note": "Appliqué au redémarrage.",
+    "csv.status_todo": "à faire",
+    "csv.status_done": "fait",
+    "kind.tiff": "TIFF",
+    "kind.jpeg_master": "JPEG master",
+    "kind.jpeg_positive": "JPEG positif",
+    "kind.assembly": "vue assemblée",
+    "units.percent_suffix": " %",
+    "units.gb_suffix": " Go",
+    "unit.GB": "Go",
+    "unit.MB": "Mo",
+    "unit.kB": "ko",
+    "unit.B": "o",
+    "key.Return": "Entrée",
+    "key.Enter": "Entrée",
+    "key.Esc": "Échap",
+    "key.Escape": "Échap",
+    "key.Space": "Espace",
+    "key.Shift": "Maj",
+    "key.Left": "Gauche",
+    "key.Right": "Droite",
+    "key.Up": "Haut",
+    "key.Down": "Bas",
+    "key.PgUp": "Page préc.",
+    "key.PgDown": "Page suiv.",
+    "key.Del": "Suppr",
+    "key.Backspace": "Retour arrière",
+    "shortcuts_window.keys_arrows": "Flèches",
+    "shortcuts_window.keys_shift_arrows": "Maj+Flèches",
+    "shortcuts_window.keys_resize": "+  -",
+    "shortcuts_window.keys_resize_fast": "Maj++  Maj+-",
+    "shortcuts_window.keys_turn": "Ctrl+Flèches",
+    "shortcuts_window.keys_drag": "Glisser à la souris",
+    "update.more_files": "  … et {count} autres",
+    # --- Recovery summary ---
+    "msg.recovery.finalized": "1 image à valider : {name}",
+    "msg.recovery.regenerate": "{count} export(s) à régénérer",
+    "msg.recovery.duplicates": "{count} fichier(s) source en double marqués comme traités",
+    "msg.recovery.temp_files": "{count} fichier(s) temporaire(s) orphelin(s) supprimés",
+    "msg.recovery.nothing": "Rien à reprendre.",
+    # --- CSV import ---
+    "msg.csv.no_header": "le fichier CSV n'a pas de ligne d'en-têtes",
+    "msg.csv.empty": "le fichier CSV est vide",
+    "msg.csv.extension": "ligne {line} : le nom ne doit pas avoir d'extension : {name!r}",
+    "msg.csv.too_long": "ligne {line} : nom de plus de {max} caractères : {name!r}",
+    "msg.csv.invalid_characters": "ligne {line} : caractères interdits dans le nom : {name!r}",
+    "msg.csv.duplicate": "ligne {line} : nom en double {name!r} (déjà ligne {first})",
+    "msg.csv.no_name_column": "aucune colonne ne correspond à {requested!r} ni à {aliases}",
+    # --- Names ---
+    "msg.name.unknown": "Nom absent de l'inventaire : {name!r}",
+    "msg.name.not_todo": "Curseur impossible sur une image déjà faite : {name!r}",
+    "msg.name.exists": "Nom déjà dans l'inventaire : {name!r}",
+    "msg.name.extension": "Le nom ne doit pas avoir d'extension : {name!r}",
+    "msg.name.empty": "Le nom est vide",
+    "msg.name.too_long": "Nom de plus de {max} caractères : {name!r}",
+    "msg.name.invalid_characters": "Caractères interdits dans le nom : {name!r}",
+    "msg.session.not_a_row": "{name!r} n'est pas dans l'inventaire",
+    "msg.session.not_done": "{name!r} n'est pas faite : rien à refaire",
+    "msg.session.same_name": "le nouveau nom est identique à l'actuel",
+    "msg.session.name_in_use": "Nom déjà utilisé : {name!r}",
+    "msg.session.not_in_history": "{name!r} n'est pas dans l'historique de la séance",
+    "msg.session.raw_missing": "Fichier RAW de {name!r} manquant",
+    "msg.reset.no_idno": "aucun idno saisi",
+    "msg.reset.no_image": "cet idno n'a pas encore d'image",
+    "msg.reset.under_review": "une image de la série est en cours de contrôle",
+    "msg.reset.file_waiting": "un fichier attend cet idno",
+    "msg.reset.exports_pending": "les exports de la série ne sont pas finis",
+    # --- Coin centering ---
+    "msg.coin.image_too_small": "image trop petite",
+    "msg.coin.no_object": "aucun objet",
+    "msg.coin.over_budget": "temps dépassé",
+    "msg.coin.no_detection": "aucune détection",
+    "msg.coin.low_single": "plusieurs objets",
+    "msg.coin.low_contrast": "contraste faible",
+    "msg.coin.low_solidity": "contour flou",
+    "msg.coin.low_size": "taille inattendue",
+    "msg.coin.low_border": "touche le bord",
+    # --- Naming formulas ---
+    "msg.naming.at_position": "{reason} (position {position} de {template!r})",
+    "msg.naming.invalid_name": "Nom refusé {name!r} : {reasons}",
+    "msg.naming.problem_with_code": "{message} ({code})",
+    "msg.naming.invalid_reasons": "{reasons}",
+    "msg.naming.idno_control_characters": "l'idno contient des caractères de contrôle",
+    "msg.naming.idno_too_long": "l'idno dépasse {max} caractères",
+    "msg.internal_error": "erreur interne, voir LOGS/debug.log",
+    "capture.highlights_channel": "{channel} {share} %",
+    "msg.naming.counter_start_negative": "Le premier numéro ne doit pas être négatif",
+    "msg.naming.counter_step_zero": "Le pas du compteur ne doit pas être nul",
+    "msg.naming.counter_settings": (
+        "{count} réglages de compteur pour {counters} compteurs dans la formule"
+    ),
+    "msg.naming.counter_below_zero": "Le compteur est passé sous zéro",
+    "msg.naming.invalid_reference": "Référence de champ non valide {ref!r}",
+    "msg.naming.date_letter": "Lettre de date inconnue {char!r} (Y y m d H M S)",
+    "msg.naming.unknown_format": "Format inconnu {format!r} (###, upper ou lower)",
+    "msg.naming.empty_field_name": "Nom de champ vide",
+    "msg.naming.invalid_field_name": "Nom de champ non valide {name!r}",
+    "msg.naming.invalid_field_name_access": (
+        "Nom de champ non valide {name!r} : ni attribut, ni index, ni conversion"
+    ),
+    "msg.naming.col_needs_name": "{{col:...}} demande un nom de colonne",
+    "msg.naming.empty_format": "Format vide après « : »",
+    "msg.naming.dangling_backslash": "Barre oblique inverse isolée",
+    "msg.naming.unknown_escape": ("Échappement inconnu \\{char} (utiliser \\{{ \\}} \\# ou \\\\)"),
+    "msg.naming.unmatched_brace": "« }} » en trop (écrire \\}} ou }}}} pour une accolade seule)",
+    "msg.naming.unclosed_brace": "« {{ » non fermée",
+    "msg.naming.nested_brace": "« {{ » imbriquée (écrire \\{{ pour une accolade seule)",
+    "msg.naming.no_date": "Aucune date disponible",
+    "msg.naming.unknown_column": "Colonne CSV inconnue {column!r} (disponibles : {available})",
+    "msg.naming.missing_field": "Pas de valeur pour le champ {name!r} (disponibles : {available})",
+    "msg.naming.empty_field": "Champ {label!r} vide",
+    "msg.naming.not_a_number": "Le format {format!r} demande un nombre, reçu {value!r}",
+    "msg.naming.no_free_number": "Aucun numéro libre en {ceiling} essais pour {base!r}",
+    "msg.naming.transform_empty": "Le texte à remplacer est vide",
+    "msg.naming.transform_scope": "Portée de remplacement inconnue {scope!r}",
+    "msg.naming.pattern_too_long": "Motif de plus de {max} caractères",
+    "msg.naming.invalid_regex": "Expression régulière non valide : {error}",
+    "msg.naming.invalid_replacement": "Remplacement non valide : {error}",
+    "msg.naming.forbidden_characters": "Caractères interdits : {characters}",
+    "msg.naming.reserved_name": "Nom réservé par Windows : {name}",
+    "msg.naming.trailing_dot_or_space": "Le nom ne doit pas finir par un point ou une espace",
+    "msg.naming.too_many_bytes": "Nom de {size} octets en UTF-8 (maximum {max})",
+    "msg.naming.duplicate": "Nom déjà utilisé (à la casse près) : {name}",
+    # --- Settings values ---
+    "msg.value.unsupported_schema": "version de format non prise en charge {version}",
+    "msg.value.folder_name": "nom de dossier non valide : {name!r}",
+    "msg.value.one_of": "doit valoir l'une de ces valeurs : {choices}",
+    "msg.value.one_of_got": "doit valoir l'une de ces valeurs : {choices} (reçu {value!r})",
+    "msg.value.within": "doit être entre {low} et {high}",
+    "msg.value.zero_or_within": "doit valoir 0 ou être entre {low} et {high}",
+    "msg.value.at_least": "doit valoir au moins {low}",
+    "msg.value.false_when_mode": "doit être désactivé en mode {mode!r}",
+    "msg.value.true_when_mode": "doit être activé en mode {mode!r}",
+    "msg.value.value_when_mode": "doit valoir {value!r} en mode {mode!r}",
+    "msg.value.simple_no_exports": "tous les exports doivent être désactivés en mode 'simple'",
+    "msg.value.master_exports": (
+        "les exports TIFF et JPEG master doivent être activés en mode 'master'"
+    ),
+    "msg.value.not_empty": "ne doit pas être vide",
+    "msg.value.suffixes_not_empty": "les suffixes ne doivent pas être vides",
+    "msg.value.extension_dot": "l'extension doit commencer par '.' : {extension!r}",
+    "msg.value.suffix_is_raw": "{suffix!r} est une extension RAW : les photos seraient cachées",
+    "msg.value.thresholds_order": (
+        "reliable_threshold doit dépasser review_threshold, les deux entre 0 et 1"
+    ),
+    "msg.value.dimensions": "chaque dimension doit être entre 512 et 20000",
+    "msg.value.path_separators": (
+        "ne doit contenir ni séparateur de chemin ni caractère de contrôle"
+    ),
+    "msg.value.four_multipliers": "doit avoir exactement 4 multiplicateurs [R, G1, B, G2]",
+    "msg.value.multiplier_range": "chaque multiplicateur doit être entre 0,1 et 10",
+    "msg.value.needs_idno": "demande des noms tirés d'un idno (naming.source 'idno')",
+    "msg.value.series_name": (
+        "donne {name!r} pour l'idno {idno!r}, un nom que le compteur peut produire"
+    ),
+    "msg.value.chart_name": (
+        "donne {name!r} pour l'idno {idno!r}, le nom de la charte (changez naming.chart_template)"
+    ),
+    "msg.value.managed_column": "ne doit pas être une colonne réservée : {columns}",
+    "msg.value.type": "doit être de type {kind}",
+    "msg.value.type_got": "doit être de type {kind} : {value!r}",
+    "msg.value.regex_too_long": "ne doit pas dépasser {max} caractères",
+    "msg.value.only_idno_field": "seul le champ {{idno}} est permis, trouvé : {fields}",
+    "msg.value.contains_idno": "doit contenir {{idno}}",
+    "msg.value.one_counter": "doit contenir un seul compteur (#)",
+    "msg.value.no_counter": "ne doit contenir aucun compteur (#)",
+    "msg.value.list": "doit être une liste",
+    "msg.value.object": "doit être un objet",
+    "msg.value.string_list": "doit être une liste de textes",
+    "msg.value.map_objects": "doit associer des noms de fichiers à des objets",
+    "msg.value.invalid_json": "JSON non valide : {error}",
+    "msg.value.top_level": "le contenu doit être un objet JSON",
+    "msg.value.missing_field": "champ obligatoire absent : {error}",
+    "msg.value.malformed_section": "section mal formée : {error}",
+    "msg.value.newer_version": (
+        "écrit par une version plus récente de ScanAssistant (format {found}, cette version lit "
+        "jusqu'à {supported}) : mettez l'application à jour"
+    ),
+    "msg.config.rule": "{key} {rule}",
+    "msg.config.disk_order": "Le seuil critique doit être inférieur au seuil d'alerte disque",
+}
+
+
+def _typography(text: str) -> str:
+    """Non-breaking spaces before : ; ! ? % and inside « », curly apostrophes."""
+    text = re.sub(r" (?=[:;!?%»])", "\u00a0", text)
+    text = text.replace("« ", "«\u00a0")
+    # An apostrophe between letters only: quoted values keep their straight quotes.
+    return re.sub(r"(?<=[A-Za-zÀ-ÿ])'(?=[A-Za-zÀ-ÿ])", "’", text)
+
+
+STRINGS: dict[str, str] = {key: _typography(text) for key, text in _STRINGS.items()}

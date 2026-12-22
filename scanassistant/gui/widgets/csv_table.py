@@ -50,7 +50,10 @@ class CsvTableWidget(QTableWidget):
         for row_index, row in enumerate(display_rows):
             self.setItem(row_index, 0, QTableWidgetItem(str(row_index + 1)))
             for col_index, column in enumerate(columns, start=1):
-                self.setItem(row_index, col_index, QTableWidgetItem(row.get(column, "")))
+                value = row.get(column, "")
+                if column == STATUS_COLUMN and value in ("todo", "done"):
+                    value = t(f"csv.status_{value}")  # shown only: the file keeps its words
+                self.setItem(row_index, col_index, QTableWidgetItem(value))
 
         self.resizeColumnsToContents()
         if cursor is not None and 0 <= cursor < len(display_rows):

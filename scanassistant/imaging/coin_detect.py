@@ -28,6 +28,7 @@ from dataclasses import dataclass, field
 import cv2
 import numpy as np
 
+from scanassistant.i18n import msg
 from scanassistant.imaging.preview import Preview
 
 WORKING_LONG_EDGE_PX = 1500
@@ -105,7 +106,7 @@ def detect_coin(
         raise ValueError("expected an (H, W, 3) uint8 image")
     height, width = pixels.shape[:2]
     if min(height, width) < 64:
-        return _failure("image too small")
+        return _failure(msg("msg.coin.image_too_small"))
 
     deadline = time.perf_counter() + budget_s
     ratio = min(1.0, long_edge_px / max(height, width))
@@ -116,25 +117,25 @@ def detect_coin(
     )
     found = _object_mask(small)
     if found is None:
-        return _failure("no object")
+        return _failure(msg("msg.coin.no_object"))
     mask, contrast = found
     if time.perf_counter() > deadline:
-        return _failure("over budget")
+        return _failure(msg("msg.coin.over_budget"))
 
     picked = _largest_component(mask)
     if picked is None:
-        return _failure("no object")
+        return _failure(msg("msg.coin.no_object"))
     component, touches_border, share_of_mask = picked
     contours, _ = cv2.findContours(component, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
     if not contours:
-        return _failure("no object")
+        return _failure(msg("msg.coin.no_object"))
     contour = max(contours, key=cv2.contourArea)
     if len(contour) < 8:
-        return _failure("no object")
+        return _failure(msg("msg.coin.no_object"))
     hull = cv2.convexHull(contour)
     hull_area = float(cv2.contourArea(hull))
     if hull_area <= 0:
-        return _failure("no object")
+        return _failure(msg("msg.coin.no_object"))
     # Filled silhouette: interior holes count as object.
     area = float(cv2.contourArea(contour))
     moments = cv2.moments(hull)
@@ -162,7 +163,7 @@ def detect_coin(
         cy=cy / ratio,
         diameter=diameter / ratio,
         confidence=round(confidence, 3),
-        reason="" if confidence >= CONFIDENT else f"low {weakest}",
+        reason="" if confidence >= CONFIDENT else msg(f"msg.coin.low_{weakest}"),
         components={key: round(value, 3) for key, value in components.items()},
     )
 

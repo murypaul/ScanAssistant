@@ -91,7 +91,7 @@ from scanassistant.gui.shortcuts import (
 from scanassistant.gui.widgets.histogram_widget import HistogramWidget
 from scanassistant.gui.widgets.live_view_widget import LiveViewWidget
 from scanassistant.gui.widgets.preview_area import PreviewArea
-from scanassistant.i18n import t
+from scanassistant.i18n import display_key, format_number, localized, t
 from scanassistant.imaging.coin_detect import CoinDetection
 from scanassistant.imaging.decoders import default_decoder
 from scanassistant.imaging.framing import (
@@ -186,10 +186,10 @@ def _set_role(widget: QWidget, role: str) -> None:
 def _format_share(percent: float) -> str:
     """Pourcentage lisible : deux décimales sous 1 %, une sous 10 %, entier au-delà."""
     if percent < 1:
-        return f"{percent:.2f}"
+        return format_number(percent, ".2f")
     if percent < 10:
-        return f"{percent:.1f}"
-    return f"{percent:.0f}"
+        return format_number(percent, ".1f")
+    return format_number(percent, ".0f")
 
 
 def _reference_size(preview: Preview) -> tuple[int, int]:
@@ -1229,7 +1229,9 @@ class CaptureScreen(QWidget):
         if report.is_empty:
             return
         QMessageBox.information(
-            self, t("capture.recovery_report_title"), "\n".join(report.summary_lines())
+            self,
+            t("capture.recovery_report_title"),
+            "\n".join(localized(line) for line in report.summary_lines()),
         )
 
     # --- banner + preview ------------------------------------------------------
@@ -1267,7 +1269,7 @@ class CaptureScreen(QWidget):
             _set_role(self.confidence_label, "ok")
             return
         key, role = _LEVEL_LABELS[frame.level]
-        self.confidence_label.setText(t(key, score=f"{frame.confidence:.2f}"))
+        self.confidence_label.setText(t(key, score=format_number(frame.confidence, ".2f")))
         _set_role(self.confidence_label, role)
 
     @property
@@ -1407,7 +1409,10 @@ class CaptureScreen(QWidget):
         clipped = stats.over(self._highlight_clip_pct)
         self.histogram_widget.set_highlights_clipped(bool(clipped))
         if clipped:
-            channels = ", ".join(f"{c} {_format_share(v)} %" for c, v in clipped.items())
+            channels = ", ".join(
+                t("capture.highlights_channel", channel=c, share=_format_share(v))
+                for c, v in clipped.items()
+            )
             self.highlights_label.setText(t("capture.highlights_clipped", channels=channels))
             _set_role(self.highlights_label, "warning")
         else:
@@ -2154,7 +2159,7 @@ class CaptureScreen(QWidget):
             # Defense in depth (no unhandled system error during
             # capture) — shouldn't happen once the CSV row is reset
             # to `todo` before the cursor move inside `reject_current()`.
-            self._set_status(str(exc))
+            self._set_status(localized(exc))
             return
         self._dispatch(events)
         self._refresh_banner()
@@ -2464,7 +2469,7 @@ class CaptureScreen(QWidget):
             self._set_status(t("capture.status_reopen_busy"))
             return
         except ValueError as exc:
-            self._set_status(str(exc))
+            self._set_status(localized(exc))
             return
         self._dispatch(events)
         current = session.state.current_image
@@ -2557,7 +2562,7 @@ class CaptureScreen(QWidget):
             try:
                 events = self.session.resolve_exhaustion(new_name)
             except ValueError as exc:
-                self._set_status(str(exc))
+                self._set_status(localized(exc))
                 return
             self._dispatch(events)
             self._refresh_banner()
@@ -2578,7 +2583,7 @@ class CaptureScreen(QWidget):
             )
             return
         except ValueError as exc:
-            self._set_status(str(exc))
+            self._set_status(localized(exc))
             return
         self._refresh_banner()
         self._load_preview_known_frame(
@@ -2684,8 +2689,8 @@ class CaptureScreen(QWidget):
 
     def _refresh_idno_tooltip(self) -> None:
         key = self._shortcuts[CAPTURE]["focus_idno"]
-        self.idno_edit.setToolTip(t("capture.idno_tooltip", shortcut=key))
-        self.idno_edit.setPlaceholderText(t("capture.idno_placeholder", shortcut=key))
+        self.idno_edit.setToolTip(t("capture.idno_tooltip", shortcut=display_key(key)))
+        self.idno_edit.setPlaceholderText(t("capture.idno_placeholder", shortcut=display_key(key)))
 
     def _idno_field_focused(self) -> bool:
         return self._by_idno and self.idno_edit.hasFocus()
@@ -3028,7 +3033,7 @@ class CaptureScreen(QWidget):
             else:
                 events = self.session.resolve_conflict(option, new_name=new_name or None)
         except ValueError as exc:
-            self._set_status(str(exc))
+            self._set_status(localized(exc))
             return
         resolved_rename = self._conflict_is_rename
         self._hide_conflict_panel()

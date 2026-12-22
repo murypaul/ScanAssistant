@@ -18,7 +18,7 @@ from scanassistant.camera.errors import (
     CODE_TRIGGER_FAILED,
     CODE_USB_BUSY,
 )
-from scanassistant.i18n import t
+from scanassistant.i18n import export_kind_label, localized, t
 from scanassistant.project.errors import (
     InvalidCampaignError,
     InvalidCsvError,
@@ -82,6 +82,8 @@ def format_warning(code: str, details: dict[str, object]) -> str:
     key = _WARNING_KEYS.get(code)
     if key is None:
         return t("error.generic")
+    if "kind" in details:
+        details = {**details, "kind": export_kind_label(str(details["kind"]))}
     return t(key, **details)
 
 
@@ -101,7 +103,7 @@ def format_business_error(exc: ScanAssistantError) -> str:
         problems = exc.details.get("problems", [])
         assert isinstance(problems, list)
         lines = [t("error.E-11", count=len(problems))]
-        lines += [f"• {p}" for p in problems]
+        lines += [f"• {localized(p)}" for p in problems]
         return "\n".join(lines)
     if isinstance(exc, ProjectAlreadyOpenError):
         return t("error.E-14", **exc.details)

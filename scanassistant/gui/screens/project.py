@@ -19,7 +19,6 @@ from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
-    QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
     QGroupBox,
@@ -40,6 +39,7 @@ from scanassistant.core.campaign_reset import reset_campaign
 from scanassistant.core.fs import RealFileSystem
 from scanassistant.gui.errors import format_business_error
 from scanassistant.gui.widgets.csv_table import CsvTableWidget
+from scanassistant.gui.widgets.decimal_input import DecimalSpinBox
 from scanassistant.gui.widgets.export_queue_panel import ExportQueuePanel
 from scanassistant.gui.widgets.log_table import LogTableWidget
 from scanassistant.gui.widgets.naming_settings import NamingSettingsWidget
@@ -415,7 +415,7 @@ class ProjectScreen(QWidget):
         self.watch_mode_combo.addItem(t("project.watch_mode_polling"), "polling")
         self.watch_mode_combo.currentIndexChanged.connect(self._on_watch_mode_changed)
 
-        self.stabilization_delay_spin = QDoubleSpinBox()
+        self.stabilization_delay_spin = DecimalSpinBox()
         self.stabilization_delay_spin.setRange(0.5, 30)
         self.stabilization_delay_spin.setSuffix(" s")
         self.stabilization_delay_spin.editingFinished.connect(self._on_stabilization_delay_changed)
@@ -611,9 +611,9 @@ class ProjectScreen(QWidget):
         self.height_spin.setRange(512, 20000)
         self.height_spin.editingFinished.connect(self._on_dimensions_changed)
 
-        self.margin_spin = QDoubleSpinBox()
+        self.margin_spin = DecimalSpinBox()
         self.margin_spin.setRange(0, 20)
-        self.margin_spin.setSuffix(" %")
+        self.margin_spin.setSuffix(t("units.percent_suffix"))
         self.margin_spin.editingFinished.connect(self._on_margin_changed)
 
         self.detection_budget_combo = QComboBox()

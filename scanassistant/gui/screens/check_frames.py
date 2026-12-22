@@ -58,7 +58,7 @@ from scanassistant.gui.screens.capture import (
 from scanassistant.gui.shortcuts import CAPTURE, matches, merge_with_defaults
 from scanassistant.gui.widgets.preview_area import PreviewArea, draw_frame_overlay
 from scanassistant.gui.widgets.thumbnail_grid import make_thumbnail_grid
-from scanassistant.i18n import t
+from scanassistant.i18n import display_key, t
 from scanassistant.imaging.coin_detect import CoinDetection, detect_coin_in_preview
 from scanassistant.imaging.framing import RELIABLE, ConfidenceComponents, FrameResult
 from scanassistant.imaging.preview import extract_preview
@@ -270,7 +270,7 @@ class CheckFramesScreen(QWidget):
 
     def _label_center_button(self) -> None:
         key = self._shortcuts[CAPTURE]["recompute_frame"]
-        text = t("check_frames.center_button", shortcut=key)
+        text = t("check_frames.center_button", shortcut=display_key(key))
         self.center_button.setText(text if key else text.partition(" (")[0])
 
     # --- loading -------------------------------------------------------------

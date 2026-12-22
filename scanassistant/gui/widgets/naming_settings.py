@@ -35,7 +35,7 @@ from scanassistant.core.naming import (
     first_free_name,
 )
 from scanassistant.gui.errors import format_business_error
-from scanassistant.i18n import t
+from scanassistant.i18n import localized, t
 from scanassistant.project.campaign import Campaign, NamingConfig
 from scanassistant.project.errors import InvalidCampaignError
 from scanassistant.project.inventory import MAX_NAME_LENGTH
@@ -83,9 +83,13 @@ def preview_names(
         name = first_free_name(naming.build_template(), transforms, rules, idno, ())
         chart = chart_name(naming.build_chart_template(), transforms, rules, idno, ())
     except NameValidationError as exc:
-        problem = "; ".join(p.message for p in exc.problems)
+        problem = "; ".join(localized(p.message) for p in exc.problems)
     except (NamingError, InvalidCampaignError) as exc:
-        problem = getattr(exc, "reason", None) or str(exc)
+        problem = (
+            format_business_error(exc)
+            if isinstance(exc, InvalidCampaignError)
+            else localized(getattr(exc, "reason", None) or exc)
+        )
     return name, chart, problem
 
 

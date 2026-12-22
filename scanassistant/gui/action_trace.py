@@ -11,6 +11,7 @@ from PySide6.QtCore import QEvent, QObject
 from PySide6.QtWidgets import QDialog, QMenu
 
 from scanassistant.camera.trace import CameraTrace
+from scanassistant.i18n import source_text
 from scanassistant.journal.techlog import get_logger
 
 
@@ -25,7 +26,7 @@ class WindowOpenTrace(QObject):
         try:
             if event.type() == QEvent.Type.Show:
                 if isinstance(watched, QMenu):
-                    title = watched.title().replace("&", "")
+                    title = source_text(watched.title()).replace("&", "")
                     self._trace.action(f"menu opened {title}".rstrip())
                 elif isinstance(watched, QDialog):
                     self._trace.action(f"window opened {type(watched).__name__}")

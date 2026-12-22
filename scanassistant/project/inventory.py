@@ -11,6 +11,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from scanassistant.i18n import msg
 from scanassistant.project.errors import InvalidCsvError
 from scanassistant.utils.atomic import atomic_write_bytes, atomic_write_text
 
@@ -84,9 +85,9 @@ class Inventory:
         """Go-to (G) / "Set cursor here": refuses a `done` row."""
         index = self._find_row_index(name)
         if index is None:
-            raise ValueError(f"Unknown inventory name: {name!r}")
+            raise ValueError(msg("msg.name.unknown", name=name))
         if self.rows[index][STATUS_COLUMN] != "todo":
-            raise ValueError(f"Cannot set cursor on a non-todo row: {name!r}")
+            raise ValueError(msg("msg.name.not_todo", name=name))
         self.cursor = index
 
     # --- reads -----------------------------------------------------------
@@ -104,7 +105,7 @@ class Inventory:
     def _require_row_index(self, name: str) -> int:
         index = self._find_row_index(name)
         if index is None:
-            raise ValueError(f"Unknown inventory name: {name!r}")
+            raise ValueError(msg("msg.name.unknown", name=name))
         return index
 
     # --- mutation ----------------------------------------------------------
@@ -127,7 +128,7 @@ class Inventory:
         """
         validate_name(name)
         if self._find_row_index(name) is not None:
-            raise ValueError(f"Name already exists in the inventory: {name!r}")
+            raise ValueError(msg("msg.name.exists", name=name))
 
         new_row = dict.fromkeys(self.fieldnames, "")
         new_row[self.name_column] = name
@@ -150,7 +151,7 @@ class Inventory:
         """
         validate_name(name, max_name_length=max_name_length)
         if self._find_row_index(name) is not None:
-            raise ValueError(f"Name already exists in the inventory: {name!r}")
+            raise ValueError(msg("msg.name.exists", name=name))
         for column in values or {}:
             if column not in self.fieldnames:
                 self.fieldnames.append(column)
@@ -168,7 +169,7 @@ class Inventory:
         validate_name(new, max_name_length=max_name_length)
         index = self._require_row_index(old)
         if self._find_row_index(new) is not None:
-            raise ValueError(f"Name already exists in the inventory: {new!r}")
+            raise ValueError(msg("msg.name.exists", name=new))
         self.rows[index][self.name_column] = new
 
     def remove_row(self, name: str) -> None:
@@ -247,7 +248,7 @@ def import_csv(
     raw_reader = csv.reader(io.StringIO(text), delimiter=delimiter)
     first_row = next(raw_reader, [])
     if not first_row:
-        message = "the CSV file has no header row" if has_header else "the CSV file is empty"
+        message = msg("msg.csv.no_header" if has_header else "msg.csv.empty")
         raise InvalidCsvError([message])
 
     if has_header:
@@ -284,25 +285,23 @@ def import_csv(
             blank_skipped += 1
             continue
         if _has_extension(name):
-            problems.append(f"line {line_number}: name must not include a file extension: {name!r}")
+            problems.append(msg("msg.csv.extension", line=line_number, name=name))
             continue
         if len(name) > max_name_length:
             problems.append(
-                f"line {line_number}: name exceeds {max_name_length} characters: {name!r}"
+                msg("msg.csv.too_long", line=line_number, max=max_name_length, name=name)
             )
             continue
         if _INVALID_CHARS_PATTERN.search(name):
             fixed = _INVALID_CHARS_PATTERN.sub("_", name)
             if not fix_invalid_characters:
-                problems.append(f"line {line_number}: invalid characters in name: {name!r}")
+                problems.append(msg("msg.csv.invalid_characters", line=line_number, name=name))
                 continue
             character_fixes.append((name, fixed))
             name = fixed
         if name in seen_names:
             first_line = seen_names[name]
-            problems.append(
-                f"line {line_number}: duplicate name {name!r} (first seen at line {first_line})"
-            )
+            problems.append(msg("msg.csv.duplicate", line=line_number, name=name, first=first_line))
             continue
         seen_names[name] = line_number
 
@@ -381,13 +380,13 @@ def validate_name(name: str, *, max_name_length: int = MAX_NAME_LENGTH) -> None:
     context: internal CSV or on-disk file names).
     """
     if _has_extension(name):
-        raise ValueError(f"Name must not include a file extension: {name!r}")
+        raise ValueError(msg("msg.name.extension", name=name))
     if not name:
-        raise ValueError("Name must not be empty")
+        raise ValueError(msg("msg.name.empty"))
     if len(name) > max_name_length:
-        raise ValueError(f"Name exceeds {max_name_length} characters: {name!r}")
+        raise ValueError(msg("msg.name.too_long", max=max_name_length, name=name))
     if _INVALID_CHARS_PATTERN.search(name):
-        raise ValueError(f"Invalid characters in name: {name!r}")
+        raise ValueError(msg("msg.name.invalid_characters", name=name))
 
 
 def _has_extension(name: str) -> bool:
@@ -416,7 +415,9 @@ def _resolve_name_column(fieldnames: list[str], requested: str) -> str:
             return lower_map[alias]
     if len(fieldnames) == 1:
         return fieldnames[0]
-    raise InvalidCsvError([f"no column matches {requested!r} or the known aliases {NAME_ALIASES}"])
+    raise InvalidCsvError(
+        [msg("msg.csv.no_name_column", requested=requested, aliases=str(NAME_ALIASES))]
+    )
 
 
 def _sniff_delimiter(text: str) -> str:

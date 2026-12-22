@@ -6,6 +6,8 @@ import unicodedata
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
+from scanassistant.i18n import msg
+
 from .context import NamingContext
 from .errors import NameProblem, NameValidationError, NamingError, RenderError
 from .state import CounterState
@@ -38,7 +40,7 @@ def _raw_value(
     if name == "date":
         if context.now is None:
             raise RenderError(
-                "No date available: the context carries no reference time",
+                msg("msg.naming.no_date"),
                 position=position,
                 template=template.pattern,
                 code="no_date",
@@ -50,7 +52,7 @@ def _raw_value(
         if value is None:
             available = ", ".join(repr(c) for c in list(context.columns)[:_MAX_LISTED])
             raise RenderError(
-                f"Unknown CSV column {column!r} (available: {available or 'none'})",
+                msg("msg.naming.unknown_column", column=column, available=available or "none"),
                 position=position,
                 template=template.pattern,
                 code="unknown_column",
@@ -60,7 +62,7 @@ def _raw_value(
     if value is None:
         available = ", ".join(sorted({*context.values, *context.columns})[:_MAX_LISTED])
         raise RenderError(
-            f"No value for field {name!r} (available: {available or 'none'})",
+            msg("msg.naming.missing_field", name=name, available=available or "none"),
             position=position,
             template=template.pattern,
             code="missing_field",
@@ -76,7 +78,7 @@ def _format_field(token: FieldToken, context: NamingContext, template: NamingTem
     value = _raw_value(context, token.name, token.column, token.position, template)
     if not value.strip() and not template.allow_empty_fields:
         raise RenderError(
-            f"Field {token.label!r} is empty",
+            msg("msg.naming.empty_field", label=token.label),
             position=token.position,
             template=template.pattern,
             code="empty_field",
@@ -90,7 +92,7 @@ def _format_field(token: FieldToken, context: NamingContext, template: NamingTem
         return value.lower()
     if not (value.isascii() and value.isdigit()):
         raise RenderError(
-            f"Format {fmt!r} needs a number, got {value!r}",
+            msg("msg.naming.not_a_number", format=fmt, value=value),
             position=token.position,
             template=template.pattern,
             code="not_a_number",
@@ -137,7 +139,7 @@ def render(
                 after.reset_keys[key] = current
             if value < 0:
                 raise RenderError(
-                    "Counter went below zero",
+                    msg("msg.naming.counter_below_zero"),
                     position=token.position,
                     template=template.pattern,
                     code="counter",

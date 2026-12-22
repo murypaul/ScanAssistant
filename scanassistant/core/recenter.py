@@ -52,6 +52,7 @@ from scanassistant.core.recovery import (
     rebuild_export_context,
 )
 from scanassistant.core.session import CaptureSession
+from scanassistant.i18n import msg
 from scanassistant.imaging.coin_detect import CoinDetection, detect_coin_in_preview
 from scanassistant.imaging.preview import extract_preview
 from scanassistant.imaging.raw import RawDecoder
@@ -344,7 +345,9 @@ def _recenter_face(
     started = time.monotonic()
     context = face.context
     if number.side_px is None:
-        reason = face.detection.reason if face.detection is not None else "no detection"
+        reason = (
+            face.detection.reason if face.detection is not None else msg("msg.coin.no_detection")
+        )
         session.journal.log(
             "FRAMING",
             "recenter_kept",

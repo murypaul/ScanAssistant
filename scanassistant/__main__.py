@@ -26,6 +26,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from scanassistant import __version__
+from scanassistant.config import peek_language
 from scanassistant.core.crash_recovery import perform_crash_recovery
 from scanassistant.core.events import (
     CriticalError,
@@ -45,7 +46,14 @@ from scanassistant.core.recenter import (
     store_coin_margin,
 )
 from scanassistant.core.session import CaptureSession, SessionEvent
-from scanassistant.i18n import copy_refusal, recenter_refusal, t
+from scanassistant.i18n import (
+    apply_language,
+    copy_refusal,
+    localize_size,
+    localized,
+    recenter_refusal,
+    t,
+)
 from scanassistant.imaging.decoders import default_decoder
 from scanassistant.journal import techlog
 from scanassistant.journal.journal import Journal
@@ -116,6 +124,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    apply_language(peek_language())
+    with contextlib.suppress(AttributeError, ValueError, OSError):
+        # A console that cannot write an accent gets "?", never a crash.
+        sys.stdout.reconfigure(errors="replace")
     parser = build_parser()
     args = parser.parse_args(argv)
 
@@ -251,7 +263,7 @@ def _report_copy(
         if progress.bytes_per_s is not None and progress.eta_s is not None:
             speed = t(
                 "copy.speed",
-                rate=format_size(progress.bytes_per_s),
+                rate=localize_size(format_size(progress.bytes_per_s)),
                 eta=format_duration(progress.eta_s),
             )
         _say(
@@ -259,8 +271,8 @@ def _report_copy(
                 "cli.copy_progress",
                 done=progress.files_done,
                 total=progress.files_total,
-                bytes_done=format_size(progress.bytes_done),
-                bytes_total=format_size(progress.bytes_total),
+                bytes_done=localize_size(format_size(progress.bytes_done)),
+                bytes_total=localize_size(format_size(progress.bytes_total)),
                 speed=speed,
             )
         )
@@ -275,7 +287,10 @@ def _report_copy(
             journal = None
         report = run_copy(plan, journal=journal, progress=_progress, cancelled=interrupted.is_set)
     except CopyRefused as exc:
-        details = {k: format_size(v) if isinstance(v, int) else v for k, v in exc.details.items()}
+        details = {
+            k: localize_size(format_size(v)) if isinstance(v, int) else v
+            for k, v in exc.details.items()
+        }
         _say(t("cli.copy_refused", reason=copy_refusal(exc.reason, details)))
         return 1
 
@@ -351,7 +366,7 @@ def _drive_capture(args: argparse.Namespace, opened: OpenedCampaign, *, lock: Pr
         report = perform_crash_recovery(session)
         print(t("cli.capture_recovery_report"))
         for line in report.summary_lines():
-            print(f"  - {line}")
+            print(f"  - {localized(line)}")
     session.initial_scan()  # ignores pre-existing files by default
 
     poll_interval = args.poll_interval or poll_interval_s(
@@ -410,7 +425,7 @@ def _run_recenter(args: argparse.Namespace) -> int:
                 try:
                     store_coin_margin(session, args.margin_pct)
                 except ValueError as exc:
-                    print(t("cli.recenter_margin_refused", error=str(exc)))
+                    print(t("cli.recenter_margin_refused", error=localized(exc)))
                     return 1
             report = recenter_campaign(
                 session,
@@ -444,7 +459,7 @@ def _run_recenter(args: argparse.Namespace) -> int:
                         "cli.recenter_listed",
                         status=outcome.status,
                         name=outcome.name,
-                        reason=outcome.reason,
+                        reason=localized(outcome.reason),
                     )
                 )
         for idno in report.assembly_failures:

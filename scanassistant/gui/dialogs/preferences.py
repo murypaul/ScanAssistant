@@ -52,7 +52,7 @@ from scanassistant.gui.shortcuts import (
     merge_with_defaults,
 )
 from scanassistant.gui.update_worker import CameraDependencyInstallWorker
-from scanassistant.i18n import t
+from scanassistant.i18n import LANGUAGES, display_key, localized, t
 from scanassistant.metadata.writer import is_available as is_exiftool_available
 from scanassistant.updater import UpdateApplyResult
 
@@ -73,14 +73,14 @@ class _KeyCaptureButton(QPushButton):
     key_captured = Signal(str)
 
     def __init__(self, key_string: str, parent: QWidget | None = None) -> None:
-        super().__init__(key_string, parent)
+        super().__init__(display_key(key_string), parent)
         self._capturing = False
-        self._display_text = key_string
+        self._display_text = display_key(key_string)
         self.clicked.connect(self._begin_capture)
 
     def set_key_string(self, key_string: str) -> None:
-        self._display_text = key_string
-        self.setText(key_string)
+        self._display_text = display_key(key_string)
+        self.setText(self._display_text)
 
     def _begin_capture(self) -> None:
         self._capturing = True
@@ -119,7 +119,7 @@ class PreferencesDialog(QDialog):
         self._camera_install_worker: CameraDependencyInstallWorker | None = None
         self._shortcuts = merge_with_defaults(context.config.shortcuts)
         self.setWindowTitle(t("preferences.title"))
-        self.setMinimumSize(560, 560)
+        self.setMinimumSize(740, 560)  # every tab title visible, in French too
 
         tabs = QTabWidget()
         self._add_scrollable_tab(tabs, self._build_general_tab(), t("preferences.tab_general"))
@@ -171,12 +171,29 @@ class PreferencesDialog(QDialog):
         self.reopen_last_check = QCheckBox(t("preferences.reopen_last"))
         self.reopen_last_check.toggled.connect(self._on_reopen_last_changed)
 
+        self.language_combo = QComboBox()
+        for code in LANGUAGES:
+            self.language_combo.addItem(t(f"preferences.language_{code}"), code)
+        self.language_combo.activated.connect(self._on_language_chosen)
+        language_note = QLabel(t("preferences.language_restart_note"))
+        language_note.setProperty("role", "secondary")
+        language_row = QHBoxLayout()
+        language_row.addWidget(self.language_combo)
+        language_row.addWidget(language_note, 1)
+        form = QFormLayout()
+        form.addRow(t("preferences.language"), language_row)
+
         layout = QVBoxLayout()
         layout.addWidget(self.reopen_last_check)
+        layout.addLayout(form)
         layout.addStretch(1)
         widget = QWidget()
         widget.setLayout(layout)
         return widget
+
+    def _on_language_chosen(self, index: int) -> None:
+        self.context.config.ui.language = self.language_combo.itemData(index)
+        self._save()
 
     def _on_reopen_last_changed(self, checked: bool) -> None:
         self.context.config.general.reopen_last = bool(checked)
@@ -261,13 +278,13 @@ class PreferencesDialog(QDialog):
     def _build_thresholds_tab(self) -> QWidget:
         self.disk_warn_spin = QSpinBox()
         self.disk_warn_spin.setRange(1, 500)
-        self.disk_warn_spin.setSuffix(" GB")
+        self.disk_warn_spin.setSuffix(t("units.gb_suffix"))
         self.disk_warn_spin.setToolTip(t("preferences.disk_warn_tooltip"))
         self.disk_warn_spin.editingFinished.connect(self._on_disk_thresholds_changed)
 
         self.disk_critical_spin = QSpinBox()
         self.disk_critical_spin.setRange(1, 100)
-        self.disk_critical_spin.setSuffix(" GB")
+        self.disk_critical_spin.setSuffix(t("units.gb_suffix"))
         self.disk_critical_spin.setToolTip(t("preferences.disk_critical_tooltip"))
         self.disk_critical_spin.editingFinished.connect(self._on_disk_thresholds_changed)
 
@@ -526,7 +543,7 @@ class PreferencesDialog(QDialog):
     def _on_shortcut_captured(self, context: str, action: str, key_string: str) -> None:
         if not is_allowed_key(key_string, context=context):
             self._shortcuts_status.setText(
-                t("preferences.shortcuts_invalid_key", shortcut=key_string)
+                t("preferences.shortcuts_invalid_key", shortcut=display_key(key_string))
             )
             return
         conflict = conflicting_action(self._shortcuts[context], key_string, exclude_action=action)
@@ -534,7 +551,7 @@ class PreferencesDialog(QDialog):
             self._shortcuts_status.setText(
                 t(
                     "preferences.shortcuts_conflict",
-                    shortcut=key_string,
+                    shortcut=display_key(key_string),
                     action=t(ACTION_LABEL_KEYS[context][conflict]),
                 )
             )
@@ -580,7 +597,7 @@ class PreferencesDialog(QDialog):
         try:
             imported = read_config_file(Path(path))
         except (OSError, ValueError) as exc:
-            QMessageBox.warning(self, t("preferences.import_settings"), str(exc))
+            QMessageBox.warning(self, t("preferences.import_settings"), localized(exc))
             return
         self.context.config = imported
         save_config(self.context.config)
@@ -595,13 +612,14 @@ class PreferencesDialog(QDialog):
         try:
             save_config(self.context.config)
         except ValueError as exc:
-            QMessageBox.warning(self, t("preferences.title"), str(exc))
+            QMessageBox.warning(self, t("preferences.title"), localized(exc))
             return False
         return True
 
     def _refresh_all(self) -> None:
         c = self.context.config
         self.reopen_last_check.setChecked(c.general.reopen_last)
+        self.language_combo.setCurrentIndex(max(0, self.language_combo.findData(c.ui.language)))
         self.exiftool_edit.setText(c.paths.exiftool)
         self.drain_on_exit_check.setChecked(c.processing.drain_on_exit)
         self.max_name_length_spin.setValue(c.csv.max_name_length)

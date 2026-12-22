@@ -12,12 +12,17 @@ from PySide6.QtCore import QRect, Qt
 from PySide6.QtGui import QKeySequence, QPainter, QPaintEvent, QPalette
 from PySide6.QtWidgets import QApplication, QMenu, QStyle, QStyleOptionMenuItem
 
+from scanassistant.i18n import display_key
+
 _HINT_RIGHT_PADDING_PX = 14
 
 
 def key_hint(key: str) -> str:
     """The key as the shortcut column writes it (`""` when unassigned)."""
-    return QKeySequence(key).toString(QKeySequence.SequenceFormat.NativeText) if key else ""
+    if not key:
+        return ""
+    # The portable spelling: Qt's own French wording calls Return "Retour".
+    return display_key(QKeySequence(key).toString(QKeySequence.SequenceFormat.PortableText))
 
 
 def text_with_hint(label: str, key: str) -> str:

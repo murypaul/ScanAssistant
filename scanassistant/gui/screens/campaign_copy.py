@@ -25,7 +25,7 @@ from scanassistant.gui.campaign_copy_worker import (
     CopyPreviewWorker,
 )
 from scanassistant.gui.widgets.pin_checkbox import make_pin_checkbox
-from scanassistant.i18n import copy_refusal, t
+from scanassistant.i18n import copy_refusal, localize_size, t
 from scanassistant.journal.journal import Journal
 from scanassistant.project.campaign_copy import (
     GROUPS,
@@ -228,7 +228,7 @@ class CampaignCopyScreen(QWidget):
                     "copy.group_size",
                     label=t(f"copy.group.{group}"),
                     count=count,
-                    size=format_size(size),
+                    size=localize_size(format_size(size)),
                 )
             )
         if number != self._preview_number or self.is_copying():
@@ -249,8 +249,8 @@ class CampaignCopyScreen(QWidget):
         self.space_label.setText(
             t(
                 "copy.space",
-                needed=format_size(plan.needed_bytes),
-                free=format_size(plan.free_bytes),
+                needed=localize_size(format_size(plan.needed_bytes)),
+                free=localize_size(format_size(plan.free_bytes)),
             )
         )
         warnings = []
@@ -271,7 +271,10 @@ class CampaignCopyScreen(QWidget):
 
     @staticmethod
     def _refusal_text(reason: str, details: dict[str, object]) -> str:
-        sized = {k: format_size(v) if isinstance(v, int) else v for k, v in details.items()}
+        sized = {
+            k: localize_size(format_size(v)) if isinstance(v, int) else v
+            for k, v in details.items()
+        }
         return copy_refusal(reason, sized)
 
     def _on_browse(self) -> None:
@@ -353,8 +356,8 @@ class CampaignCopyScreen(QWidget):
                 "copy.progress",
                 done=progress.files_done,
                 total=progress.files_total,
-                bytes_done=format_size(progress.bytes_done),
-                bytes_total=format_size(progress.bytes_total),
+                bytes_done=localize_size(format_size(progress.bytes_done)),
+                bytes_total=localize_size(format_size(progress.bytes_total)),
             )
         )
         if self.cancel_button.isEnabled():
@@ -364,7 +367,7 @@ class CampaignCopyScreen(QWidget):
                 self.speed_label.setText(
                     t(
                         "copy.speed",
-                        rate=format_size(progress.bytes_per_s),
+                        rate=localize_size(format_size(progress.bytes_per_s)),
                         eta=format_duration(progress.eta_s),
                     )
                 )

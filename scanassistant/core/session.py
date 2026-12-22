@@ -111,6 +111,7 @@ from scanassistant.core.square_frame import (
     to_fractions,
 )
 from scanassistant.core.square_frame import from_fractions as square_from_fractions
+from scanassistant.i18n import msg
 from scanassistant.imaging.coin_detect import CoinDetection
 from scanassistant.journal.journal import Journal
 from scanassistant.journal.techlog import get_logger
@@ -1499,9 +1500,9 @@ class CaptureSession:
             raise IllegalTransitionError("ACTIVE", "redo_image")
         row = self.inventory.row(name)
         if row is None:
-            raise ValueError(f"{name!r} is not a row in this inventory")
+            raise ValueError(msg("msg.session.not_a_row", name=name))
         if row[STATUS_COLUMN] != "done":
-            raise ValueError(f"{name!r} is not done — nothing to redo")
+            raise ValueError(msg("msg.session.not_done", name=name))
 
         self._assembly.drop_of(name, "redo")
         self.inventory.set_status(name, "todo")
@@ -1653,7 +1654,7 @@ class CaptureSession:
 
         old_name = current.assigned_name
         if new_name == old_name:
-            raise ValueError("new name is identical to the current name")
+            raise ValueError(msg("msg.session.same_name"))
         validate_name(new_name, max_name_length=self._max_name_length)
         conflict_path = self._find_conflicting_path(new_name)
         if conflict_path is not None:
@@ -1662,7 +1663,7 @@ class CaptureSession:
             elif backup_existing_as is not None:
                 validate_name(backup_existing_as, max_name_length=self._max_name_length)
                 if self._find_conflicting_path(backup_existing_as) is not None:
-                    raise ValueError(f"Name already in use: {backup_existing_as!r}")
+                    raise ValueError(msg("msg.session.name_in_use", name=backup_existing_as))
                 backup_files = self._backup_matching_files(
                     new_name, destination_name=backup_existing_as
                 )
@@ -1685,7 +1686,7 @@ class CaptureSession:
             )
 
         if self._by_idno and self.inventory.row(new_name) is not None:
-            raise ValueError(f"Name already in use: {new_name!r}")
+            raise ValueError(msg("msg.session.name_in_use", name=new_name))
 
         events: list[SessionEvent] = []
 
@@ -2357,7 +2358,7 @@ class CaptureSession:
         target = new_name or f"{conflict.name}_BIS"
         validate_name(target, max_name_length=self._max_name_length)
         if self._find_conflicting_path(target) is not None:
-            raise ValueError(f"Name already in use: {target!r}")
+            raise ValueError(msg("msg.session.name_in_use", name=target))
 
         self.journal.log(
             "NAMING",
@@ -2394,7 +2395,7 @@ class CaptureSession:
             raise ValueError("no image waiting for a name")
         validate_name(new_name, max_name_length=self._max_name_length)
         if self._find_conflicting_path(new_name) is not None:
-            raise ValueError(f"Name already in use: {new_name!r}")
+            raise ValueError(msg("msg.session.name_in_use", name=new_name))
         source_path = self._pending_ingest.popleft()
         self.journal.log(
             "NAMING", "exhaustion_resolved", image=new_name, details={"name": new_name}
@@ -2431,7 +2432,7 @@ class CaptureSession:
         target = new_name or f"{conflict.name}_OLD"
         validate_name(target, max_name_length=self._max_name_length)
         if self._find_conflicting_path(target) is not None:
-            raise ValueError(f"Name already in use: {target!r}")
+            raise ValueError(msg("msg.session.name_in_use", name=target))
 
         backup_files = self._backup_matching_files(conflict.name, destination_name=target)
         details: dict[str, object] = {
@@ -2512,7 +2513,11 @@ class CaptureSession:
     @staticmethod
     def _refusal_reason(exc: NamingError) -> str:
         if isinstance(exc, NameValidationError):
-            return "; ".join(f"{p.message} ({p.code})" for p in exc.problems)
+            problems = tuple(
+                msg("msg.naming.problem_with_code", message=p.message, code=p.code)
+                for p in exc.problems
+            )
+            return msg("msg.naming.invalid_reasons", reasons=problems)
         return exc.reason
 
     def _name_refused(self, idno: str, exc: NamingError, key: str | None = None) -> WarningEvent:
@@ -2750,7 +2755,7 @@ class CaptureSession:
                 existing = tuple(self._series_names_of(idno, taken))
         except Exception:
             get_logger().exception("idno naming: idno_status raised unexpectedly")
-            problem = "internal error, see LOGS/debug.log"
+            problem = msg("msg.internal_error")
         without = 0 if idno else len(waiting)
         return IdnoStatus(
             idno=idno,
@@ -2800,9 +2805,9 @@ class CaptureSession:
     def _reset_refusal(self, idno: str, names: list[str]) -> str | None:
         """Why the series cannot be restarted now (E-30), or `None`."""
         if not idno:
-            return "no idno is set"
+            return msg("msg.reset.no_idno")
         if not names:
-            return "this idno has no image yet"
+            return msg("msg.reset.no_image")
         folded = {fold_name(n) for n in names}
         current = self.state.current_image
         if (
@@ -2810,18 +2815,18 @@ class CaptureSession:
             and current.state == "IN_REVIEW"
             and fold_name(current.assigned_name) in folded
         ):
-            return "an image of this series is under review"
+            return msg("msg.reset.under_review")
         waiting = [p.name for p in self._pending_ingest] + [
             Path(p).name for p in self.state.pause_queue
         ]
         for file in waiting:
             mark_idno = str((self.state.file_marks.get(file) or {}).get("idno") or "")
             if mark_idno in ("", idno):
-                return "a file is waiting for this idno"
+                return msg("msg.reset.file_waiting")
         busy = {fold_name(e.name) for e in self.export_queue.to_state_entries()}
         busy |= {fold_name(n) for n in self._awaiting_export}
         if folded & busy:
-            return "exports of this series are not finished"
+            return msg("msg.reset.exports_pending")
         return None
 
     def series_reset_blocker(self) -> str | None:
@@ -3205,10 +3210,10 @@ class CaptureSession:
             raise IllegalTransitionError(self.state.current_image.state, "reopen_for_correction")
         entry = next((e for e in self._session_history if e.name == name), None)
         if entry is None:
-            raise ValueError(f"{name!r} is not in this session's history")
+            raise ValueError(msg("msg.session.not_in_history", name=name))
         raw_path = self.paths.raw_dir / f"{entry.name}{entry.extension}"
         if not self.fs.exists(raw_path):
-            raise ValueError(f"RAW file for {name!r} is missing")
+            raise ValueError(msg("msg.session.raw_missing", name=name))
 
         self._assembly.drop_of(name, "reopened")
         if not self.paused:

@@ -15,6 +15,7 @@ import math
 from dataclasses import dataclass, field
 
 from scanassistant.core.square_frame import ImageSize, centered_square, clamp_square
+from scanassistant.i18n import msg
 from scanassistant.imaging.coin_detect import CoinDetection
 
 ACTION_CENTERED = "centered"
@@ -194,7 +195,9 @@ def propose_square(
     is kept, with the number's side when it has one.
     """
     if detection is None or not detection.confident:
-        reason = failure or (detection.reason if detection is not None else "no detection")
+        reason = failure or (
+            detection.reason if detection is not None else msg("msg.coin.no_detection")
+        )
         fx, fy, fside = fallback
         if group_side is not None:
             fx, fy, fside = resized_square((fx, fy, fside), group_side, image_size)

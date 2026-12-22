@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QShowEvent
 from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
@@ -27,7 +28,7 @@ from scanassistant.gui.shortcuts import (
     NAME_CONFLICT,
 )
 from scanassistant.gui.widgets.pin_checkbox import make_pin_checkbox
-from scanassistant.i18n import t
+from scanassistant.i18n import display_key, t
 from scanassistant.project.campaign import MODE_MASTER, MODE_SIMPLE
 
 _KEY_WIDTH = 150
@@ -63,12 +64,12 @@ _COLUMNS: tuple[tuple[tuple[str, tuple[str, ...]], ...], ...] = (
 )  # fmt: skip
 # Fixed keys of the frame: (keys, label, turns the frame).
 _FRAME_KEYS = (
-    ("Arrows", "move", False),
-    ("Shift+Arrows", "move_fast", False),
-    ("+  -", "resize", False),
-    ("Shift++  Shift+-", "resize_fast", False),
-    ("Ctrl+Arrows", "turn", True),
-    ("Mouse drag", "drag", False),
+    ("arrows", "move", False),
+    ("shift_arrows", "move_fast", False),
+    ("resize", "resize", False),
+    ("resize_fast", "resize_fast", False),
+    ("turn", "turn", True),
+    ("drag", "drag", False),
 )
 _WITH_SHIFT = ("rotate", "cycle_preview")  # Shift goes the other way round
 _CAMERA_ACTIONS = (
@@ -112,7 +113,7 @@ def shortcut_columns(
         if key and action in _WITH_SHIFT:
             key = f"{key}  Shift+{key}"
         return Row(
-            key or t("shortcuts_window.unassigned"),
+            display_key(key) if key else t("shortcuts_window.unassigned"),
             t(ACTION_LABEL_KEYS[context][action]),
             context != CAPTURE or used(action),
         )
@@ -127,7 +128,7 @@ def shortcut_columns(
             if title == "frame":
                 rows = [
                     Row(
-                        keys,
+                        t(f"shortcuts_window.keys_{keys}"),
                         t(f"shortcuts_window.frame_{name}"),
                         mode != MODE_SIMPLE and not (turns and mode == MODE_MASTER),
                     )
@@ -135,7 +136,7 @@ def shortcut_columns(
                 ]
             elif title == "conflict":
                 rows = [row(NAME_CONFLICT, action) for action in DEFAULT_SHORTCUTS[NAME_CONFLICT]]
-                rows.append(Row("Tab", t("shortcuts_window.next_field")))
+                rows.append(Row(display_key("Tab"), t("shortcuts_window.next_field")))
             if index == 0 and title == "shot":
                 rows += [row(CAPTURE, a) for a in DEFAULT_SHORTCUTS[CAPTURE] if a not in listed]
             groups.append((t(f"shortcuts_window.{title}"), rows))
@@ -189,3 +190,21 @@ class ShortcutsWindow(QWidget):
             sides.addLayout(grid, 1)
         self.scroll.setWidget(content)  # the former content is deleted by Qt
         self.note.setVisible(greyed)
+        if self.isVisible():
+            self._fit_width()
+
+    def showEvent(self, event: QShowEvent) -> None:
+        super().showEvent(event)
+        self._fit_width()
+
+    def _fit_width(self) -> None:
+        """Widens the window when the labels of the active language need it."""
+        content = self.scroll.widget()
+        if content is None:
+            return
+        for child in content.findChildren(QWidget):
+            child.ensurePolished()  # bold keys are wider than the unstyled text
+        margins = self.layout().contentsMargins()
+        needed = content.minimumSizeHint().width() + margins.left() + margins.right()
+        if needed > self.width():
+            self.resize(needed, self.height())

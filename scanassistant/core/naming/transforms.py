@@ -6,6 +6,8 @@ import re
 from dataclasses import dataclass
 from typing import Literal
 
+from scanassistant.i18n import msg
+
 from .errors import NamingError
 
 MAX_PATTERN_LENGTH = 200
@@ -30,18 +32,20 @@ class CharTransform:
 
     def __post_init__(self) -> None:
         if not self.old:
-            raise NamingError("Transform source must not be empty", code="transform")
+            raise NamingError(msg("msg.naming.transform_empty"), code="transform")
         if self.scope not in ("field", "name"):
-            raise NamingError(f"Unknown transform scope {self.scope!r}", code="transform")
+            raise NamingError(msg("msg.naming.transform_scope", scope=self.scope), code="transform")
         if self.regex:
             if len(self.old) > MAX_PATTERN_LENGTH:
                 raise NamingError(
-                    f"Pattern longer than {MAX_PATTERN_LENGTH} characters", code="transform"
+                    msg("msg.naming.pattern_too_long", max=MAX_PATTERN_LENGTH), code="transform"
                 )
             try:
                 re.compile(self.old)
             except re.error as exc:
-                raise NamingError(f"Invalid regular expression: {exc}", code="transform") from exc
+                raise NamingError(
+                    msg("msg.naming.invalid_regex", error=str(exc)), code="transform"
+                ) from exc
 
     def applies_to(self, label: str | None) -> bool:
         return not self.fields or (label is not None and label in self.fields)
@@ -51,7 +55,9 @@ class CharTransform:
             try:
                 return re.sub(self.old, self.new, text)
             except (re.error, IndexError) as exc:
-                raise NamingError(f"Invalid replacement: {exc}", code="transform") from exc
+                raise NamingError(
+                    msg("msg.naming.invalid_replacement", error=str(exc)), code="transform"
+                ) from exc
         return text.replace(self.old, self.new)
 
 

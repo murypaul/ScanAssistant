@@ -13,7 +13,6 @@ from collections.abc import Callable
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import (
     QCheckBox,
-    QDoubleSpinBox,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -34,8 +33,9 @@ from scanassistant.core.recovery import read_journal_entries
 from scanassistant.core.session import CaptureSession
 from scanassistant.gui.exclusions import Request
 from scanassistant.gui.recenter_worker import RecenterWorker
+from scanassistant.gui.widgets.decimal_input import DecimalSpinBox
 from scanassistant.gui.widgets.pin_checkbox import make_pin_checkbox
-from scanassistant.i18n import recenter_refusal, t
+from scanassistant.i18n import export_kind_label, localized, recenter_refusal, t
 from scanassistant.imaging.decoders import default_decoder
 from scanassistant.project.campaign import MODE_MASTER
 from scanassistant.project.inventory import STATUS_COLUMN
@@ -106,7 +106,7 @@ class StatisticsScreen(QWidget):
 
         # `master` only: recenter every frame on its coin, then regenerate the exports.
         self._recenter_worker: RecenterWorker | None = None
-        self.recenter_margin_spin = QDoubleSpinBox()
+        self.recenter_margin_spin = DecimalSpinBox()
         self.recenter_margin_spin.setRange(0.0, 50.0)
         self.recenter_margin_spin.setDecimals(1)
         self.recenter_margin_spin.setSingleStep(1.0)
@@ -217,7 +217,9 @@ class StatisticsScreen(QWidget):
             self.gaps_table.setCellWidget(row, 0, checkbox)
             self.gaps_table.setItem(row, _NAME_COLUMN, QTableWidgetItem(gap.name))
             missing_text = (
-                t("statistics.raw_missing") if gap.raw_missing else ", ".join(gap.missing_kinds)
+                t("statistics.raw_missing")
+                if gap.raw_missing
+                else ", ".join(export_kind_label(k) for k in gap.missing_kinds)
             )
             self.gaps_table.setItem(row, _MISSING_COLUMN, QTableWidgetItem(missing_text))
 
@@ -303,7 +305,7 @@ class StatisticsScreen(QWidget):
         try:
             store_coin_margin(session, margin)
         except OSError as exc:
-            self.status_label.setText(t("statistics.recenter_failed", error=str(exc)))
+            self.status_label.setText(t("statistics.recenter_failed", error=localized(exc)))
             return
         worker = RecenterWorker(
             session,
