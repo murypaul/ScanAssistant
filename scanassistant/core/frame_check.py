@@ -1,0 +1,279 @@
+"""Checking and correcting the square frames of a `master` campaign.
+
+Reads the frame of every finished image, says which ones deserve a look, and
+applies the operator's corrections: the faces of one inventory number share one
+side and each keeps its centre. A corrected frame is journaled once its exports
+are written, so a failure leaves the old frame on record. `RAW/` is only read.
+No dependency on PySide6.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, replace
+
+from scanassistant.core.coin_centering import (
+    coin_margin_px,
+    coin_square,
+    measured_side,
+    resized_square,
+    tightened_side,
+    vertical_offsets,
+)
+from scanassistant.core.completeness import raw_exists
+from scanassistant.core.frame_marks import CORRECTED, CORRECTION_STARTED, marks_of
+from scanassistant.core.queue import ExportContext, ExportRunner
+from scanassistant.core.recenter import image_groups, rebuild_assembly, regenerate_exports
+from scanassistant.core.recovery import (
+    entries_of_image,
+    read_journal_entries,
+    rebuild_export_context,
+)
+from scanassistant.core.session import CaptureSession
+from scanassistant.core.square_frame import centered_square, clamp_square
+from scanassistant.imaging.coin_detect import CoinDetection
+from scanassistant.journal.techlog import get_logger
+
+Square = tuple[int, int, int]  # x, y, side in reference pixels
+
+# Below this the coin is found but not surely enough to leave unseen.
+LOW_CONFIDENCE = 0.8
+# Distance between the frame's centre and the coin's, in shares of the side.
+OFF_CENTRE_SHARE = 0.03
+_CUT_SHARE = 0.005  # the coin may graze the edge by this much (detection noise)
+
+NOT_FOUND = "not_found"
+LOW = "low_confidence"
+OFF_CENTRE = "off_centre"
+CUT = "coin_cut"
+SIZES = "sizes_differ"
+INTERRUPTED = "interrupted"
+FAILED = "failed"
+NO_FRAME = "no_frame"
+NO_RAW = "no_raw"
+
+
+@dataclass
+class FrameRecord:
+    name: str
+    number: str  # inventory number whose faces share one side (the name alone otherwise)
+    context: ExportContext | None  # frame on record, None when it cannot be corrected
+    corrected: bool = False  # placed by hand in the frame check
+    interrupted: bool = False
+    chart: bool = False  # a colour chart: no coin to look for
+    problem: str = ""  # NO_FRAME | NO_RAW
+
+    @property
+    def square(self) -> Square | None:
+        context = self.context
+        return None if context is None else (context.x, context.y, context.width)
+
+
+@dataclass(frozen=True)
+class Correction:
+    name: str
+    square: Square
+    mark: bool  # journaled as placed by the operator (kept by a recentering)
+
+
+@dataclass(frozen=True)
+class CorrectionResult:
+    name: str
+    square: Square
+    error: str = ""
+
+
+def load_records(session: CaptureSession) -> list[FrameRecord]:
+    """One record per finished image, in the order of the inventory."""
+    groups, skipped = image_groups(session)
+    numbers = {name: number for number, names in groups.items() for name in names}
+    charts = {outcome.name for outcome in skipped}
+    entries = read_journal_entries(session.paths, session.fs)
+    records = []
+    for row in session.inventory.rows:
+        name = row[session.inventory.name_column]
+        if name not in numbers and name not in charts:
+            continue
+        record = FrameRecord(name, numbers.get(name, name), None, chart=name in charts)
+        try:
+            if not raw_exists(session, name):
+                record.problem = NO_RAW
+            else:
+                record.context = rebuild_export_context(
+                    name,
+                    session.paths,
+                    session.fs,
+                    session.campaign.capture.extensions,
+                    entries=entries,
+                )
+                record.problem = "" if record.context is not None else NO_FRAME
+            marks = marks_of(entries_of_image(entries, name))
+            record.corrected, record.interrupted = marks.corrected, marks.interrupted
+        except Exception:  # one unreadable image never hides the others
+            get_logger().exception("frame check: reading the frame of %s failed", name)
+            record.context, record.problem = None, NO_FRAME
+        records.append(record)
+    return records
+
+
+def frame_doubts(
+    square: Square | None,
+    detection: CoinDetection | None,
+    image_size: tuple[int, int] | None,
+    *,
+    corrected: bool = False,
+) -> list[str]:
+    """Why the frame deserves a look, from the coin alone. Nothing for a frame the
+    operator placed, or while the coin has not been looked for (`detection` is None)."""
+    if corrected or square is None or detection is None or image_size is None:
+        return []
+    if not detection.confident:
+        return [NOT_FOUND]
+    doubts = [LOW] if detection.confidence < LOW_CONFIDENCE else []
+    x, y, side = square
+    best_x, best_y, _ = centered_square(detection.cx, detection.cy, side, image_size)
+    if ((best_x - x) ** 2 + (best_y - y) ** 2) ** 0.5 > OFF_CENTRE_SHARE * side:
+        doubts.append(OFF_CENTRE)
+    elif coin_margin_px(detection, x, y, side) < -_CUT_SHARE * side:
+        doubts.append(CUT)
+    return doubts
+
+
+def automatic_square(
+    detection: CoinDetection,
+    other_faces: list[CoinDetection],
+    image_size: tuple[int, int],
+    margin_pct: float,
+    *,
+    chosen_side: int | None = None,
+) -> Square:
+    """The square the coin gets automatically: the side of its number (the largest of
+    its faces' coins plus the margin, tightened so that each can be centered), or
+    `chosen_side` when another face of the number was placed by hand."""
+    coins = [(found, image_size) for found in (detection, *other_faces)]
+    if chosen_side is not None:
+        side = chosen_side
+    else:
+        wanted = max(measured_side(found, margin_pct, image_size)[0] for found, _ in coins)
+        side = tightened_side(wanted, coins, margin_pct)
+    offset = vertical_offsets(coins, side)[0]
+    return coin_square(detection, side, image_size, offset)
+
+
+def plan_corrections(
+    records: list[FrameRecord],
+    squares: Mapping[str, Square],
+    name: str,
+    square: Square,
+    image_sizes: Mapping[str, tuple[int, int]],
+    *,
+    mark: bool,
+) -> list[Correction]:
+    """What giving `name` the frame `square` rewrites: the image, and the other faces
+    of its number whose side differs (same centre). `squares` holds the frames as they
+    are meant to be, pending corrections included."""
+    edited = next(record for record in records if record.name == name)
+    size = image_sizes[name]
+    plan = [Correction(name, clamp_square(*square, size), mark)]
+    side = plan[0].square[2]
+    for record in records:
+        current = squares.get(record.name)
+        if record.name == name or record.number != edited.number or current is None:
+            continue
+        if current[2] != side:
+            resized = resized_square(current, side, image_sizes.get(record.name, size))
+            plan.append(Correction(record.name, resized, record.corrected))
+    return plan
+
+
+def apply_corrections(
+    session: CaptureSession,
+    runner: ExportRunner,
+    corrections: list[Correction],
+    *,
+    progress: Callable[[str], None] | None = None,
+) -> list[CorrectionResult]:
+    """Rewrites the exports of each image, then the obverse + reverse view.
+
+    Never raises: an image that fails is journaled, keeps its frame on record and
+    does not stop the others.
+    """
+    results = []
+    for correction in corrections:
+        if progress is not None:
+            progress(correction.name)
+        try:
+            error = _apply_one(session, runner, correction)
+        except Exception as exc:
+            get_logger().exception("frame check: correcting %s failed", correction.name)
+            error = f"{type(exc).__name__}: {exc}"
+            _journal_failure(session, correction.name, error)
+        results.append(CorrectionResult(correction.name, correction.square, error))
+    written = [result.name for result in results if not result.error]
+    if written:
+        try:
+            rebuild_assembly(session, written[0], True, runner=runner, via="check")
+        except Exception:
+            get_logger().exception("frame check: the view of %s failed", written[0])
+    session.reset_number_sides()
+    return results
+
+
+def _apply_one(session: CaptureSession, runner: ExportRunner, correction: Correction) -> str:
+    name = correction.name
+    context = rebuild_export_context(
+        name, session.paths, session.fs, session.campaign.capture.extensions
+    )
+    if context is None:
+        message = "RAW missing or image never framed"
+        _journal_failure(session, name, message)
+        return message
+    x, y, side = correction.square
+    # Says, should the run be cut short, that the files may not match the frame on record.
+    session.journal.log(
+        "FRAMING",
+        CORRECTION_STARTED,
+        image=name,
+        details={"target": {"x": x, "y": y, "side": side}},
+    )
+    new_context = replace(context, x=x, y=y, width=side, height=side, angle_deg=0.0)
+    failure = regenerate_exports(
+        session,
+        name,
+        new_context,
+        runner=runner,
+        via="check",
+        failed_action="correction_failed",
+    )
+    if failure:
+        return failure
+    details: dict[str, object] = {
+        "x": x,
+        "y": y,
+        "width": side,
+        "height": side,
+        "angle_deg": 0.0,
+        "confidence": 1.0,
+        "side_px": side,
+        "before": {"x": context.x, "y": context.y, "side": context.width},
+    }
+    if not correction.mark:
+        details["reason"] = "number_side_corrected"
+    session.journal.log(
+        "FRAMING", CORRECTED if correction.mark else "resized", image=name, details=details
+    )
+    return ""
+
+
+def _journal_failure(session: CaptureSession, name: str, message: str) -> None:
+    try:
+        session.journal.log(
+            "FRAMING",
+            "correction_failed",
+            image=name,
+            level="error",
+            details={"message": message},
+            result="error",
+        )
+    except Exception:
+        get_logger().exception("frame check: journaling the failure of %s failed", name)

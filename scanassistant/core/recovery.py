@@ -42,7 +42,7 @@ def read_journal_entries(paths: CampaignPaths, fs: FileSystem) -> list[dict]:
     return entries
 
 
-def _entries_of_current_image(entries: list[dict], name: str) -> list[dict]:
+def entries_of_image(entries: list[dict], name: str) -> list[dict]:
     """Entries of the image now called `name`, since its last attribution.
 
     A name is reused (rejected then shot again, series restarted): frame and
@@ -63,7 +63,7 @@ def _entries_of_current_image(entries: list[dict], name: str) -> list[dict]:
     opener_index, opener = own[start]
     old = (opener.get("details") or {}).get("old")
     if opener.get("action") == "renamed" and isinstance(old, str) and old != name:
-        return _entries_of_current_image(entries[:opener_index], old) + current
+        return entries_of_image(entries[:opener_index], old) + current
     return current
 
 
@@ -95,7 +95,7 @@ def rebuild_export_context(
         return None
     raw_path = raw_candidates[0]
 
-    own_entries = _entries_of_current_image(entries or read_journal_entries(paths, fs), name)
+    own_entries = entries_of_image(entries or read_journal_entries(paths, fs), name)
 
     source_file = ""
     idno = ""

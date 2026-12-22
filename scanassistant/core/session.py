@@ -26,9 +26,15 @@ from pathlib import Path
 from scanassistant.core.assembly import AssemblyCoordinator, AssemblyTask
 from scanassistant.core.coin_centering import (
     ACTION_CENTERED,
+    GROWTH_TOLERANCE,
+    SHRINK_TOLERANCE,
     CenteringProposal,
+    coin_square,
+    measured_side,
     propose_square,
     resized_square,
+    tightened_side,
+    vertical_offsets,
 )
 from scanassistant.core.errors import (
     IllegalTransitionError,
@@ -61,6 +67,7 @@ from scanassistant.core.events import (
 from scanassistant.core.events import (
     Warning as WarningEvent,
 )
+from scanassistant.core.frame_marks import CORRECTED, FrameMarks, coin_of, marks_of
 from scanassistant.core.fs import FileSystem
 from scanassistant.core.ingest import ImageFile, find_conflicting_path, image_files, ingest_file
 from scanassistant.core.naming import (
@@ -91,7 +98,11 @@ from scanassistant.core.queue import (
     InlineExportExecutor,
     PooledExportExecutor,
 )
-from scanassistant.core.recovery import read_journal_entries, rebuild_export_context
+from scanassistant.core.recovery import (
+    entries_of_image,
+    read_journal_entries,
+    rebuild_export_context,
+)
 from scanassistant.core.square_frame import (
     clamp_square,
     initial_square,
@@ -213,7 +224,20 @@ class SessionHistoryEntry:
 
 # Journal actions that set the side of a number's frames: not `reused`, which only
 # carries the previous one over.
-_SIDE_SETTING_ACTIONS = frozenset({"centered", "recentered", "resized", "manual", "recomputed"})
+_SIDE_SETTING_ACTIONS = frozenset(
+    {"centered", "recentered", "resized", "manual", "recomputed", CORRECTED}
+)
+
+
+@dataclass(frozen=True)
+class _FaceFrame:
+    """An earlier face of a number: its frame on record and the coin journaled for it."""
+
+    name: str
+    context: ExportContext
+    marks: FrameMarks
+    coin: CoinDetection | None
+    square: tuple[int, int, int] | None = None  # the frame it is to get
 
 
 class CaptureSession:
@@ -2003,20 +2027,133 @@ class CaptureSession:
         *,
         failure: str = "",
     ) -> CenteringProposal:
-        """Frame for `name` in `master` mode: centered on `coin`, else the previous frame."""
+        """Frame for `name` in `master` mode: centered on `coin`, else the previous frame.
+
+        The faces of a number share one side: it grows for a larger coin and is
+        tightened for a coin that could not be centered with it. A face placed in the
+        frame check gives its side to the others.
+        """
         master = self.campaign.master
         group = self._master_group(name)
         group_side = self._idno_side(group) if group else None
+        fallback = self.master_square(image_size)
         if not master.auto_center:
             coin, failure = None, "auto_center off"
-        return propose_square(
+        if coin is None or not coin.confident:
+            return propose_square(
+                coin,
+                fallback,
+                image_size,
+                margin_pct=master.coin_margin_pct,
+                group_side=group_side,
+                failure=failure,
+            )
+
+        margin = master.coin_margin_pct
+        others = self._number_faces(name)
+        chosen = [face.context.width for face in others if face.marks.corrected]
+        measured = measured_side(coin, margin, image_size)[0]
+        if chosen:
+            side = max(chosen)
+        else:
+            raised = group_side is None or measured > group_side * (1 + GROWTH_TOLERANCE)
+            side = measured if raised else group_side
+            coins = [(coin, image_size)]
+            coins += [(f.coin, image_size) for f in others if f.coin and f.coin.confident]
+            tight = tightened_side(side, coins, margin)
+            # Not for a few pixels: the earlier faces would be redone for nothing.
+            if tight < side * (1 - SHRINK_TOLERANCE):
+                side = tight
+        offset = self._face_offsets(coin, others, side, image_size)[0]
+        proposal = propose_square(
             coin,
-            self.master_square(image_size),
+            fallback,
             image_size,
-            margin_pct=master.coin_margin_pct,
-            group_side=group_side,
-            failure=failure,
+            margin_pct=margin,
+            group_side=side if group_side is not None or side != measured else None,
+            fixed_side=True,
+            offset_y=offset,
         )
+        if group_side is not None and side > group_side:
+            proposal = replace(proposal, raises_group_side=True)
+        return proposal
+
+    @staticmethod
+    def _following(others: list[_FaceFrame]) -> list[_FaceFrame]:
+        """The faces whose frame follows their coin: they are placed with the new one."""
+        return [
+            f
+            for f in others
+            if not f.marks.corrected and f.marks.automatic and f.coin and f.coin.confident
+        ]
+
+    def _face_offsets(
+        self,
+        coin: CoinDetection,
+        others: list[_FaceFrame],
+        side: int,
+        image_size: tuple[int, int],
+    ) -> list[float]:
+        """Height of each coin in its frame: the current one, then `_following(others)`."""
+        coins = [(coin, image_size)]
+        coins += [(f.coin, image_size) for f in self._following(others)]
+        return vertical_offsets(coins, side)
+
+    def _face_targets(
+        self, name: str, image_size: tuple[int, int], coin: CoinDetection, side: int
+    ) -> list[_FaceFrame]:
+        """What the number's earlier faces become when `name` gets the side `side`: a
+        face moved by hand keeps its centre, one placed in the frame check is left alone."""
+        others = self._number_faces(name)
+        following = self._following(others)
+        offsets = self._face_offsets(coin, others, side, image_size)[1:]
+        placed = dict(zip((f.name for f in following), offsets, strict=True))
+        slack = max(1, round(side * SHRINK_TOLERANCE))
+        targets = []
+        for face in others:
+            if face.marks.corrected:
+                continue
+            current = (face.context.x, face.context.y, face.context.width)
+            if face.name in placed:
+                square = coin_square(face.coin, side, image_size, placed[face.name])
+            elif current[2] != side:
+                square = resized_square(current, side, image_size)
+            else:
+                continue
+            if current[2] != side or any(
+                abs(a - b) > slack for a, b in zip(square, current, strict=True)
+            ):
+                targets.append(replace(face, square=square))
+        return targets
+
+    def _number_faces(self, name: str) -> list[_FaceFrame]:
+        """The other finished faces of `name`'s number, with their frame on record."""
+        group = self._master_group(name)
+        if not group:
+            return []
+        faces: list[_FaceFrame] = []
+        entries: list[dict] | None = None
+        for row in self.inventory.rows:
+            face = row[self.inventory.name_column]
+            if (
+                face == name
+                or row.get(STATUS_COLUMN) != "done"
+                or self._master_group(face) != group
+            ):
+                continue
+            try:
+                if entries is None:
+                    entries = read_journal_entries(self.paths, self.fs)
+                context = rebuild_export_context(
+                    face, self.paths, self.fs, self.campaign.capture.extensions, entries=entries
+                )
+                if context is None:
+                    continue
+                own = entries_of_image(entries, face)
+                faces.append(_FaceFrame(face, context, marks_of(own), coin_of(own)))
+            except Exception:
+                get_logger().exception("reading the frame of %s failed", face)
+        return faces
 
     def apply_master_detection(
         self,
@@ -2029,9 +2166,9 @@ class CaptureSession:
     ) -> tuple[CenteringProposal, list[SessionEvent]]:
         """Centers the current image's frame on `coin` (`master`), or keeps the previous one.
 
-        A face needing a larger side than its number has raises that side: the number's
-        earlier faces are resized around their own centre and their exports requeued
-        (the view built from them follows).
+        When this face changes the side of its number (larger coin, or one that could
+        not be centered), the earlier faces follow and their exports are requeued (the
+        view built from them follows).
         """
         proposal = self.propose_master_frame(name, image_size, coin, failure=failure)
         extra: dict[str, object] = dict(proposal.details)
@@ -2054,65 +2191,59 @@ class CaptureSession:
             image_size=image_size,
             details_extra=extra,
         )
-        if proposal.raises_group_side:
-            events.extend(self._resize_number_faces(name, proposal.side, image_size))
+        if centered and coin is not None:
+            events.extend(self._reframe_faces(name, image_size, coin, proposal.side))
         return proposal, events
 
-    def _resize_number_faces(
-        self, name: str, side: int, image_size: tuple[int, int]
+    def _reframe_faces(
+        self, name: str, image_size: tuple[int, int], coin: CoinDetection, side: int
     ) -> list[SessionEvent]:
-        """Gives the other faces of `name`'s number the side `side`, same centre, and
-        requeues their exports. Never raises: a face that fails is journaled."""
-        group = self._master_group(name)
+        """Gives the earlier faces of `name`'s number their new square and requeues
+        their exports. Never raises: a face that fails is journaled."""
         events: list[SessionEvent] = []
         kinds = [kind for kind in EXPORT_TASK_KINDS if self._export_enabled(kind)]
-        for row in self.inventory.rows:
-            face = row[self.inventory.name_column]
-            if (
-                face == name
-                or row.get(STATUS_COLUMN) != "done"
-                or self._master_group(face) != group
-            ):
-                continue
+        try:
+            targets = self._face_targets(name, image_size, coin, side)
+        except Exception as exc:
+            get_logger().exception("placing the other faces of %s failed", name)
+            return [WarningEvent(code="E-06", details={"name": name, "reason": str(exc)})]
+        for face in targets:
             try:
-                context = rebuild_export_context(
-                    face, self.paths, self.fs, self.campaign.capture.extensions
-                )
-                if context is None or context.width == side:
-                    continue
-                x, y, new_side = resized_square(
-                    (context.x, context.y, context.width), side, image_size
-                )
+                context = face.context
+                x, y, side = face.square
+                raised = side > context.width
                 self.journal.log(
                     "FRAMING",
                     "resized",
-                    image=face,
+                    image=face.name,
                     details={
                         "x": x,
                         "y": y,
-                        "width": new_side,
-                        "height": new_side,
+                        "width": side,
+                        "height": side,
                         "angle_deg": 0.0,
                         "confidence": 1.0,
-                        "side_px": new_side,
+                        "side_px": side,
                         "before": {"x": context.x, "y": context.y, "side": context.width},
-                        "reason": "number_side_raised",
+                        "reason": "number_side_raised" if raised else "number_side_reduced",
                         "caused_by": name,
                     },
                 )
-                resized = replace(context, x=x, y=y, width=new_side, height=new_side, angle_deg=0.0)
-                self.enqueue_export_context(face, kinds, resized)
+                framed = replace(context, x=x, y=y, width=side, height=side, angle_deg=0.0)
+                self.enqueue_export_context(face.name, kinds, framed)
             except Exception as exc:
-                get_logger().exception("resizing %s to the side of %s failed", face, name)
+                get_logger().exception("reframing %s after %s failed", face.name, name)
                 self.journal.log(
                     "FRAMING",
                     "resize_failed",
-                    image=face,
+                    image=face.name,
                     level="error",
                     details={"message": str(exc), "caused_by": name},
                     result="error",
                 )
-                events.append(WarningEvent(code="E-06", details={"name": face, "reason": str(exc)}))
+                events.append(
+                    WarningEvent(code="E-06", details={"name": face.name, "reason": str(exc)})
+                )
         return events
 
     def reset_number_sides(self) -> None:

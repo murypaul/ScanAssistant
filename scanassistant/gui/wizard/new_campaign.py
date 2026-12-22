@@ -485,9 +485,15 @@ class MasterFramingPage(QWizardPage):
         self.square_side_spin.setValue(MasterConfig().square_side_pct)
         self.assembly_check = QCheckBox(t("wizard.master.assembly"))
         self.assembly_check.setToolTip(t("wizard.master.assembly_tooltip"))
+        self.blend_seam_check = QCheckBox(t("wizard.master.blend_seam"))
+        self.blend_seam_check.setToolTip(t("wizard.master.blend_seam_tooltip"))
+        self.blend_seam_check.setChecked(True)
+        self.blend_seam_check.setEnabled(False)
+        self.assembly_check.toggled.connect(self.blend_seam_check.setEnabled)
         form = QFormLayout(self)
         form.addRow(t("wizard.master.square_side"), self.square_side_spin)
         form.addRow("", self.assembly_check)
+        form.addRow("", self.blend_seam_check)
 
     def initializePage(self) -> None:
         # The view is named from an idno: not offered with a CSV (the wizard comes from Qt,
@@ -502,6 +508,7 @@ class MasterFramingPage(QWizardPage):
         if template.mode == MODE_MASTER:
             self.square_side_spin.setValue(template.master.square_side_pct)
             self.assembly_check.setChecked(template.master.assembly.enabled)
+            self.blend_seam_check.setChecked(template.master.assembly.blend_seam)
 
 
 class ExportsPage(QWizardPage):
@@ -859,6 +866,7 @@ class NewCampaignWizard(QWizard):
                 self.master_page.assembly_check.isEnabled()
                 and self.master_page.assembly_check.isChecked()
             )
+            campaign.master.assembly.blend_seam = self.master_page.blend_seam_check.isChecked()
             # `{idno}-000` is the assembled view's name: the chart takes another one.
             if (
                 campaign.master.assembly.enabled

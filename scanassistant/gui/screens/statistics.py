@@ -8,6 +8,8 @@ outside of capture), not one of its main modes.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -112,9 +114,13 @@ class StatisticsScreen(QWidget):
         self.recenter_cancel_button = QPushButton(t("statistics.recenter_cancel"))
         self.recenter_cancel_button.clicked.connect(self._on_recenter_cancel)
         self.recenter_cancel_button.setEnabled(False)
+        self.recenter_corrected_checkbox = QCheckBox(t("statistics.recenter_include_corrected"))
+        # Set by the main window: why nothing may be rewritten now, `""` when it may.
+        self.busy_reason: Callable[[], str] = lambda: ""
         self._recenter_widgets = [
             QLabel(t("statistics.recenter_margin")),
             self.recenter_margin_spin,
+            self.recenter_corrected_checkbox,
             self.recenter_button,
             self.recenter_cancel_button,
         ]
@@ -160,6 +166,7 @@ class StatisticsScreen(QWidget):
         for widget in self._recenter_widgets:
             widget.setVisible(master)
         self.recenter_margin_spin.setValue(session.campaign.master.coin_margin_pct)
+        self.recenter_corrected_checkbox.setChecked(False)
         self._refresh_counters()
 
     def _refresh_counters(self) -> None:
@@ -224,6 +231,9 @@ class StatisticsScreen(QWidget):
         ]
         if not selected:
             return
+        if reason := self.busy_reason():
+            self.status_label.setText(reason)
+            return
         # `regenerate_selection` only *submits* to the background executor
         # (`_build_offline_session`) and returns immediately — the actual
         # renders can take anywhere from a few seconds to over a minute
@@ -281,13 +291,21 @@ class StatisticsScreen(QWidget):
         session = self._session
         if session is None or self._recenter_worker is not None:
             return
+        if reason := self.busy_reason():
+            self.status_label.setText(reason)
+            return
         margin = self.recenter_margin_spin.value()
         try:
             store_coin_margin(session, margin)
         except OSError as exc:
             self.status_label.setText(t("statistics.recenter_failed", error=str(exc)))
             return
-        worker = RecenterWorker(session, default_decoder(), margin)
+        worker = RecenterWorker(
+            session,
+            default_decoder(),
+            margin,
+            recenter_corrected=self.recenter_corrected_checkbox.isChecked(),
+        )
         worker.progressed.connect(self._on_recenter_progress)
         worker.completed.connect(self._on_recenter_done)
         worker.refused.connect(self._on_recenter_refused)
@@ -301,6 +319,7 @@ class StatisticsScreen(QWidget):
     def _set_recenter_running(self, running: bool) -> None:
         self.recenter_button.setEnabled(not running)
         self.recenter_margin_spin.setEnabled(not running)
+        self.recenter_corrected_checkbox.setEnabled(not running)
         self.recenter_cancel_button.setEnabled(running)
         self.check_button.setEnabled(not running)
         self.regenerate_button.setEnabled(
@@ -335,6 +354,7 @@ class StatisticsScreen(QWidget):
                     assemblies=report.assemblies,
                     seconds=round(report.seconds),
                     kept=report.count("kept"),
+                    corrected=report.count("corrected"),
                     failed=report.count("failed"),
                     names=_failed_names(report),
                 )

@@ -80,6 +80,9 @@ def build_parser() -> argparse.ArgumentParser:
         help=t("cli.recenter_margin_help"),
     )
     recenter.add_argument("--force", action="store_true", help=t("cli.recenter_force_help"))
+    recenter.add_argument(
+        "--include-corrected", action="store_true", help=t("cli.recenter_include_corrected_help")
+    )
 
     return parser
 
@@ -258,6 +261,7 @@ def _run_recenter(args: argparse.Namespace) -> int:
                 session,
                 decoder,
                 force=args.force,
+                recenter_corrected=args.include_corrected,
                 progress=lambda done, total, name: (
                     print(f"[{done}/{total}] {name}", flush=True) if name else None
                 ),
@@ -272,6 +276,7 @@ def _run_recenter(args: argparse.Namespace) -> int:
                 total=report.total,
                 unchanged=report.count("unchanged"),
                 kept=report.count("kept"),
+                corrected=report.count("corrected"),
                 failed=report.count("failed"),
                 assemblies=report.assemblies,
                 seconds=round(report.seconds),

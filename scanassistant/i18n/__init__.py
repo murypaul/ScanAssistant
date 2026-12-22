@@ -33,6 +33,14 @@ def t(key: str, **kwargs: object) -> str:
     return template.format(**kwargs)
 
 
+def check_frames_refusal(reason: str) -> str:
+    """Readable text for why the frame check cannot open."""
+    key = f"check_frames.refused.{reason}"
+    if key in _CATALOGS[_DEFAULT_LANGUAGE]:
+        return t(key)
+    return t("check_frames.refused.other", reason=reason)
+
+
 def recenter_refusal(reason: str) -> str:
     """Readable text for the code of a refused recentering (`core.recenter.RecenterRefused`)."""
     key = f"recenter.refused.{reason}"

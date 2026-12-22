@@ -2,15 +2,18 @@
 
 The side follows the coin: its largest dimension plus a margin on each side, in
 % of that dimension, so a small coin is not lost in a large frame. All the faces
-of one inventory number share one side. Pure computation on a `CoinDetection`
-in the pixels of the reference image; no dependency on PySide6.
+of one inventory number share one side. A coin near the edge of its photo cannot
+be centered with a wide margin: the number's side is then tightened, down to a
+floor margin, and below that its faces are put at the same height in their
+frames. Pure computation on a `CoinDetection` in the pixels of the reference
+image; no dependency on PySide6.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from scanassistant.core.square_frame import ImageSize, centered_square
+from scanassistant.core.square_frame import ImageSize, centered_square, clamp_square
 from scanassistant.imaging.coin_detect import CoinDetection
 
 ACTION_CENTERED = "centered"
@@ -19,6 +22,14 @@ ACTION_REUSED = "reused"
 # A face whose coin asks for a side more than this share above the number's current
 # side raises that side (and the earlier faces follow).
 GROWTH_TOLERANCE = 0.02
+# Narrowest margin on each side of the coin, in % of its diameter, a frame is
+# tightened to so that the coin can be centered.
+FLOOR_MARGIN_PCT = 5.0
+# At the shot, a side is not tightened by less than this share: the earlier faces
+# of the number would be redone for a few pixels.
+SHRINK_TOLERANCE = 0.005
+
+Coin = tuple[CoinDetection, ImageSize]  # a confident detection and its image
 
 
 @dataclass(frozen=True)
@@ -52,6 +63,58 @@ def measured_side(
     return min(side, cap), side > cap
 
 
+def centred_fit(detection: CoinDetection, image_size: ImageSize) -> int:
+    """Largest square that stays inside the image with the coin at its centre."""
+    width, height = image_size
+    reach = min(detection.cx, width - detection.cx, detection.cy, height - detection.cy)
+    return max(1, int(2 * reach))
+
+
+def tightened_side(side: int, coins: list[Coin], margin_pct: float) -> int:
+    """`side`, or the largest smaller one with which every coin can be centered.
+
+    Never below the floor margin around the largest coin (the margin asked for when
+    it is narrower), and never larger than `side`.
+    """
+    fit = min(centred_fit(detection, size) for detection, size in coins)
+    if side <= fit:
+        return side
+    largest = max(detection.diameter for detection, _ in coins)
+    floor = round(largest * (1 + 2 * min(margin_pct, FLOOR_MARGIN_PCT) / 100))
+    return max(fit, min(floor, side))
+
+
+def vertical_offsets(coins: list[Coin], side: int) -> list[float]:
+    """Height of each coin's centre inside its frame, the same for all faces as far
+    as their photos allow: `side / 2` (centered) whenever every face can be."""
+    ranges = []
+    for detection, (_, height) in coins:
+        # The frame stays in the photo and, when it can, holds the whole coin.
+        lowest = max(detection.cy - (height - side), 0.0)
+        highest = min(detection.cy, float(side))
+        radius = detection.diameter / 2
+        if max(lowest, radius) <= min(highest, side - radius):
+            lowest, highest = max(lowest, radius), min(highest, side - radius)
+        ranges.append((lowest, highest))
+    lowest_all = max(low for low, _ in ranges)
+    highest_all = min(high for _, high in ranges)
+    if lowest_all <= highest_all:
+        target = min(max(side / 2, lowest_all), highest_all)
+    else:
+        target = (lowest_all + highest_all) / 2  # the smallest gap between the faces
+    return [min(max(target, low), high) for low, high in ranges]
+
+
+def coin_square(
+    detection: CoinDetection, side: int, image_size: ImageSize, offset_y: float | None = None
+) -> tuple[int, int, int]:
+    """Square of `side` around the coin, inside the image; `offset_y` places the
+    coin's centre that far below the top of the frame (centered without it)."""
+    if offset_y is None:
+        return centered_square(detection.cx, detection.cy, side, image_size)
+    return clamp_square(detection.cx - side / 2, detection.cy - offset_y, side, image_size)
+
+
 def coin_margin_px(detection: CoinDetection, x: int, y: int, side: int) -> float:
     """Smallest gap between the coin's bounding box and an edge of the frame
     (negative when the coin sticks out)."""
@@ -71,12 +134,17 @@ def propose_square(
     *,
     margin_pct: float,
     group_side: int | None = None,
+    fixed_side: bool = False,
+    offset_y: float | None = None,
     failure: str = "",
 ) -> CenteringProposal:
     """Square centered on the coin, bounded to the image.
 
-    Side: the coin's own (`measured_side`) for the first face of a number, else the
-    number's `group_side` unless this coin asks for more than `GROWTH_TOLERANCE` above.
+    Side: the coin's own (`measured_side`), tightened if the coin cannot be centered
+    with it, for the first face of a number; else the number's `group_side` unless this
+    coin asks for more than `GROWTH_TOLERANCE` above (never with `fixed_side`: the
+    caller has settled the number's side). `offset_y` (see `coin_square`) keeps the
+    faces of a number at the same height.
     Without a confident detection (or with `failure` giving the reason), `fallback`
     is kept, with the number's side when it has one.
     """
@@ -88,9 +156,18 @@ def propose_square(
         return CenteringProposal(fx, fy, fside, ACTION_REUSED, reason=reason)
 
     measured, limited = measured_side(detection, margin_pct, image_size)
-    raises = group_side is not None and measured > group_side * (1 + GROWTH_TOLERANCE)
-    side = measured if group_side is None or raises else group_side
-    x, y, side = centered_square(detection.cx, detection.cy, side, image_size)
+    raises = (
+        group_side is not None and not fixed_side and measured > group_side * (1 + GROWTH_TOLERANCE)
+    )
+    if group_side is None or raises:
+        side = (
+            measured
+            if fixed_side
+            else tightened_side(measured, [(detection, image_size)], margin_pct)
+        )
+    else:
+        side = group_side
+    x, y, side = coin_square(detection, side, image_size, offset_y)
     details: dict[str, object] = {
         "coin_cx": round(detection.cx),
         "coin_cy": round(detection.cy),

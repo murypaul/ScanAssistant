@@ -167,6 +167,29 @@ def detect_coin(
     )
 
 
+def coin_silhouette(
+    pixels: np.ndarray, *, long_edge_px: int = WORKING_LONG_EDGE_PX
+) -> np.ndarray | None:
+    """Filled convex outline of the object in an RGB uint8 image, as a boolean mask
+    whose long edge is at most `long_edge_px`; `None` when nothing stands out."""
+    ratio = min(1.0, long_edge_px / max(pixels.shape[:2]))
+    small = (
+        cv2.resize(pixels, None, fx=ratio, fy=ratio, interpolation=cv2.INTER_AREA)
+        if ratio < 1.0
+        else pixels
+    )
+    found = _object_mask(small)
+    picked = _largest_component(found[0]) if found is not None else None
+    if picked is None:
+        return None
+    contours, _ = cv2.findContours(picked[0], cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    if not contours:
+        return None
+    filled = np.zeros(small.shape[:2], np.uint8)
+    cv2.fillConvexPoly(filled, cv2.convexHull(max(contours, key=cv2.contourArea)), 1)
+    return filled.astype(bool)
+
+
 def _ramp(value: float, low: float, high: float) -> float:
     """0 at or below `low`, 1 at or above `high`, linear between."""
     if high <= low:

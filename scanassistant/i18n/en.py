@@ -19,11 +19,13 @@ STRINGS: dict[str, str] = {
         "Margin on each side of the coin, in %% of its diameter (default: the campaign's)"
     ),
     "cli.recenter_force_help": "Regenerate even the frames that do not move",
+    "cli.recenter_include_corrected_help": "Also recenter the frames corrected in Check frames",
     "cli.recenter_listed": "  {status}: {name} {reason}",
     "cli.recenter_refused": "Recentering refused: {reason}",
     "cli.recenter_summary": (
         "Recentered {changed} of {total} images ({unchanged} already right, {kept} coin not found, "
-        "{failed} failed), {assemblies} views rebuilt, {seconds} s."
+        "{corrected} corrected by hand kept, {failed} failed), {assemblies} views rebuilt, "
+        "{seconds} s."
     ),
     "capture.status_coin_not_found": "Coin not found ({reason}): previous frame kept",
     "cli.capture_open_failed": "Could not open the campaign: {error}",
@@ -67,6 +69,7 @@ STRINGS: dict[str, str] = {
     "menu.project_csv_reload": "Reload",
     "menu.project_csv_export": "Export to…",
     "menu.project_statistics": "Statistics…",
+    "menu.project_check_frames": "Check frames…",
     "menu.project_positive_review": "Positive calibration…",
     "statistics.title": "Statistics",
     "statistics.total": "Total: {count}",
@@ -95,10 +98,12 @@ STRINGS: dict[str, str] = {
     "statistics.recenter_margin": "Margin around the coin (%)",
     "statistics.recenter_button": "Recenter all frames",
     "statistics.recenter_cancel": "Cancel",
+    "statistics.recenter_include_corrected": "Also frames corrected by hand",
     "statistics.recenter_running": "Recentering {done} of {total}: {name}",
     "statistics.recenter_done": (
         "Recentered {changed} of {total} images, {assemblies} views rebuilt "
-        "({seconds} s). Coin not found: {kept}. Failed: {failed}{names}."
+        "({seconds} s). Coin not found: {kept}. Corrected by hand, kept: {corrected}. "
+        "Failed: {failed}{names}."
     ),
     "statistics.recenter_cancelled": (
         "Recentering cancelled after {done} of {total}. Images already done keep their new frame."
@@ -114,6 +119,47 @@ STRINGS: dict[str, str] = {
         "Recentering in progress: wait for it to end, or cancel it in Statistics."
     ),
     "cli.recenter_view_failed": "view failed",
+    "check_frames.title": "Check frames",
+    "check_frames.filter_to_check": "To check ({count})",
+    "check_frames.filter_all": "All ({count})",
+    "check_frames.hint": "Enter or double-click: open. Esc: back to the project.",
+    "check_frames.reading": "Reading images: {done} of {total}.",
+    "check_frames.nothing_to_check": "Nothing to check.",
+    "check_frames.empty": "No finished image.",
+    "check_frames.regenerating": "Redoing files: {count} image(s) left.",
+    "check_frames.regenerate_failed": (
+        "Files not redone: {names}. Open the image and leave it to retry."
+    ),
+    "check_frames.doubt.not_found": "coin not found",
+    "check_frames.doubt.low_confidence": "coin uncertain",
+    "check_frames.doubt.off_centre": "off centre",
+    "check_frames.doubt.coin_cut": "coin cut",
+    "check_frames.doubt.sizes_differ": "faces differ in size",
+    "check_frames.doubt.interrupted": "files to redo",
+    "check_frames.doubt.failed": "files not redone",
+    "check_frames.doubt.no_frame": "no frame on record",
+    "check_frames.doubt.no_raw": "RAW missing",
+    "check_frames.corrected": "corrected",
+    "check_frames.pending": "redoing files",
+    "check_frames.position": "{name} ({index}/{total})",
+    "check_frames.keys": "Arrows: move (Shift: x10). +/-: size, for all faces of the number.",
+    "check_frames.changed": "Changed: files are redone when you leave the image.",
+    "check_frames.loading": "Loading {name}…",
+    "check_frames.unreadable": "Image unreadable: {error}",
+    "check_frames.not_editable": "Cannot be corrected: {reason}.",
+    "check_frames.coin_not_found": "Coin not found: move the frame by hand.",
+    "check_frames.center_button": "Center on coin ({shortcut})",
+    "check_frames.previous_button": "Previous (PgUp)",
+    "check_frames.next_button": "Next (PgDn)",
+    "check_frames.undo_button": "Undo changes (Ctrl+Z)",
+    "check_frames.grid_button": "Back to grid (Esc)",
+    "check_frames.busy": "Files of corrected frames are being redone: wait for it to end.",
+    "check_frames.refused.capture_active": "Finish the current image in capture first.",
+    "check_frames.refused.exports_pending": "Wait for the exports in progress to finish.",
+    "check_frames.refused.recentering": (
+        "Recentering in progress: wait for it to end, or cancel it in Statistics."
+    ),
+    "check_frames.refused.other": "Check frames not possible now ({reason}).",
     "cli.recenter_margin_refused": "Margin refused: {error}",
     "statistics.recenter_failed": "Recentering failed: {error}",
     "statistics.regeneration_complete": "Regeneration complete.",
@@ -173,6 +219,7 @@ STRINGS: dict[str, str] = {
     "shutdown.title": "Finalizing",
     "shutdown.pending": "Finalizing: {count} export(s) pending…",
     "shutdown.quit_without_waiting": "Quit without waiting",
+    "shutdown.frames_pending": "Finalizing: files of {count} corrected image(s) to redo…",
     # --- Preferences dialog (global config.json, File ▸ Preferences…) ---
     "preferences.title": "Preferences",
     "preferences.tab_general": "General",
@@ -497,6 +544,10 @@ STRINGS: dict[str, str] = {
     "wizard.master.subtitle": "Every image starts from the previous frame; C resets it.",
     "wizard.master.square_side": "Square side (% of the short side)",
     "wizard.master.assembly": "Obverse + reverse view",
+    "wizard.master.blend_seam": "Blend the seam",
+    "wizard.master.blend_seam_tooltip": (
+        "Evens out the background where the two faces meet; the coin is not touched"
+    ),
     "wizard.master.assembly_tooltip": (
         "One JPEG per idno with the first two images side by side, in ASSEMBLY. "
         "Needs naming from an idno."

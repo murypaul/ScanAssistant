@@ -2,8 +2,10 @@
 
 Applies the capture rule to the whole campaign: for each inventory number (an image
 alone when the names do not come from an idno), the coin is detected on each face's
-embedded preview, the side is the largest face's coin plus the margin, and every
-face's square is centered on its coin with that side (manual frames included). The
+embedded preview, the side is the largest face's coin plus the margin (tightened when
+a face could not be centered with it), and every
+face's square is centered on its coin with that side (frames moved during capture
+included; frames placed in the frame check are kept unless asked). The
 new frame is journaled (`FRAMING/recentered`, the same fields as any frame, so the
 usual rebuild from the journal picks it up), TIFF and JPEG master are rewritten, then
 the obverse + reverse view. Exports are written atomically by the export runner;
@@ -30,10 +32,23 @@ from scanassistant.core.coin_centering import (
     coin_margin_px,
     measured_side,
     propose_square,
+    tightened_side,
+    vertical_offsets,
 )
 from scanassistant.core.completeness import raw_exists
-from scanassistant.core.queue import EXPORT_TASK_KINDS, ExportContext, ExportFailure, ExportTask
-from scanassistant.core.recovery import read_journal_entries, rebuild_export_context
+from scanassistant.core.frame_marks import marks_of
+from scanassistant.core.queue import (
+    EXPORT_TASK_KINDS,
+    ExportContext,
+    ExportFailure,
+    ExportRunner,
+    ExportTask,
+)
+from scanassistant.core.recovery import (
+    entries_of_image,
+    read_journal_entries,
+    rebuild_export_context,
+)
 from scanassistant.core.session import CaptureSession
 from scanassistant.imaging.coin_detect import CoinDetection, detect_coin_in_preview
 from scanassistant.imaging.preview import extract_preview
@@ -61,8 +76,8 @@ class RecenterRefused(Exception):
 @dataclass
 class ImageOutcome:
     name: str
-    # recentered | resized (coin not found: side only) | unchanged | kept | no_raw |
-    # no_frame | chart | failed
+    # recentered | resized (coin not found: side only) | unchanged | kept |
+    # corrected (placed in the frame check, left alone) | no_raw | no_frame | chart | failed
     status: str
     reason: str = ""
     side_px: int | None = None
@@ -83,6 +98,7 @@ class NumberOutcome:
     side_px: int | None
     limited_to_image: bool = False
     faces: list[str] = field(default_factory=list)
+    chosen_by_operator: bool = False  # the side of a face placed in the frame check
 
 
 @dataclass
@@ -106,6 +122,7 @@ class _Face:
     detection: CoinDetection | None
     size: tuple[int, int]
     failure: str = ""
+    corrected: bool = False  # placed in the frame check, to be left alone
 
 
 def check_can_recenter(session: CaptureSession) -> None:
@@ -133,6 +150,7 @@ def recenter_campaign(
     *,
     margin_pct: float | None = None,
     force: bool = False,
+    recenter_corrected: bool = False,
     progress: ProgressCallback | None = None,
     cancelled: Callable[[], bool] | None = None,
 ) -> RecenterReport:
@@ -142,12 +160,14 @@ def recenter_campaign(
     coin, % of its diameter. An image whose coin is not found with confidence takes the
     side of its number around its current centre; a number with no coin found is left
     alone. An image whose frame does not change is not regenerated unless `force`.
+    A frame placed in the frame check is kept, and its side is the number's, unless
+    `recenter_corrected`.
     Raises `RecenterRefused` (see `check_can_recenter`).
     """
     check_can_recenter(session)
     started = time.monotonic()
     margin = session.campaign.master.coin_margin_pct if margin_pct is None else margin_pct
-    groups, skipped = _groups(session)
+    groups, skipped = image_groups(session)
     total = sum(len(names) for names in groups.values()) + len(skipped)
     report = RecenterReport(total=total)
     entries = read_journal_entries(session.paths, session.fs)
@@ -171,7 +191,8 @@ def recenter_campaign(
                 progress(done, total, name)
             done += 1
             try:
-                face = _detect_face(session, decoder, name, entries, report)
+                keep = not recenter_corrected and _placed_by_operator(entries, name)
+                face = _detect_face(session, decoder, name, entries, report, keep=keep)
             except Exception as exc:
                 report.outcomes.append(_failed(session, name, "detection", exc))
                 continue
@@ -182,9 +203,14 @@ def recenter_campaign(
         number = _number_side(key, faces, margin)
         report.numbers.append(number)
         regenerated: list[str] = []
+        offsets = _offsets(faces, number.side_px)
         for face in faces:
             try:
-                outcome = _recenter_face(session, face, number, margin, force)
+                if face.corrected:
+                    outcome = _keep_corrected(session, face)
+                else:
+                    offset = offsets.get(face.name)
+                    outcome = _recenter_face(session, face, number, margin, force, offset)
             except Exception as exc:
                 outcome = _failed(session, face.name, "recentering", exc)
             report.outcomes.append(outcome)
@@ -195,7 +221,7 @@ def recenter_campaign(
                 last = outcome
         if faces:
             try:
-                report.assemblies += _rebuild_assembly(session, faces[0].name, bool(regenerated))
+                report.assemblies += rebuild_assembly(session, faces[0].name, bool(regenerated))
             except Exception as exc:
                 _failed(session, faces[0].name, "assembly", exc)
                 report.assembly_failures.append(key)
@@ -214,6 +240,7 @@ def recenter_campaign(
             "resized": report.count("resized"),
             "unchanged": report.count("unchanged"),
             "kept": report.count("kept"),
+            "corrected_kept": report.count("corrected"),
             "failed": report.count("failed"),
             "assemblies": report.assemblies,
             "cancelled": report.cancelled,
@@ -223,7 +250,7 @@ def recenter_campaign(
     return report
 
 
-def _groups(session: CaptureSession) -> tuple[dict[str, list[str]], list[ImageOutcome]]:
+def image_groups(session: CaptureSession) -> tuple[dict[str, list[str]], list[ImageOutcome]]:
     """Finished images by inventory number (an image alone otherwise), and those left out."""
     by_idno = session.campaign.naming.source == "idno"
     groups: dict[str, list[str]] = {}
@@ -246,6 +273,8 @@ def _detect_face(
     name: str,
     entries: list[dict],
     report: RecenterReport,
+    *,
+    keep: bool = False,
 ) -> _Face | None:
     """The coin of one image, or `None` after recording why the image is left out."""
     if not raw_exists(session, name):
@@ -257,6 +286,8 @@ def _detect_face(
     if context is None:
         report.outcomes.append(ImageOutcome(name, "no_frame"))
         return None
+    if keep:  # left alone: its coin is not looked for
+        return _Face(name, context, None, (0, 0), corrected=True)
     preview = extract_preview(
         context.raw_path, decoder, user_wb=session.campaign.imaging.white_balance
     )
@@ -265,19 +296,45 @@ def _detect_face(
 
 
 def _number_side(key: str, faces: list[_Face], margin_pct: float) -> NumberOutcome:
-    """Side of the number: the largest of its faces' coins, or none when no coin was found."""
-    sides = [
-        measured_side(face.detection, margin_pct, face.size)
+    """Side of the number: the one of a face placed by hand, else the largest of its
+    faces' coins, or none when no coin was found."""
+    chosen = [face.context.width for face in faces if face.corrected]
+    if chosen:
+        return NumberOutcome(key, max(chosen), chosen_by_operator=True)
+    coins = _coins(faces)
+    if not coins:
+        return NumberOutcome(key, None)
+    sides = [measured_side(coin, margin_pct, size) for _, coin, size in coins]
+    side = tightened_side(
+        max(side for side, _ in sides), [(coin, size) for _, coin, size in coins], margin_pct
+    )
+    return NumberOutcome(key, side, any(limited for _, limited in sides))
+
+
+def _coins(faces: list[_Face]) -> list[tuple[str, CoinDetection, tuple[int, int]]]:
+    return [
+        (face.name, face.detection, face.size)
         for face in faces
         if face.detection is not None and face.detection.confident
     ]
-    if not sides:
-        return NumberOutcome(key, None)
-    return NumberOutcome(key, max(side for side, _ in sides), any(limited for _, limited in sides))
+
+
+def _offsets(faces: list[_Face], side: int | None) -> dict[str, float]:
+    """Height of each found coin in its frame, the same for the faces of a number."""
+    coins = _coins(faces)
+    if side is None or not coins:
+        return {}
+    offsets = vertical_offsets([(coin, size) for _, coin, size in coins], side)
+    return dict(zip((name for name, _, _ in coins), offsets, strict=True))
 
 
 def _recenter_face(
-    session: CaptureSession, face: _Face, number: NumberOutcome, margin_pct: float, force: bool
+    session: CaptureSession,
+    face: _Face,
+    number: NumberOutcome,
+    margin_pct: float,
+    force: bool,
+    offset_y: float | None,
 ) -> ImageOutcome:
     started = time.monotonic()
     context = face.context
@@ -297,6 +354,8 @@ def _recenter_face(
         face.size,
         margin_pct=margin_pct,
         group_side=number.side_px,
+        fixed_side=True,
+        offset_y=offset_y,
     )
     outcome = _outcome_of(face, proposal)
     same = (
@@ -319,7 +378,7 @@ def _recenter_face(
     )
     # The frame is journaled once the exports are written: an interruption or a failure
     # leaves the old frame on record, and the next run redoes this image.
-    failure = _regenerate(session, face.name, new_context)
+    failure = regenerate_exports(session, face.name, new_context)
     outcome.seconds = time.monotonic() - started
     if failure:
         outcome.status = "failed"
@@ -345,6 +404,22 @@ def _recenter_face(
         details=details,
     )
     return outcome
+
+
+def _placed_by_operator(entries: list[dict], name: str) -> bool:
+    return marks_of(entries_of_image(entries, name)).corrected
+
+
+def _keep_corrected(session: CaptureSession, face: _Face) -> ImageOutcome:
+    """A frame the operator placed in the frame check stays as it is."""
+    context = face.context
+    session.journal.log(
+        "FRAMING",
+        "recenter_kept",
+        image=face.name,
+        details={"reason": "corrected_by_operator", "x": context.x, "y": context.y},
+    )
+    return ImageOutcome(face.name, "corrected", side_px=context.width)
 
 
 def _failed(session: CaptureSession, name: str, stage: str, exc: Exception) -> ImageOutcome:
@@ -389,8 +464,17 @@ def _outcome_of(face: _Face, proposal: CenteringProposal) -> ImageOutcome:
     return outcome
 
 
-def _regenerate(session: CaptureSession, name: str, context: ExportContext) -> str:
+def regenerate_exports(
+    session: CaptureSession,
+    name: str,
+    context: ExportContext,
+    *,
+    runner: ExportRunner | None = None,
+    via: str = "recenter",
+    failed_action: str = "recenter_failed",
+) -> str:
     """Rewrites the enabled exports; returns the failure message, or ``""``."""
+    runner = runner or session.export_runner
     exports = session.campaign.exports
     enabled = {
         "tiff": exports.tiff.enabled,
@@ -401,9 +485,9 @@ def _regenerate(session: CaptureSession, name: str, context: ExportContext) -> s
         if not enabled.get(kind):
             continue
         try:
-            result = session.export_runner.run(ExportTask(name, kind, context))
+            result = runner.run(ExportTask(name, kind, context))
         except Exception as exc:
-            get_logger().exception("recentering: %s export failed on %s", kind, name)
+            get_logger().exception("%s: %s export failed on %s", via, kind, name)
             message = f"{type(exc).__name__}: {exc}"
         else:
             if not isinstance(result, ExportFailure):
@@ -418,14 +502,14 @@ def _regenerate(session: CaptureSession, name: str, context: ExportContext) -> s
                         "height": context.height,
                         "angle_deg": context.angle_deg,
                         "rotation_deg": context.rotation_deg,
-                        "via": "recenter",
+                        "via": via,
                     },
                 )
                 continue
             message = f"{result.code}: {result.message}"
         session.journal.log(
             "FRAMING",
-            "recenter_failed",
+            failed_action,
             image=name,
             level="error",
             details={"stage": kind, "message": message},
@@ -435,7 +519,14 @@ def _regenerate(session: CaptureSession, name: str, context: ExportContext) -> s
     return ""
 
 
-def _rebuild_assembly(session: CaptureSession, face: str, regenerated: bool) -> int:
+def rebuild_assembly(
+    session: CaptureSession,
+    face: str,
+    regenerated: bool,
+    *,
+    runner: ExportRunner | None = None,
+    via: str = "recenter",
+) -> int:
     """Rebuilds the obverse + reverse view of `face`'s idno; 1 if written.
 
     Done when a face was regenerated, or when the view is missing or older than a face
@@ -474,7 +565,7 @@ def _rebuild_assembly(session: CaptureSession, face: str, regenerated: bool) -> 
         raw_path=raw,
         source_file=(session.inventory.row(faces[0]) or {}).get(SOURCE_FILE_COLUMN, ""),
     )
-    result = session.export_runner.run(task)
+    result = (runner or session.export_runner).run(task)
     if isinstance(result, AssemblyResult) and result.written:
         session.journal.log(
             "ASSEMBLY",
@@ -484,7 +575,7 @@ def _rebuild_assembly(session: CaptureSession, face: str, regenerated: bool) -> 
                 "faces": list(faces),
                 "size_px": list(result.size_px),
                 "path": str(result.path),
-                "via": "recenter",
+                "via": via,
             },
         )
         return 1
@@ -493,7 +584,7 @@ def _rebuild_assembly(session: CaptureSession, face: str, regenerated: bool) -> 
         session.journal.log(
             "ASSEMBLY",
             "skipped",
-            details={"idno": idno, "reason": result.reason, "via": "recenter"},
+            details={"idno": idno, "reason": result.reason, "via": via},
         )
         return 0
     message = f"{result.code}: {result.message}" if isinstance(result, ExportFailure) else "?"

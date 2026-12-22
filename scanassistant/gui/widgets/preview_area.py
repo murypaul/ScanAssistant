@@ -98,6 +98,7 @@ class PreviewArea(QWidget):
         self._drag_start_point: QPointF | None = None
         self._drag_start_frame: FrameResult | None = None
         self._picking_enabled = False
+        self._square = False
         self.setMouseTracking(True)
         self.show_waiting("")
 
@@ -147,6 +148,10 @@ class PreviewArea(QWidget):
         self._frame = frame
         self._compose()
 
+    def set_square_frame(self, square: bool) -> None:
+        """A dragged frame stays square and inside the image."""
+        self._square = square
+
     def set_guides_visible(self, visible: bool) -> None:
         """Rule-of-thirds guide lines within the frame (edit mode, `G` key)."""
         self._guides_visible = visible
@@ -186,7 +191,7 @@ class PreviewArea(QWidget):
         pixmap = self._base_pixmap
         # IMPOSSIBLE: no frame applied — nothing drawn.
         if self._frame is not None and self._frame.level != IMPOSSIBLE:
-            pixmap = _draw_overlay(pixmap, self._frame, guides_visible=self._guides_visible)
+            pixmap = draw_frame_overlay(pixmap, self._frame, guides_visible=self._guides_visible)
         self._pixmap = pixmap
         self._rescale()
 
@@ -285,6 +290,13 @@ class PreviewArea(QWidget):
             constrain_axis=bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier),
             bounds=(self._pixmap.width(), self._pixmap.height()),
         )
+        if self._square:
+            new_frame = _square_frame(
+                self._drag_start_frame,
+                self._drag_zone,
+                new_frame,
+                (self._pixmap.width(), self._pixmap.height()),
+            )
         self._frame = new_frame
         self._compose()
         self.frame_dragged.emit(new_frame)
@@ -452,7 +464,37 @@ def _drag_frame(
     return replace(start_frame, x=x, y=y, width=width, height=height)
 
 
-def _draw_overlay(pixmap: QPixmap, frame: FrameResult, *, guides_visible: bool = False) -> QPixmap:
+def _square_frame(
+    start: FrameResult, zone: str, dragged: FrameResult, bounds: tuple[float, float]
+) -> FrameResult:
+    """`dragged` made square and kept inside the image, holding still the side or
+    corner opposite the one the operator drags (the frame is not rotated)."""
+    width, height = bounds
+    if zone == "move":
+        side = start.width
+        x, y = dragged.x, dragged.y
+    else:
+        # A corner follows the axis that moved most; an edge, its own axis.
+        if len(zone) == 2:
+            change_w, change_h = dragged.width - start.width, dragged.height - start.height
+            side = dragged.width if abs(change_w) >= abs(change_h) else dragged.height
+        else:
+            side = dragged.width if zone in ("e", "w") else dragged.height
+        x = start.x + start.width - side if "w" in zone else start.x
+        y = start.y + start.height - side if "n" in zone else start.y
+        if zone in ("e", "w"):
+            y = start.y + (start.height - side) / 2
+        elif zone in ("n", "s"):
+            x = start.x + (start.width - side) / 2
+    side = max(_MIN_FRAME_SIZE_PX, min(side, width, height))
+    x = max(0, min(x, width - side))
+    y = max(0, min(y, height - side))
+    return replace(dragged, x=x, y=y, width=side, height=side)
+
+
+def draw_frame_overlay(
+    pixmap: QPixmap, frame: FrameResult, *, guides_visible: bool = False
+) -> QPixmap:
     result = QPixmap(pixmap)
     painter = QPainter(result)
     width = max(2, round(pixmap.width() * 0.003))

@@ -72,7 +72,6 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QLabel,
     QLineEdit,
-    QListWidget,
     QListWidgetItem,
     QMessageBox,
     QPushButton,
@@ -88,6 +87,7 @@ from scanassistant.core.session import CaptureSession
 from scanassistant.gui.widgets.histogram_widget import HistogramWidget
 from scanassistant.gui.widgets.preview_area import PreviewArea
 from scanassistant.gui.widgets.print_calibration_panel import AutoValues, PrintCalibrationPanel
+from scanassistant.gui.widgets.thumbnail_grid import make_thumbnail_grid
 from scanassistant.i18n import t
 from scanassistant.imaging import print_engine
 from scanassistant.imaging.decoders import default_decoder
@@ -364,14 +364,9 @@ class PositiveReviewScreen(QWidget):
         # Ctrl+click/Shift+click; Ctrl+A ("select all of the current
         # filter") is wired explicitly in `keyPressEvent`, since Qt's
         # built-in Ctrl+A only fires when the view itself has focus.
-        self.list_widget = QListWidget()
-        self.list_widget.setViewMode(QListWidget.ViewMode.IconMode)
-        self.list_widget.setIconSize(QSize(_THUMBNAIL_SIZE, _THUMBNAIL_SIZE))
-        self.list_widget.setGridSize(_GRID_CELL)
-        self.list_widget.setResizeMode(QListWidget.ResizeMode.Adjust)
-        self.list_widget.setMovement(QListWidget.Movement.Static)
-        self.list_widget.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-        self.list_widget.setWordWrap(True)
+        self.list_widget = make_thumbnail_grid(
+            _THUMBNAIL_SIZE, _GRID_CELL, QAbstractItemView.SelectionMode.ExtendedSelection
+        )
         self.list_widget.currentItemChanged.connect(self._on_current_item_changed)
         # `QAbstractItemView`'s own key handling grabs arrow keys for grid
         # navigation whenever the list has focus (the normal state after a

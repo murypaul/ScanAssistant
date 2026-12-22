@@ -187,6 +187,7 @@ class AssemblyConfig(Persisted):
     enabled: bool = False
     template: str = DEFAULT_ASSEMBLY_TEMPLATE
     quality: int = 90  # JPEG quality of the assembled view
+    blend_seam: bool = True  # even out the background where the two faces meet
 
 
 @dataclass
@@ -450,6 +451,7 @@ def _validate_master(self: Campaign) -> None:
         raise InvalidCampaignError("master.coin_margin_pct", "must be within [0, 50]")
     assembly = master.assembly
     _require_type("master.assembly.enabled", assembly.enabled, bool)
+    _require_type("master.assembly.blend_seam", assembly.blend_seam, bool)
     _require_type("master.assembly.quality", assembly.quality, int)
     if not 50 <= assembly.quality <= 100:
         raise InvalidCampaignError("master.assembly.quality", "must be within [50, 100]")
