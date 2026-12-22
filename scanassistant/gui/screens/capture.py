@@ -1543,13 +1543,39 @@ class CaptureScreen(QWidget):
                     # Qt swallows an exception at the slot boundary: keep the previous frame,
                     # journal it and say so, rather than leave the image without a frame.
                     get_logger().exception("centering on the coin failed on %s", name)
-                    proposal, events = session.apply_master_detection(
-                        name, size, None, failure=f"{type(exc).__name__}: {exc}", trigger=trigger
-                    )
+                    message = f"{type(exc).__name__}: {exc}"
+                    try:
+                        proposal, events = session.apply_master_detection(
+                            name, size, None, failure=message, trigger=trigger
+                        )
+                    except IllegalTransitionError:
+                        raise
+                    except Exception as fallback_exc:
+                        # Not even the previous frame could be applied: the shot goes on
+                        # with the frame in place, and the operator is told.
+                        get_logger().exception("keeping the previous frame failed on %s", name)
+                        self._journal_frame_failure(name, message, fallback_exc)
+                        self._set_status(t("capture.status_frame_failed", error=message))
         self._dispatch(events)
         self._show_session_frame(name, level="reused" if proposal is None else proposal.action)
         if proposal is not None and not proposal.centered and session.campaign.master.auto_center:
             self._set_status(t("capture.status_coin_not_found", reason=proposal.reason))
+
+    def _journal_frame_failure(self, name: str, first: str, second: Exception) -> None:
+        """JSONL trace of a frame that could not be applied (the technical log has the trace)."""
+        if self.session is None:
+            return
+        try:
+            self.session.journal.log(
+                "FRAMING",
+                "center_failed",
+                image=name,
+                level="error",
+                details={"first": first, "then": f"{type(second).__name__}: {second}"},
+                result="error",
+            )
+        except Exception:
+            get_logger().exception("journaling the frame failure of %s failed", name)
 
     def _show_session_frame(self, name: str, *, level: str) -> None:
         """Shows the frame the session holds for `name` (it may have squared or bounded it)."""

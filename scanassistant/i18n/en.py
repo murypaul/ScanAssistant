@@ -103,8 +103,18 @@ STRINGS: dict[str, str] = {
     "statistics.recenter_cancelled": (
         "Recentering cancelled after {done} of {total}. Images already done keep their new frame."
     ),
-    "statistics.recenter_refused_capture": "Pause the capture and finish the image first.",
-    "statistics.recenter_refused_exports": "Wait for the exports in progress to finish.",
+    "recenter.refused.not_master": "Recentering only applies to coin (master) campaigns.",
+    "recenter.refused.capture_active": "Pause the capture and finish the image first.",
+    "recenter.refused.exports_pending": "Wait for the exports in progress to finish.",
+    "recenter.refused.other": "Recentering not possible now ({reason}).",
+    "statistics.recenter_failed_list": " ({names}; see the journal)",
+    "statistics.recenter_more": " and {count} more",
+    "capture.status_frame_failed": "Frame not applied ({error}): adjust it by hand",
+    "capture.blocked_recentering": (
+        "Recentering in progress: wait for it to end, or cancel it in Statistics."
+    ),
+    "cli.recenter_view_failed": "view failed",
+    "cli.recenter_margin_refused": "Margin refused: {error}",
     "statistics.recenter_failed": "Recentering failed: {error}",
     "statistics.regeneration_complete": "Regeneration complete.",
     "statistics.regeneration_stopped_with_gaps_left": (

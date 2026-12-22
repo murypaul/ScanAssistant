@@ -39,7 +39,7 @@ from scanassistant.core.recenter import (
     store_coin_margin,
 )
 from scanassistant.core.session import CaptureSession, SessionEvent
-from scanassistant.i18n import t
+from scanassistant.i18n import recenter_refusal, t
 from scanassistant.imaging.decoders import default_decoder
 from scanassistant.journal import techlog
 from scanassistant.journal.journal import Journal
@@ -249,7 +249,11 @@ def _run_recenter(args: argparse.Namespace) -> int:
         try:
             check_can_recenter(session)
             if args.margin_pct is not None:
-                store_coin_margin(session, args.margin_pct)
+                try:
+                    store_coin_margin(session, args.margin_pct)
+                except ValueError as exc:
+                    print(t("cli.recenter_margin_refused", error=str(exc)))
+                    return 1
             report = recenter_campaign(
                 session,
                 decoder,
@@ -259,7 +263,7 @@ def _run_recenter(args: argparse.Namespace) -> int:
                 ),
             )
         except RecenterRefused as exc:
-            print(t("cli.recenter_refused", reason=exc.reason))
+            print(t("cli.recenter_refused", reason=recenter_refusal(exc.reason)))
             return 1
         print(
             t(
@@ -284,7 +288,9 @@ def _run_recenter(args: argparse.Namespace) -> int:
                     )
                 )
         for idno in report.assembly_failures:
-            print(t("cli.recenter_listed", status="view failed", name=idno, reason=""))
+            print(
+                t("cli.recenter_listed", status=t("cli.recenter_view_failed"), name=idno, reason="")
+            )
         return 1 if report.count("failed") or report.assembly_failures else 0
     finally:
         lock.release()

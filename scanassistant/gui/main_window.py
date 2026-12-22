@@ -982,6 +982,13 @@ class MainWindow(QMainWindow):
     )
 
     def _on_start_capture(self) -> None:
+        if self.statistics_screen.is_recentering():
+            # The recentering rewrites exports and the journal: no capture meanwhile.
+            # Same path as the other entry conditions: no capture is running yet.
+            QMessageBox.warning(
+                self, t("capture.cannot_start_title"), t("capture.blocked_recentering")
+            )
+            return
         campaign = self.project_screen.campaign
         state = self.project_screen.state
         inventory = self.project_screen.inventory

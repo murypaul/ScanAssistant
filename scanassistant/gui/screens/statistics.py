@@ -32,7 +32,7 @@ from scanassistant.core.recovery import read_journal_entries
 from scanassistant.core.session import CaptureSession
 from scanassistant.gui.recenter_worker import RecenterWorker
 from scanassistant.gui.widgets.pin_checkbox import make_pin_checkbox
-from scanassistant.i18n import t
+from scanassistant.i18n import recenter_refusal, t
 from scanassistant.imaging.decoders import default_decoder
 from scanassistant.project.campaign import MODE_MASTER
 from scanassistant.project.inventory import STATUS_COLUMN
@@ -47,13 +47,14 @@ _REGEN_POLL_INTERVAL_MS = 500
 
 
 def _failed_names(report: RecenterReport, limit: int = 4) -> str:
-    """` (A, B, C and 2 more)` for the images that failed, empty when none."""
+    """` (A, B, C; see the journal)` for the images that failed, empty when none."""
     names = [o.name for o in report.outcomes if o.status == "failed"]
     if not names:
         return ""
     shown = ", ".join(names[:limit])
-    more = f" and {len(names) - limit} more" if len(names) > limit else ""
-    return f" ({shown}{more}; see the journal)"
+    if len(names) > limit:
+        shown += t("statistics.recenter_more", count=len(names) - limit)
+    return t("statistics.recenter_failed_list", names=shown)
 
 
 class StatisticsScreen(QWidget):
@@ -272,6 +273,10 @@ class StatisticsScreen(QWidget):
 
     # --- recentering (master) ----------------------------------------------------
 
+    def is_recentering(self) -> bool:
+        """True while a recentering runs: a capture must not start meanwhile."""
+        return self._recenter_worker is not None
+
     def _on_recenter(self) -> None:
         session = self._session
         if session is None or self._recenter_worker is not None:
@@ -336,11 +341,7 @@ class StatisticsScreen(QWidget):
             )
 
     def _on_recenter_refused(self, reason: str) -> None:
-        key = {
-            "capture_active": "statistics.recenter_refused_capture",
-            "exports_pending": "statistics.recenter_refused_exports",
-        }.get(reason)
-        self.status_label.setText(t(key) if key else t("statistics.recenter_failed", error=reason))
+        self.status_label.setText(recenter_refusal(reason))
 
     def _on_recenter_failed(self, error: str) -> None:
         self.status_label.setText(t("statistics.recenter_failed", error=error))
