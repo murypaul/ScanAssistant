@@ -268,7 +268,7 @@ class MainWindow(QMainWindow):
         self.positive_review_screen.closed.connect(self._show_project)
         self.check_frames_screen = CheckFramesScreen(self._shortcuts)
         self.check_frames_screen.closed.connect(self._show_project)
-        self.statistics_screen.busy_reason = self._frames_busy_reason
+        self.statistics_screen.busy_reason = self._rewrite_busy_reason
 
         self._stack = QStackedWidget()
         self._stack.addWidget(self.home_screen)
@@ -839,6 +839,12 @@ class MainWindow(QMainWindow):
             return t("copy.blocked_capture")
         if self.statistics_screen.is_recentering():
             return t("copy.blocked_recentering")
+        # The frame check rewrites files as soon as an image is left: not while it is open.
+        if (
+            self.check_frames_screen.is_regenerating()
+            or self._stack.currentWidget() is self.check_frames_screen
+        ):
+            return t("copy.blocked_check_frames")
         return None
 
     def _save_copy_choices(self, destination: str, groups: list[str]) -> None:
@@ -869,15 +875,23 @@ class MainWindow(QMainWindow):
     # --- check frames (master) ------------------------------------------------
 
     def _frames_busy_reason(self) -> str:
-        """Why nothing may rewrite files now, `""` when it may."""
+        """Why nothing else may work on the files while the frame check redoes some."""
         return t("check_frames.busy") if self.check_frames_screen.is_regenerating() else ""
+
+    def _rewrite_busy_reason(self) -> str:
+        """Why no file of the campaign may be rewritten now, `""` when it may."""
+        if self.campaign_copy_screen.is_copying():
+            return t("copy.blocked_rewrite")
+        return self._frames_busy_reason()
 
     def _on_open_check_frames(self) -> None:
         session = self.capture_screen.session or self._build_offline_session()
         if session is None:
             return
         reason = ""
-        if self.statistics_screen.is_recentering():
+        if self.campaign_copy_screen.is_copying():
+            reason = "copying"
+        elif self.statistics_screen.is_recentering():
             reason = "recentering"
         elif not self.check_frames_screen.is_regenerating():
             session.collect_export_progress()
@@ -1114,7 +1128,7 @@ class MainWindow(QMainWindow):
         session = self.capture_screen.session or self._build_offline_session()
         if session is None:
             return
-        if reason := self._frames_busy_reason():
+        if reason := self._rewrite_busy_reason():
             QMessageBox.warning(self, t("project.redo_image_title"), reason)
             return
         try:

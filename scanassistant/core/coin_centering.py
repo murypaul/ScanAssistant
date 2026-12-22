@@ -11,6 +11,7 @@ image; no dependency on PySide6.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 
 from scanassistant.core.square_frame import ImageSize, centered_square, clamp_square
@@ -28,6 +29,10 @@ FLOOR_MARGIN_PCT = 5.0
 # At the shot, a side is not tightened by less than this share: the earlier faces
 # of the number would be redone for a few pixels.
 SHRINK_TOLERANCE = 0.005
+# A side chosen by hand is raised for a coin it would cut by more than this share
+# (detection noise), to the coin's diameter plus a hair.
+_GRAZE_SHARE = 0.005
+_WHOLE_COIN_SLACK = 1.01
 
 Coin = tuple[CoinDetection, ImageSize]  # a confident detection and its image
 
@@ -82,6 +87,32 @@ def tightened_side(side: int, coins: list[Coin], margin_pct: float) -> int:
     largest = max(detection.diameter for detection, _ in coins)
     floor = round(largest * (1 + 2 * min(margin_pct, FLOOR_MARGIN_PCT) / 100))
     return max(fit, min(floor, side))
+
+
+def side_holding(side: int, coins: list[Coin]) -> int:
+    """`side`, or the smallest larger one that holds every coin entirely."""
+    needed = side
+    for detection, size in coins:
+        short = min(size)
+        if side < min(detection.diameter, short) * (1 - _GRAZE_SHARE):
+            needed = max(needed, min(math.ceil(detection.diameter * _WHOLE_COIN_SLACK), short))
+    return needed
+
+
+def holding_square(
+    square: tuple[int, int, int],
+    side: int,
+    coin: CoinDetection | None,
+    image_size: ImageSize,
+) -> tuple[int, int, int]:
+    """`square` brought to `side` around its centre, moved no further than it takes
+    to hold the whole coin."""
+    x, y, side = resized_square(square, side, image_size)
+    if coin is not None and coin.confident and side >= coin.diameter:
+        radius = coin.diameter / 2
+        x = min(max(x, math.ceil(coin.cx + radius - side)), math.floor(coin.cx - radius))
+        y = min(max(y, math.ceil(coin.cy + radius - side)), math.floor(coin.cy - radius))
+    return clamp_square(x, y, side, image_size)
 
 
 def vertical_offsets(coins: list[Coin], side: int) -> list[float]:

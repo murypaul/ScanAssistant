@@ -30,13 +30,15 @@ from scanassistant.core.assembly import (
 from scanassistant.core.coin_centering import (
     CenteringProposal,
     coin_margin_px,
+    holding_square,
     measured_side,
     propose_square,
+    side_holding,
     tightened_side,
     vertical_offsets,
 )
 from scanassistant.core.completeness import raw_exists
-from scanassistant.core.frame_marks import marks_of
+from scanassistant.core.frame_marks import coin_of, marks_of
 from scanassistant.core.queue import (
     EXPORT_TASK_KINDS,
     ExportContext,
@@ -99,6 +101,7 @@ class NumberOutcome:
     limited_to_image: bool = False
     faces: list[str] = field(default_factory=list)
     chosen_by_operator: bool = False  # the side of a face placed in the frame check
+    coin_fit: bool = False  # that side was raised to keep a coin whole
 
 
 @dataclass
@@ -207,7 +210,7 @@ def recenter_campaign(
         for face in faces:
             try:
                 if face.corrected:
-                    outcome = _keep_corrected(session, face)
+                    outcome = _keep_corrected(session, face, number, entries, decoder)
                 else:
                     offset = offsets.get(face.name)
                     outcome = _recenter_face(session, face, number, margin, force, offset)
@@ -299,9 +302,10 @@ def _number_side(key: str, faces: list[_Face], margin_pct: float) -> NumberOutco
     """Side of the number: the one of a face placed by hand, else the largest of its
     faces' coins, or none when no coin was found."""
     chosen = [face.context.width for face in faces if face.corrected]
-    if chosen:
-        return NumberOutcome(key, max(chosen), chosen_by_operator=True)
     coins = _coins(faces)
+    if chosen:
+        side = side_holding(max(chosen), [(coin, size) for _, coin, size in coins])
+        return NumberOutcome(key, side, chosen_by_operator=True, coin_fit=side > max(chosen))
     if not coins:
         return NumberOutcome(key, None)
     sides = [measured_side(coin, margin_pct, size) for _, coin, size in coins]
@@ -358,8 +362,11 @@ def _recenter_face(
         offset_y=offset_y,
     )
     outcome = _outcome_of(face, proposal)
+    # One pixel is rounding (a side spread around a centre, then centered again):
+    # not worth rewriting the files.
     same = (
-        (proposal.x, proposal.y) == (context.x, context.y)
+        abs(proposal.x - context.x) <= 1
+        and abs(proposal.y - context.y) <= 1
         and proposal.side == context.width == context.height
         and context.angle_deg == 0.0
     )
@@ -395,6 +402,8 @@ def _recenter_face(
         "before": {"x": context.x, "y": context.y, "side": context.width},
     }
     details.update(proposal.details)
+    if number.coin_fit:
+        details["coin_fit"] = True
     if proposal.reason:
         details["reason"] = proposal.reason
     session.journal.log(
@@ -410,9 +419,18 @@ def _placed_by_operator(entries: list[dict], name: str) -> bool:
     return marks_of(entries_of_image(entries, name)).corrected
 
 
-def _keep_corrected(session: CaptureSession, face: _Face) -> ImageOutcome:
-    """A frame the operator placed in the frame check stays as it is."""
+def _keep_corrected(
+    session: CaptureSession,
+    face: _Face,
+    number: NumberOutcome,
+    entries: list[dict],
+    decoder: RawDecoder,
+) -> ImageOutcome:
+    """A frame the operator placed in the frame check stays as it is, unless the
+    number's side had to be raised to keep the coin of another face whole."""
     context = face.context
+    if number.side_px is not None and number.side_px > context.width:
+        return _enlarge_corrected(session, face, number.side_px, entries, decoder)
     session.journal.log(
         "FRAMING",
         "recenter_kept",
@@ -420,6 +438,49 @@ def _keep_corrected(session: CaptureSession, face: _Face) -> ImageOutcome:
         details={"reason": "corrected_by_operator", "x": context.x, "y": context.y},
     )
     return ImageOutcome(face.name, "corrected", side_px=context.width)
+
+
+def _enlarge_corrected(
+    session: CaptureSession, face: _Face, side: int, entries: list[dict], decoder: RawDecoder
+) -> ImageOutcome:
+    context = face.context
+    preview = extract_preview(
+        context.raw_path, decoder, user_wb=session.campaign.imaging.white_balance
+    )
+    x, y, side = holding_square(
+        (context.x, context.y, context.width),
+        side,
+        coin_of(entries_of_image(entries, face.name)),
+        preview.reference_size,
+    )
+    new_context = replace(context, x=x, y=y, width=side, height=side, angle_deg=0.0)
+    failure = regenerate_exports(session, face.name, new_context)
+    if failure:
+        return ImageOutcome(face.name, "failed", reason=failure)
+    session.journal.log(
+        "FRAMING",
+        "resized",
+        image=face.name,
+        details={
+            "x": x,
+            "y": y,
+            "width": side,
+            "height": side,
+            "angle_deg": 0.0,
+            "confidence": 1.0,
+            "side_px": side,
+            "before": {"x": context.x, "y": context.y, "side": context.width},
+            "reason": "number_side_raised",
+            "coin_fit": True,
+        },
+    )
+    return ImageOutcome(
+        face.name,
+        "resized",
+        side_px=side,
+        square=(x, y, side),
+        image_size=preview.reference_size,
+    )
 
 
 def _failed(session: CaptureSession, name: str, stage: str, exc: Exception) -> ImageOutcome:

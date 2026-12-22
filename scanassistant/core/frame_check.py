@@ -15,13 +15,14 @@ from dataclasses import dataclass, replace
 from scanassistant.core.coin_centering import (
     coin_margin_px,
     coin_square,
+    holding_square,
     measured_side,
-    resized_square,
+    side_holding,
     tightened_side,
     vertical_offsets,
 )
 from scanassistant.core.completeness import raw_exists
-from scanassistant.core.frame_marks import CORRECTED, CORRECTION_STARTED, marks_of
+from scanassistant.core.frame_marks import CONFIRMED, CORRECTED, CORRECTION_STARTED, marks_of
 from scanassistant.core.queue import ExportContext, ExportRunner
 from scanassistant.core.recenter import image_groups, rebuild_assembly, regenerate_exports
 from scanassistant.core.recovery import (
@@ -51,6 +52,7 @@ INTERRUPTED = "interrupted"
 FAILED = "failed"
 NO_FRAME = "no_frame"
 NO_RAW = "no_raw"
+ENLARGED = "enlarged"
 
 
 @dataclass
@@ -62,6 +64,8 @@ class FrameRecord:
     interrupted: bool = False
     chart: bool = False  # a colour chart: no coin to look for
     problem: str = ""  # NO_FRAME | NO_RAW
+    confirmed: bool = False  # found right by the operator since its frame last changed
+    enlarged: bool = False  # its size chosen by hand was raised to keep a coin whole
 
     @property
     def square(self) -> Square | None:
@@ -74,6 +78,7 @@ class Correction:
     name: str
     square: Square
     mark: bool  # journaled as placed by the operator (kept by a recentering)
+    coin_fit: bool = False  # the size asked for was raised to keep a coin whole
 
 
 @dataclass(frozen=True)
@@ -109,6 +114,7 @@ def load_records(session: CaptureSession) -> list[FrameRecord]:
                 record.problem = "" if record.context is not None else NO_FRAME
             marks = marks_of(entries_of_image(entries, name))
             record.corrected, record.interrupted = marks.corrected, marks.interrupted
+            record.confirmed, record.enlarged = marks.confirmed, marks.enlarged
         except Exception:  # one unreadable image never hides the others
             get_logger().exception("frame check: reading the frame of %s failed", name)
             record.context, record.problem = None, NO_FRAME
@@ -149,10 +155,11 @@ def automatic_square(
 ) -> Square:
     """The square the coin gets automatically: the side of its number (the largest of
     its faces' coins plus the margin, tightened so that each can be centered), or
-    `chosen_side` when another face of the number was placed by hand."""
+    `chosen_side` when another face of the number was placed by hand, raised if a
+    coin would not be whole in it."""
     coins = [(found, image_size) for found in (detection, *other_faces)]
     if chosen_side is not None:
-        side = chosen_side
+        side = side_holding(chosen_side, coins)
     else:
         wanted = max(measured_side(found, margin_pct, image_size)[0] for found, _ in coins)
         side = tightened_side(wanted, coins, margin_pct)
@@ -168,21 +175,46 @@ def plan_corrections(
     image_sizes: Mapping[str, tuple[int, int]],
     *,
     mark: bool,
+    coins: Mapping[str, CoinDetection] | None = None,
 ) -> list[Correction]:
     """What giving `name` the frame `square` rewrites: the image, and the other faces
     of its number whose side differs (same centre). `squares` holds the frames as they
-    are meant to be, pending corrections included."""
+    are meant to be, pending corrections included. A new side too small for the coin
+    of another face (`coins`) is raised for all the faces; the edited image's own coin
+    does not bind the operator, who may be correcting a wrong detection."""
     edited = next(record for record in records if record.name == name)
     size = image_sizes[name]
-    plan = [Correction(name, clamp_square(*square, size), mark)]
-    side = plan[0].square[2]
+    found = {
+        record.name: coin
+        for record in records
+        if record.number == edited.number
+        and record.name != name
+        and (coin := (coins or {}).get(record.name)) is not None
+        and coin.confident
+    }
+    first = clamp_square(*square, size)
+    side = first[2]
+    before = squares.get(name)
+    if before is None or before[2] != side:  # a move alone leaves the sizes as they are
+        side = side_holding(
+            side, [(coin, image_sizes.get(face, size)) for face, coin in found.items()]
+        )
+    raised = side > first[2]
+    if raised:  # same centre, moved only to hold its own coin
+        own = (coins or {}).get(name)
+        first = holding_square(first, side, own, size)
+    plan = [Correction(name, first, mark, raised and mark)]
     for record in records:
         current = squares.get(record.name)
         if record.name == name or record.number != edited.number or current is None:
             continue
         if current[2] != side:
-            resized = resized_square(current, side, image_sizes.get(record.name, size))
-            plan.append(Correction(record.name, resized, record.corrected))
+            resized = holding_square(
+                current, side, found.get(record.name), image_sizes.get(record.name, size)
+            )
+            plan.append(
+                Correction(record.name, resized, record.corrected, raised and record.corrected)
+            )
     return plan
 
 
@@ -259,9 +291,22 @@ def _apply_one(session: CaptureSession, runner: ExportRunner, correction: Correc
     }
     if not correction.mark:
         details["reason"] = "number_side_corrected"
+    if correction.coin_fit:
+        details["coin_fit"] = True
     session.journal.log(
         "FRAMING", CORRECTED if correction.mark else "resized", image=name, details=details
     )
+    return ""
+
+
+def confirm_frame(session: CaptureSession, name: str) -> str:
+    """Records that the operator found the frame of `name` right: nothing is rewritten.
+    Returns why it could not be recorded, `""` when it was."""
+    try:
+        session.journal.log("FRAMING", CONFIRMED, image=name)
+    except Exception as exc:
+        get_logger().exception("frame check: confirming %s failed", name)
+        return f"{type(exc).__name__}: {exc}"
     return ""
 
 

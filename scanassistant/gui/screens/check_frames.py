@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
 )
 
 from scanassistant.core.frame_check import (
+    ENLARGED,
     FAILED,
     INTERRUPTED,
     SIZES,
@@ -38,6 +39,7 @@ from scanassistant.core.frame_check import (
     Square,
     apply_corrections,
     automatic_square,
+    confirm_frame,
     frame_doubts,
     load_records,
     plan_corrections,
@@ -217,11 +219,13 @@ class CheckFramesScreen(QWidget):
         self.next_button = QPushButton(t("check_frames.next_button"))
         self.center_button = QPushButton()
         self.undo_button = QPushButton(t("check_frames.undo_button"))
+        self.confirm_button = QPushButton(t("check_frames.confirm_button"))
         self.grid_button = QPushButton(t("check_frames.grid_button"))
         self.previous_button.clicked.connect(lambda: self._step(-1))
         self.next_button.clicked.connect(lambda: self._step(1))
         self.center_button.clicked.connect(self.center_on_coin)
         self.undo_button.clicked.connect(self.undo_changes)
+        self.confirm_button.clicked.connect(self.confirm_current)
         self.grid_button.clicked.connect(self.show_grid)
         buttons = QHBoxLayout()
         buttons.addWidget(self.previous_button)
@@ -229,6 +233,7 @@ class CheckFramesScreen(QWidget):
         buttons.addSpacing(24)
         buttons.addWidget(self.center_button)
         buttons.addWidget(self.undo_button)
+        buttons.addWidget(self.confirm_button)
         buttons.addStretch(1)
         buttons.addWidget(self.grid_button)
         for button in (
@@ -236,6 +241,7 @@ class CheckFramesScreen(QWidget):
             self.next_button,
             self.center_button,
             self.undo_button,
+            self.confirm_button,
             self.grid_button,
         ):
             button.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # the keys stay with the screen
@@ -361,6 +367,10 @@ class CheckFramesScreen(QWidget):
             doubts.append(FAILED)
         elif record.interrupted:
             doubts.append(INTERRUPTED)
+        if record.confirmed:
+            return doubts  # the operator looked at it: only unwritten files remain
+        if record.enlarged:
+            doubts.append(ENLARGED)
         image = self._images.get(name)
         if image is not None and not record.chart:
             doubts += frame_doubts(
@@ -381,7 +391,10 @@ class CheckFramesScreen(QWidget):
         doubts = self._doubts(name)
         if doubts:
             return ", ".join(t(f"check_frames.doubt.{code}") for code in doubts)
-        return t("check_frames.corrected") if self._records[name].corrected else ""
+        record = self._records[name]
+        if record.corrected:
+            return t("check_frames.corrected")
+        return t("check_frames.confirmed") if record.confirmed else ""
 
     def _refresh_item(self, name: str) -> None:
         item = self._items.get(name)
@@ -527,6 +540,7 @@ class CheckFramesScreen(QWidget):
         note = t("check_frames.changed") if changed else self._status_text(name)
         self.note_label.setText(self._message or note)
         self.undo_button.setEnabled(changed)
+        self.confirm_button.setEnabled(self.is_ready() and (changed or self._confirmable(name)))
         self.center_button.setEnabled(self.is_ready() and not self._records[name].chart)
         self.previous_button.setEnabled(position > 1)
         self.next_button.setEnabled(position < len(self._sequence))
@@ -639,6 +653,39 @@ class CheckFramesScreen(QWidget):
         )
         self._update_edit_view()
 
+    def _confirmable(self, name: str) -> bool:
+        """Doubtful for its frame only: files still to redo cannot be waved through."""
+        doubts = self._doubts(name)
+        return (
+            bool(doubts)
+            and not self._pending.get(name)
+            and FAILED not in doubts
+            and INTERRUPTED not in doubts
+        )
+
+    def confirm_current(self) -> None:
+        """ "Frame is right": the image leaves the ones to check, nothing is rewritten,
+        and the next one is shown. A frame just changed is applied as on leaving."""
+        name = self._editing
+        if not self.is_ready() or name is None or self._session is None:
+            return
+        if self._edit_square == self._squares[name]:
+            if not self._confirmable(name):
+                return
+            error = confirm_frame(self._session, name)
+            if error:
+                self._message = t("check_frames.confirm_failed", error=error)
+                self._update_edit_labels()
+                return
+            record = self._records[name]
+            record.confirmed, record.enlarged = True, False
+            self._refresh_item(name)
+            self._apply_filter()
+        if name in self._sequence and self._sequence.index(name) + 1 < len(self._sequence):
+            self._step(1)
+        else:
+            self.show_grid()
+
     def undo_changes(self) -> None:
         if self._editing is None:
             return
@@ -664,10 +711,13 @@ class CheckFramesScreen(QWidget):
             self._edit_square,
             sizes,
             mark=changed or record.corrected,
+            coins=self._coins(name),
         )
         for correction in plan:
-            self._squares[correction.name] = correction.square
             other = self._records[correction.name]
+            if correction.square != self._squares.get(correction.name):
+                other.confirmed, other.enlarged = False, correction.coin_fit
+            self._squares[correction.name] = correction.square
             other.corrected, other.interrupted = correction.mark, False
             self._failed.discard(correction.name)
             self._pending[correction.name] = self._pending.get(correction.name, 0) + 1
@@ -675,6 +725,12 @@ class CheckFramesScreen(QWidget):
         self._start_next()
         for correction in plan:
             self._refresh_item(correction.name)
+
+    def _coins(self, name: str) -> dict[str, CoinDetection]:
+        """The coins found so far; the one of the image open large, from its view."""
+        coins = {other: image.detection for other, image in self._images.items()}
+        coins[name] = self._previews[name].detection
+        return coins
 
     def _start_next(self) -> None:
         if self._applier is not None or not self._jobs:
@@ -765,6 +821,8 @@ class CheckFramesScreen(QWidget):
             self._step(-1)
         elif matches(event, self._shortcuts[CAPTURE]["recompute_frame"]):
             self.center_on_coin()
+        elif key == Qt.Key.Key_O:
+            self.confirm_current()
         else:
             super().keyPressEvent(event)
 

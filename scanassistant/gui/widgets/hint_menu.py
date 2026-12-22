@@ -48,7 +48,8 @@ class HintMenu(QMenu):
             option.text = label
             painter.fillRect(rect, surface)
             self.style().drawControl(QStyle.ControlElement.CE_MenuItem, option, painter, self)
-            painter.setPen(muted)
+            # An unavailable entry is greyed as a whole, its key included.
+            painter.setPen(muted if action.isEnabled() else muted.darker(150))
             painter.setFont(option.font)
             painter.drawText(
                 rect.adjusted(0, 0, -_HINT_RIGHT_PADDING_PX, 0),

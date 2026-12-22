@@ -30,9 +30,11 @@ from scanassistant.core.coin_centering import (
     SHRINK_TOLERANCE,
     CenteringProposal,
     coin_square,
+    holding_square,
     measured_side,
     propose_square,
     resized_square,
+    side_holding,
     tightened_side,
     vertical_offsets,
 )
@@ -2053,8 +2055,16 @@ class CaptureSession:
         others = self._number_faces(name)
         chosen = [face.context.width for face in others if face.marks.corrected]
         measured = measured_side(coin, margin, image_size)[0]
+        forced = False
         if chosen:
-            side = max(chosen)
+            coins = [(coin, image_size)]
+            coins += [
+                (f.coin, image_size)
+                for f in others
+                if not f.marks.corrected and f.coin and f.coin.confident
+            ]
+            side = side_holding(max(chosen), coins)
+            forced = side > max(chosen)
         else:
             raised = group_side is None or measured > group_side * (1 + GROWTH_TOLERANCE)
             side = measured if raised else group_side
@@ -2076,6 +2086,8 @@ class CaptureSession:
         )
         if group_side is not None and side > group_side:
             proposal = replace(proposal, raises_group_side=True)
+        if forced:
+            proposal = replace(proposal, details={**proposal.details, "coin_fit": True})
         return proposal
 
     @staticmethod
@@ -2103,7 +2115,8 @@ class CaptureSession:
         self, name: str, image_size: tuple[int, int], coin: CoinDetection, side: int
     ) -> list[_FaceFrame]:
         """What the number's earlier faces become when `name` gets the side `side`: a
-        face moved by hand keeps its centre, one placed in the frame check is left alone."""
+        face moved by hand keeps its centre, one placed in the frame check is left alone
+        unless `side` had to be raised above its own to keep a coin whole."""
         others = self._number_faces(name)
         following = self._following(others)
         offsets = self._face_offsets(coin, others, side, image_size)[1:]
@@ -2111,9 +2124,12 @@ class CaptureSession:
         slack = max(1, round(side * SHRINK_TOLERANCE))
         targets = []
         for face in others:
-            if face.marks.corrected:
-                continue
             current = (face.context.x, face.context.y, face.context.width)
+            if face.marks.corrected:
+                if current[2] < side:
+                    square = holding_square(current, side, face.coin, image_size)
+                    targets.append(replace(face, square=square))
+                continue
             if face.name in placed:
                 square = coin_square(face.coin, side, image_size, placed[face.name])
             elif current[2] != side:
@@ -2227,6 +2243,8 @@ class CaptureSession:
                         "before": {"x": context.x, "y": context.y, "side": context.width},
                         "reason": "number_side_raised" if raised else "number_side_reduced",
                         "caused_by": name,
+                        # Placed by hand and raised nevertheless: to be looked at.
+                        **({"coin_fit": True} if face.marks.corrected else {}),
                     },
                 )
                 framed = replace(context, x=x, y=y, width=side, height=side, angle_deg=0.0)

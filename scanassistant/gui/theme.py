@@ -19,6 +19,7 @@ BORDER_STRONG = "#8f8168"  # QLineEdit/QComboBox/QSpinBox/QPushButton borders:
 # checked at 3.5:1+ against SURFACE, BORDER alone measures under 2:1 there.
 TEXT_PRIMARY = "#ece7df"
 TEXT_SECONDARY = "#998d7d"  # checked at 4.5:1+ against BACKGROUND and SURFACE
+TEXT_DISABLED = "#655d52"  # unavailable menu entries: well under the secondary text
 ACCENT = "#5f9bd6"  # focus/selection/primary actions — deliberately not a
 # status color: ACCENT_OK must mean "reliable framing", nothing else.
 ACCENT_OK = "#7cc47f"
@@ -100,6 +101,7 @@ def _build_qss(brightness: str) -> str:
     border_strong = _scaled(BORDER_STRONG, brightness)
     text_primary = _scaled(TEXT_PRIMARY, brightness)
     text_secondary = _scaled(TEXT_SECONDARY, brightness)
+    text_disabled = _scaled(TEXT_DISABLED, brightness)
     warning_bg = _scaled(ACCENT_WARNING_BG, brightness)
     critical_bg = _scaled(ACCENT_CRITICAL_BG, brightness)
     return f"""
@@ -248,6 +250,9 @@ def _build_qss(brightness: str) -> str:
     }}
     QMenu::item:selected {{
         background-color: {border};
+    }}
+    QMenu::item:disabled {{
+        color: {text_disabled};
     }}
     QLabel[role="secondary"] {{
         color: {text_secondary};
