@@ -15,7 +15,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
-from scanassistant.camera.errors import CameraBusyError, CameraIOError, CameraNotFoundError
+from scanassistant.camera.errors import (
+    CameraBusyError,
+    CameraIOError,
+    CameraLinkError,
+    CameraNotFoundError,
+)
 
 
 def is_available() -> bool:
@@ -98,6 +103,16 @@ class CameraBackend(Protocol):
     def camera_present(self) -> bool:
         """Whether the camera is still listed on the USB bus. Cheap, no USB
         traffic, never raises; `True` whenever it cannot tell."""
+        ...
+
+    def camera_addresses(self) -> frozenset[str] | None:
+        """USB numbers of the cameras present, `None` when it cannot tell. A new
+        number means the session opened on the old one is dead."""
+        ...
+
+    def take_link_error(self) -> CameraLinkError | None:
+        """The USB link failure met by the commands sent since the last call, if
+        any, including those a method swallowed."""
         ...
 
     def read_battery_level(self) -> str | None:

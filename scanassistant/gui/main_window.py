@@ -255,6 +255,7 @@ class MainWindow(QMainWindow):
             camera_config=context.config.camera,
             persist_camera_config=lambda: save_config(context.config),
             camera_trace=context.camera_trace,
+            camera_active=False,  # takes the camera when a `simple` capture starts
             highlight_clip_pct=context.config.thresholds.highlight_clip_pct,
         )
         for screen in (self._full_capture_screen, self._simple_capture_screen):
@@ -1213,6 +1214,10 @@ class MainWindow(QMainWindow):
             if campaign.mode == MODE_SIMPLE
             else self._full_capture_screen  # `master` uses the full screen too
         )
+        for screen in (self._full_capture_screen, self._simple_capture_screen):
+            if screen is not self.capture_screen:
+                screen.set_camera_active(False)
+        self.capture_screen.set_camera_active(True)
         self.capture_screen.start(
             campaign=campaign,
             state=state,

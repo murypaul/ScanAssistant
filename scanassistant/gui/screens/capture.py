@@ -37,6 +37,7 @@ from scanassistant.camera.backend import CameraBackend, LiveViewFrame
 from scanassistant.camera.backend import is_available as _is_camera_available
 from scanassistant.camera.controller import CameraController
 from scanassistant.camera.errors import CODE_CAPTURE_TIMEOUT as _CODE_CAPTURE_TIMEOUT
+from scanassistant.camera.errors import CODE_LIVE_VIEW_FAILED as _CODE_LIVE_VIEW_FAILED
 from scanassistant.camera.errors import CODE_NOT_DETECTED as _CODE_NOT_DETECTED
 from scanassistant.camera.errors import CODE_NOT_RAW_ONLY as _CODE_NOT_RAW_ONLY
 from scanassistant.camera.errors import CODE_USB_BUSY as _CODE_USB_BUSY
@@ -392,6 +393,7 @@ class CaptureScreen(QWidget):
         camera_backend: CameraBackend | None = None,
         persist_camera_config: Callable[[], None] | None = None,
         camera_trace: CameraTrace | None = None,
+        camera_active: bool = True,
         positive_finalize_workers: int = 3,
         highlight_clip_pct: float | None = None,
     ) -> None:
@@ -491,6 +493,9 @@ class CaptureScreen(QWidget):
         self._camera_config = camera_config
         self._persist_camera_config = persist_camera_config
         self._camera_controller: CameraController | None = None
+        # Set when capture mode is left: the next one gets a new camera session.
+        self._renew_camera_session = False
+        self._camera_active = camera_active
         self._release_gvfs_claim: Callable[[], None] | None = None
         self.live_view_widget: LiveViewWidget | None = None
         # Set by `_build_camera` if `camera.enabled` is true but `gphoto2`
@@ -767,11 +772,25 @@ class CaptureScreen(QWidget):
         # booting, plugged in a few seconds later...). `connect()` is a
         # no-op once already connected, so this never fights `start()`'s
         # own call on every capture-session entry.
-        self._camera_controller.connect()
         self._camera_reconnect_timer = QTimer(self)
         self._camera_reconnect_timer.setInterval(_CAMERA_RECONNECT_POLL_MS)
         self._camera_reconnect_timer.timeout.connect(self._camera_controller.connect)
-        self._camera_reconnect_timer.start()
+        if self._camera_active:
+            self._camera_controller.connect()
+            self._camera_reconnect_timer.start()
+
+    def set_camera_active(self, active: bool) -> None:
+        """Only one capture screen at a time holds the camera: a second session
+        could not claim it, and could take it over after a replug."""
+        if self._camera_controller is None or active == self._camera_active:
+            return
+        self._camera_active = active
+        if active:
+            self._camera_controller.connect()
+            self._camera_reconnect_timer.start()
+        else:
+            self._camera_reconnect_timer.stop()
+            self._camera_controller.disconnect()
 
     def set_shortcuts(self, shortcuts: dict[str, dict[str, str]]) -> None:
         """Applies a new shortcut map (Preferences ▸ Shortcuts) without restarting capture."""
@@ -880,7 +899,11 @@ class CaptureScreen(QWidget):
         self._refresh_banner()
         self._refresh_preview_state()
         if self._camera_controller is not None:
-            self._camera_controller.connect()
+            if self._renew_camera_session:
+                self._renew_camera_session = False
+                self._camera_controller.reconnect()
+            else:
+                self._camera_controller.connect()
 
         interval_ms = max(
             _MIN_PUMP_INTERVAL_MS,
@@ -920,6 +943,7 @@ class CaptureScreen(QWidget):
             # (back to the project screen, then capture again), unlike
             # `finish_shutdown()`.
             self._camera_controller.stop_live_view()
+            self._renew_camera_session = True
             if self.live_view_widget is not None:
                 self.live_view_widget.set_live(False)
 
@@ -2149,13 +2173,14 @@ class CaptureScreen(QWidget):
         """Capture ▸ Release camera from file manager. The file manager's
         own auto-mount (Nemo/gvfs) claims a PTP-mode camera the instant
         it's plugged in, which is what usually makes the camera read as
-        "not detected" here — this releases that claim and retries
-        connecting. A no-op if tethered capture isn't enabled."""
-        if self._camera_controller is None or self._release_gvfs_claim is None:
+        "not detected" here — this releases that claim and opens a
+        new camera session. A no-op if tethered capture isn't enabled."""
+        if self._camera_controller is None:
             return
         self._camera_trace.action("release camera")
-        self._release_gvfs_claim()
-        self._camera_controller.connect()
+        if self._release_gvfs_claim is not None:
+            self._release_gvfs_claim()
+        self._camera_controller.reconnect()
         self._set_status(t("capture.camera_release_status"))
 
     def toggle_live_view_panel_visibility(self) -> None:
@@ -2171,7 +2196,9 @@ class CaptureScreen(QWidget):
         hiding = self.live_view_widget.isVisible()
         self._camera_trace.action(f"live view panel {'hidden' if hiding else 'shown'}")
         if hiding:
-            if self._camera_controller is not None and self.live_view_widget.is_live():
+            # Also with no image shown: a live view waiting for a lost camera
+            # to come back must not reopen behind a hidden panel.
+            if self._camera_controller is not None:
                 self._camera_controller.stop_live_view()
                 self.live_view_widget.set_live(False)
             self.live_view_widget.setVisible(False)
@@ -2215,6 +2242,7 @@ class CaptureScreen(QWidget):
             _CODE_NOT_DETECTED,
             _CODE_USB_BUSY,
             _CODE_NOT_RAW_ONLY,
+            _CODE_LIVE_VIEW_FAILED,
         ):
             self._hide_warning_banner()
         self._camera_reconnect_timer.setInterval(_CAMERA_RECONNECT_POLL_MS)

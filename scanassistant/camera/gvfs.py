@@ -103,6 +103,34 @@ def camera_on_usb_bus(devices_dir: Path | None = None) -> bool:
     return False
 
 
+def camera_usb_addresses(devices_dir: Path | None = None) -> frozenset[str] | None:
+    """Bus and device numbers of the cameras listed on the USB bus. A camera
+    switched off and on again, or replugged, comes back with a new number: a
+    session opened on the old one is dead. Reads sysfs only.
+
+    `None` when it cannot tell (not Linux, sysfs missing or unreadable)."""
+    if sys.platform != "linux":
+        return None
+    root = _USB_DEVICES_DIR if devices_dir is None else devices_dir
+    try:
+        entries = list(root.iterdir())
+    except OSError:
+        return None
+    if not entries:
+        return None
+    found: set[str] = set()
+    for entry in entries:
+        if _sysfs_text(entry / "idVendor") == _NIKON_USB_VENDOR_ID:
+            device = entry
+        elif _sysfs_text(entry / "bInterfaceClass") == _STILL_IMAGE_USB_CLASS:
+            device = root / entry.name.split(":")[0]  # interface -> its device
+        else:
+            continue
+        number = f"{_sysfs_text(device / 'busnum')}.{_sysfs_text(device / 'devnum')}"
+        found.add(f"{device.name}" if number == "." else number)
+    return frozenset(found)
+
+
 def _sysfs_text(path: Path) -> str:
     try:
         return path.read_text(encoding="ascii").strip().lower()
