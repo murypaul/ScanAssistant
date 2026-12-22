@@ -40,7 +40,7 @@ from scanassistant.config import (
     LIVE_VIEW_GUIDE_COLORS,
     LIVE_VIEW_GUIDE_SYMBOLS,
     dumps_config,
-    load_config,
+    read_config_file,
     save_config,
 )
 from scanassistant.gui.shortcuts import (
@@ -594,7 +594,7 @@ class PreferencesDialog(QDialog):
         if not path:
             return
         try:
-            imported = load_config(Path(path))
+            imported = read_config_file(Path(path))
         except (OSError, ValueError) as exc:
             QMessageBox.warning(self, t("preferences.import_settings"), str(exc))
             return

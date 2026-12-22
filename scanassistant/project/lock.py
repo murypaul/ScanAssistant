@@ -76,6 +76,17 @@ def acquire_lock(path: Path) -> ProjectLock:
     return ProjectLock(path=path, info=info, was_stale=was_stale, foreign_lock=foreign_lock)
 
 
+def live_holder(path: Path) -> LockInfo | None:
+    """The running process holding this `.lock` on this host, without taking it over."""
+    try:
+        existing = _read_lock(Path(path))
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if existing.host == socket.gethostname() and _is_pid_alive(existing.pid):
+        return existing
+    return None
+
+
 def _read_lock(path: Path) -> LockInfo:
     data = json.loads(path.read_text(encoding="utf-8"))
     return LockInfo(pid=data["pid"], host=data["host"], ts=data["ts"])
