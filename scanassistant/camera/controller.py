@@ -776,7 +776,7 @@ class CameraController:
         if folder is None:
             return
         try:
-            downloaded = self._download_patiently(folder)
+            downloaded = self._backend.download_captured_files(folder)
             skipped = self._backend.skipped_files()
         except (CameraIOError, CameraNotFoundError, CameraBusyError) as exc:
             # Not surfaced as its own error banner: a silent "nothing
@@ -797,17 +797,6 @@ class CameraController:
             get_logger().warning("download after capture received no files")
             return
         self._notify(self._on_capture_downloaded, downloaded)
-
-    def _download_patiently(self, folder: Path) -> list[Path]:
-        """A busy camera is asked again a few times; the shot stays on the card."""
-        for delay in _TRIGGER_RETRY_DELAYS_S:
-            try:
-                return self._backend.download_captured_files(folder)
-            except CameraBusyError:
-                if delay is None:
-                    raise
-                time.sleep(delay)
-        return []
 
     def _report_renamed(self) -> None:
         take = getattr(self._backend, "take_renamed_files", None)

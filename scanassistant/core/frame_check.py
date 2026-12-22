@@ -45,6 +45,7 @@ LOW_CONFIDENCE = 0.8
 OFF_CENTRE_SHARE = 0.03
 _CUT_SHARE = 0.005  # the coin may graze the edge by this much (detection noise)
 _MARGIN_SLACK = 0.001  # share of the diameter under the floor margin that is mere rounding
+_STAMP_TOLERANCE_NS = 2_000_000_000
 
 NOT_FOUND = "not_found"
 LOW = "low_confidence"
@@ -323,9 +324,17 @@ def file_stamp(path: Path) -> list[int] | None:
 def _same_photo(entries: list[dict], raw_path: Path) -> bool:
     for entry in reversed(entries):
         if entry.get("type") == "FRAMING" and entry.get("action") == CONFIRMED:
-            stamp = (entry.get("details") or {}).get("raw")
-            return stamp is not None and stamp == file_stamp(raw_path)
+            return _same_stamp((entry.get("details") or {}).get("raw"), file_stamp(raw_path))
     return False
+
+
+def _same_stamp(recorded: object, current: list[int] | None) -> bool:
+    """Same size, and a date a copy through a FAT or exFAT disk may have rounded."""
+    try:
+        size, mtime_ns = recorded
+        return size == current[0] and abs(mtime_ns - current[1]) <= _STAMP_TOLERANCE_NS
+    except (TypeError, ValueError):
+        return False
 
 
 def confirm_frame(session: CaptureSession, name: str, raw_path: Path) -> str:

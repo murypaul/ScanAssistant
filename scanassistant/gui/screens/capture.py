@@ -325,8 +325,8 @@ class _CameraBridge(QObject):
     disconnected = Signal()
     frameReady = Signal(object)  # LiveViewFrame
     captureTriggered = Signal()
-    captureDownloaded = Signal(object)
-    fileRenamed = Signal(str, str)  # list[Path]
+    captureDownloaded = Signal(object)  # list[Path]
+    fileRenamed = Signal(str, str)
     errorOccurred = Signal(object)  # CameraError
     liveViewRecovery = Signal(int, int, str)  # attempt, total, reason
     liveViewStopped = Signal(str)  # reason

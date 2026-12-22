@@ -1555,6 +1555,8 @@ class MainWindow(QMainWindow):
             event.ignore()
             return
         self.campaign_copy_screen.close()
+        # A window of its own: left open it would go on writing once the lock is gone.
+        self.statistics_screen.close()
 
         self._save_dock_layout()
 

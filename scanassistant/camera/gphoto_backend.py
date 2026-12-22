@@ -91,7 +91,8 @@ def _find_choice_index(widget: gphoto2.CameraWidget, value: str) -> int | None:
 # still gets to fire on genuine silence instead of this wait swallowing it.
 _DOWNLOAD_WAIT_TIMEOUT_S = 10.0
 _DOWNLOAD_POLL_MS = 500
-# Short retries of a transfer refused by a busy camera.
+# Retries of a transfer refused by a busy camera: the first ones are always
+# made, the last pause then repeats until the download deadline.
 _BUSY_RETRY_DELAYS_S = (0.3, 0.6, 1.2)
 _NIKON_IDENTITY_PREFIX = "04b0:"
 
@@ -491,7 +492,7 @@ class GphotoCameraBackend:
                         "camera file %s is not a RAW: left on the card", event_data.name
                     )
                     continue
-                camera_file = self._fetch(camera, event_data.folder, event_data.name)
+                camera_file = self._fetch(camera, event_data.folder, event_data.name, deadline)
                 local_path = _free_path(destination_dir / event_data.name)
                 if local_path.name != event_data.name:
                     get_logger().warning(
@@ -510,9 +511,13 @@ class GphotoCameraBackend:
             elif event_type == gphoto2.GP_EVENT_TIMEOUT and draining_until is not None:
                 break
 
-    def _fetch(self, camera: gphoto2.Camera, folder: str, name: str) -> gphoto2.CameraFile:
-        """One file off the card into memory; a busy camera is asked again."""
-        for delay in (*_BUSY_RETRY_DELAYS_S, None):
+    def _fetch(
+        self, camera: gphoto2.Camera, folder: str, name: str, deadline: float
+    ) -> gphoto2.CameraFile:
+        """One file off the card into memory. A busy camera is asked again for
+        this same file: its announcement is not repeated."""
+        attempt = 0
+        while True:
             camera_file = gphoto2.CameraFile()
             try:
                 with self._command(f"file_get {name}"):
@@ -521,10 +526,13 @@ class GphotoCameraBackend:
                     )
                 return camera_file
             except gphoto2.GPhoto2Error as exc:
-                if delay is None or not _is_busy(exc):
+                if not _is_busy(exc):
+                    raise
+                delay = _BUSY_RETRY_DELAYS_S[min(attempt, len(_BUSY_RETRY_DELAYS_S) - 1)]
+                attempt += 1
+                if attempt > len(_BUSY_RETRY_DELAYS_S) and time.monotonic() + delay > deadline:
                     raise
                 time.sleep(delay)
-        raise AssertionError("unreachable")
 
     def _require_camera(self) -> gphoto2.Camera:
         if self._camera is None:
