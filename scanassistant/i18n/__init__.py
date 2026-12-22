@@ -39,3 +39,8 @@ def recenter_refusal(reason: str) -> str:
     if key in _CATALOGS[_current_language] or key in _CATALOGS[_DEFAULT_LANGUAGE]:
         return t(key)
     return t("recenter.refused.other", reason=reason)
+
+
+def copy_refusal(reason: str, details: dict[str, object]) -> str:
+    """Readable text for a refused campaign copy (`project.campaign_copy.CopyRefused`)."""
+    return t(f"copy.refused.{reason}", **details)

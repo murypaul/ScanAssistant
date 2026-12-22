@@ -7,6 +7,8 @@ Two headless subcommands drive a campaign without the GUI:
 - `capture`: opens a campaign and runs `core.session.CaptureSession`
   until the CSV is exhausted (or Ctrl+C), with the real export pipeline
   (`core.export_runner.MasterExportRunner`).
+- `copy`: copies a campaign to a disk and verifies every file
+  (`project.campaign_copy`).
 
 Launching the GUI also goes through this entry point.
 """
@@ -14,7 +16,9 @@ Launching the GUI also goes through this entry point.
 from __future__ import annotations
 
 import argparse
+import signal
 import sys
+import threading
 import time
 from collections.abc import Sequence
 from pathlib import Path
@@ -39,14 +43,25 @@ from scanassistant.core.recenter import (
     store_coin_margin,
 )
 from scanassistant.core.session import CaptureSession, SessionEvent
-from scanassistant.i18n import recenter_refusal, t
+from scanassistant.i18n import copy_refusal, recenter_refusal, t
 from scanassistant.imaging.decoders import default_decoder
 from scanassistant.journal import techlog
 from scanassistant.journal.journal import Journal
 from scanassistant.metadata.writer import ExifToolMetadataWriter
 from scanassistant.project.campaign import Campaign, OpenedCampaign, create_campaign, open_campaign
+from scanassistant.project.campaign_copy import (
+    DEFAULT_GROUPS,
+    GROUPS,
+    CopyProgress,
+    CopyRefused,
+    format_duration,
+    format_size,
+    plan_copy,
+    run_copy,
+)
 from scanassistant.project.errors import ScanAssistantError
-from scanassistant.project.lock import ProjectLock, acquire_lock, log_foreign_lock
+from scanassistant.project.layout import CampaignPaths
+from scanassistant.project.lock import ProjectLock, acquire_lock, live_holder, log_foreign_lock
 from scanassistant.watcher.monitor import FolderMonitor
 from scanassistant.watcher.stability import poll_interval_s
 
@@ -81,6 +96,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     recenter.add_argument("--force", action="store_true", help=t("cli.recenter_force_help"))
 
+    copy = subparsers.add_parser("copy", help=t("cli.copy_help"))
+    copy.add_argument("--project", required=True, type=Path)
+    copy.add_argument("--dest", required=True, type=Path, help=t("cli.copy_dest_help"))
+    copy.add_argument(
+        "--only",
+        default=None,
+        help=t("cli.copy_only_help", groups=", ".join(GROUPS), default=",".join(DEFAULT_GROUPS)),
+    )
+
     return parser
 
 
@@ -107,6 +131,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run_capture(args)
     if args.command == "recenter":
         return _run_recenter(args)
+    if args.command == "copy":
+        return _run_copy(args)
 
     from scanassistant.gui.app import run_gui
 
@@ -127,6 +153,84 @@ def _run_create_campaign(args: argparse.Namespace) -> int:
 
     print(t("cli.create_campaign_done", root=str(args.root)))
     return 0
+
+
+def _run_copy(args: argparse.Namespace) -> int:
+    groups = DEFAULT_GROUPS
+    if args.only is not None:
+        groups = tuple(n.strip().lower() for n in args.only.split(",") if n.strip())
+        unknown = [n for n in groups if n not in GROUPS]
+        if unknown:
+            print(t("cli.copy_unknown_group", name=", ".join(unknown)))
+            return 1
+
+    paths = CampaignPaths(args.project.absolute())
+    lock: ProjectLock | None = None
+    if paths.lock_file.exists():
+        # A stale lock is left in place: it is what triggers crash recovery at next opening.
+        holder = live_holder(paths.lock_file)
+        if holder is not None:
+            print(t("cli.copy_in_use", pid=holder.pid))
+            return 1
+    elif paths.campaign_json.is_file():
+        try:
+            lock = acquire_lock(paths.lock_file)
+        except ScanAssistantError as exc:
+            print(t("cli.capture_open_failed", error=str(exc)))
+            return 1
+        except OSError:
+            lock = None  # read-only source: copy it all the same
+
+    interrupted = threading.Event()
+    previous = signal.signal(signal.SIGINT, lambda *_: interrupted.set())
+    last_line = time.monotonic()
+
+    def _progress(progress: CopyProgress) -> None:
+        nonlocal last_line
+        if time.monotonic() - last_line < 5:
+            return
+        last_line = time.monotonic()
+        speed = t("copy.speed_pending")
+        if progress.bytes_per_s is not None and progress.eta_s is not None:
+            speed = t(
+                "copy.speed",
+                rate=format_size(progress.bytes_per_s),
+                eta=format_duration(progress.eta_s),
+            )
+        print(
+            t(
+                "cli.copy_progress",
+                done=progress.files_done,
+                total=progress.files_total,
+                bytes_done=format_size(progress.bytes_done),
+                bytes_total=format_size(progress.bytes_total),
+                speed=speed,
+            ),
+            flush=True,
+        )
+
+    try:
+        plan = plan_copy(paths.root, args.dest.absolute(), groups)
+        try:
+            journal: Journal | None = Journal(paths.logs_dir)
+        except OSError:
+            journal = None
+        report = run_copy(plan, journal=journal, progress=_progress, cancelled=interrupted.is_set)
+    except CopyRefused as exc:
+        details = {k: format_size(v) if isinstance(v, int) else v for k, v in exc.details.items()}
+        print(t("cli.copy_refused", reason=copy_refusal(exc.reason, details)))
+        return 1
+    finally:
+        signal.signal(signal.SIGINT, previous)
+        if lock is not None:
+            lock.release()
+
+    print(report.text())
+    if report.report_path is not None:
+        print(t("copy.summary_report", path=report.report_path))
+    else:
+        print(t("copy.summary_no_report", error=report.report_error))
+    return report.exit_code
 
 
 def _run_capture(args: argparse.Namespace) -> int:

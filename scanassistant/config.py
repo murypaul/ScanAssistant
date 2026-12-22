@@ -162,6 +162,13 @@ class ScannerConfig(Persisted):
 
 
 @dataclass
+class CampaignCopyConfig(Persisted):
+    # Last choices of "Copy campaign to…". An empty list means the default selection.
+    destination: str = ""
+    groups: list[str] = field(default_factory=list)
+
+
+@dataclass
 class GlobalConfig(Persisted):
     schema_version: int = SCHEMA_VERSION
     general: GeneralConfig = field(default_factory=GeneralConfig)
@@ -173,6 +180,7 @@ class GlobalConfig(Persisted):
     updates: UpdatesConfig = field(default_factory=UpdatesConfig)
     camera: CameraConfig = field(default_factory=CameraConfig)
     scanner: ScannerConfig = field(default_factory=ScannerConfig)
+    campaign_copy: CampaignCopyConfig = field(default_factory=CampaignCopyConfig)
     # context -> action -> key string (e.g. "R", "Ctrl+N"). Deliberately kept
     # a plain dict here rather than validated against the allowed key class:
     # that check needs Qt (scanassistant.gui.shortcuts), and this module has
@@ -235,6 +243,12 @@ class GlobalConfig(Persisted):
             raise ValueError(f"camera.live_view_guide_color must be one of: {colors}")
         if self.scanner.mode not in SCANNER_MODES:
             raise ValueError(f"scanner.mode must be one of: {', '.join(SCANNER_MODES)}")
+        if not isinstance(self.campaign_copy.destination, str):
+            raise ValueError("campaign_copy.destination must be a string")
+        if not isinstance(self.campaign_copy.groups, list) or not all(
+            isinstance(g, str) for g in self.campaign_copy.groups
+        ):
+            raise ValueError("campaign_copy.groups must be a list of strings")
         for key in ("prefix_key", "layout", "checked_at", "device"):
             if not isinstance(getattr(self.scanner, key), str):
                 raise ValueError(f"scanner.{key} must be a string")
@@ -312,6 +326,8 @@ def dumps_config(config: GlobalConfig) -> str:
     if data["scanner"] == to_plain(ScannerConfig()):
         # Absent from files written before the section existed: rewritten as is.
         del data["scanner"]
+    if data["campaign_copy"] == to_plain(CampaignCopyConfig()):
+        del data["campaign_copy"]
     camera_defaults = to_plain(CameraConfig())
     for key in _OMITTED_AT_DEFAULT_CAMERA_KEYS:
         # Same reason: an untouched centering symbol leaves older files as they were.
@@ -327,7 +343,7 @@ def dumps_config(config: GlobalConfig) -> str:
 _GLOBAL_KEYS = frozenset(
     {
         "schema_version", "general", "ui", "processing", "paths", "thresholds", "csv",
-        "updates", "camera", "scanner", "shortcuts",
+        "updates", "camera", "scanner", "campaign_copy", "shortcuts",
     }
 )  # fmt: skip
 
@@ -345,6 +361,9 @@ def _from_dict(data: dict, reader: Reader | None = None) -> GlobalConfig:
         updates=reader.build(UpdatesConfig, data.get("updates", {}), "updates"),
         camera=reader.build(CameraConfig, data.get("camera", {}), "camera"),
         scanner=reader.build(ScannerConfig, data.get("scanner", {}), "scanner"),
+        campaign_copy=reader.build(
+            CampaignCopyConfig, data.get("campaign_copy", {}), "campaign_copy"
+        ),
         shortcuts=data.get("shortcuts", {}),
     )
     for key, value in data.items():

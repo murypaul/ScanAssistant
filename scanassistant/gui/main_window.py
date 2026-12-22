@@ -43,8 +43,10 @@ from scanassistant.core.fs import RealFileSystem
 from scanassistant.core.positive_finalize_runner import PositiveFinalizeRunner
 from scanassistant.core.queue import PooledExportExecutor, ThreadedExportExecutor
 from scanassistant.core.session import CaptureSession
+from scanassistant.gui.campaign_copy_worker import stop_running_copies
 from scanassistant.gui.dialogs.preferences import PreferencesDialog
 from scanassistant.gui.errors import format_business_error, format_critical
+from scanassistant.gui.screens.campaign_copy import CampaignCopyScreen
 from scanassistant.gui.screens.capture import CaptureScreen
 from scanassistant.gui.screens.capture_simple import SimpleCaptureScreen
 from scanassistant.gui.screens.home import HomeScreen
@@ -66,6 +68,7 @@ from scanassistant.gui.wizard.new_campaign import NewCampaignWizard
 from scanassistant.i18n import t
 from scanassistant.imaging.decoders import default_decoder
 from scanassistant.journal.journal import Journal
+from scanassistant.journal.techlog import get_logger
 from scanassistant.metadata.writer import ExifToolMetadataWriter
 from scanassistant.metadata.writer import is_available as is_exiftool_available
 from scanassistant.project.campaign import MODE_MASTER, MODE_SIMPLE, Campaign, open_campaign
@@ -144,6 +147,10 @@ def _build_shortcuts_text(shortcuts: dict[str, dict[str, str]]) -> str:
         "  Tab  Move between fields",
     ]
     return "\n".join(lines)
+
+
+# A cancelled copy stops within one chunk; the bound only covers a stalled disk.
+_COPY_STOP_TIMEOUT_MS = 10000
 
 
 class _ShutdownPanel(QWidget):
@@ -250,6 +257,8 @@ class MainWindow(QMainWindow):
         self.capture_screen = self._full_capture_screen
 
         self.statistics_screen = StatisticsScreen()
+        self.campaign_copy_screen = CampaignCopyScreen()
+        self.campaign_copy_screen.settings_changed.connect(self._save_copy_choices)
         self.positive_review_screen = PositiveReviewScreen()
         self.positive_review_screen.closed.connect(self._show_project)
 
@@ -349,6 +358,9 @@ class MainWindow(QMainWindow):
             t("menu.project_positive_review"),
             None,
             self._on_open_positive_review,
+        )
+        self.action_copy_campaign = self._add_action(
+            self.project_menu, t("menu.project_copy"), None, self._on_copy_campaign
         )
         self._add_action(
             self.project_menu,
@@ -726,6 +738,41 @@ class MainWindow(QMainWindow):
         if path:
             self.project_screen.export_csv(Path(path))
 
+    # --- verified campaign copy --------------------------------------------------
+
+    def _on_copy_campaign(self) -> None:
+        paths = self.project_screen.paths
+        if paths is None or self.capture_screen.session is not None:
+            return
+        choices = self.context.config.campaign_copy
+        screen = self.campaign_copy_screen
+        screen.load(
+            paths.root,
+            self.project_screen.journal,
+            choices.destination,
+            choices.groups,
+            self._copy_blocked_reason,
+        )
+        screen.show()
+        screen.raise_()
+        screen.activateWindow()
+
+    def _copy_blocked_reason(self) -> str | None:
+        if self.capture_screen.session is not None:
+            return t("copy.blocked_capture")
+        if self.statistics_screen.is_recentering():
+            return t("copy.blocked_recentering")
+        return None
+
+    def _save_copy_choices(self, destination: str, groups: list[str]) -> None:
+        self.context.config.campaign_copy.destination = destination
+        self.context.config.campaign_copy.groups = list(groups)
+        try:
+            save_config(self.context.config)
+        except (OSError, ValueError):
+            # Only the next proposal is lost: the copy goes ahead.
+            get_logger().exception("copy choices not saved")
+
     # --- statistics and completeness --------------------------------------------
 
     def _on_open_statistics(self) -> None:
@@ -997,6 +1044,9 @@ class MainWindow(QMainWindow):
                 self, t("capture.cannot_start_title"), t("capture.blocked_recentering")
             )
             return
+        if self.campaign_copy_screen.is_copying():
+            QMessageBox.warning(self, t("capture.cannot_start_title"), t("capture.blocked_copy"))
+            return
         campaign = self.project_screen.campaign
         state = self.project_screen.state
         inventory = self.project_screen.inventory
@@ -1067,6 +1117,7 @@ class MainWindow(QMainWindow):
 
     def _wire_capture_actions(self) -> None:
         self.action_start_capture.setEnabled(False)
+        self.action_copy_campaign.setEnabled(False)
         for action_name, slot in zip(
             self._CAPTURE_ACTION_SLOTS,
             (
@@ -1122,6 +1173,7 @@ class MainWindow(QMainWindow):
             action.triggered.connect(slot)
 
     def _unwire_capture_actions(self) -> None:
+        self.action_copy_campaign.setEnabled(True)
         for action_name, slot in zip(
             self._CAPTURE_ACTION_SLOTS,
             (
@@ -1340,6 +1392,14 @@ class MainWindow(QMainWindow):
             # restart the finalize/submit step a second time.
             event.ignore()
             return
+
+        if self.campaign_copy_screen.is_copying():
+            answer = QMessageBox.question(self, t("copy.title"), t("copy.quit_question"))
+            if answer != QMessageBox.StandardButton.Yes:
+                event.ignore()
+                return
+            stop_running_copies(_COPY_STOP_TIMEOUT_MS)
+        self.campaign_copy_screen.close()
 
         self._save_dock_layout()
 
