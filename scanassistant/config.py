@@ -126,6 +126,8 @@ class CameraConfig(Persisted):
     # only ever affects the on-screen live view image, never the RAW
     # itself (the body writes that the same way regardless).
     live_view_rotate_180: bool = False
+    # `master`: each new photo starts turned by 180 degrees (same habit as the live view).
+    rotate_photos_180: bool = False
     # Where the collapsed vignette sits, as a fraction of the space it can
     # slide within (0.0 = flush against the left/top edge, 1.0 = flush
     # against the right/bottom) — `None` (default) means "the built-in
@@ -518,6 +520,7 @@ _OMITTED_AT_DEFAULT_CAMERA_KEYS = (
     "live_view_guide_symbol",
     "live_view_guide_color",
     "live_view_width_fraction",
+    "rotate_photos_180",
 )
 
 _OMITTED_AT_DEFAULT_THRESHOLDS_KEYS = ("highlight_clip_pct",)

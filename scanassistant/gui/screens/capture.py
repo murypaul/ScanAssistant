@@ -439,6 +439,7 @@ class CaptureScreen(QWidget):
         self._current_preview_pixels: np.ndarray | None = None
         self._current_preview_scale_factor: float = 1.0
         self._current_reference_size: tuple[int, int] = (0, 0)  # width, height
+        self._reference_coin_key: tuple | None = None
         # `master`: coin found on the current image (reference pixels), or why not.
         self._current_coin: CoinDetection | None = None
         self._current_coin_error = ""
@@ -766,6 +767,7 @@ class CaptureScreen(QWidget):
             lambda: self._camera_trace.action("live view stretched")
         )
         self.live_view_widget.focusZoomToggled.connect(self._on_live_view_focus_zoom_toggled)
+        self.live_view_widget.set_zoom_key(self._shortcuts[CAPTURE]["toggle_live_view_zoom"])
         self.live_view_widget.show()
 
         # Automatic: a tethered camera that's on and plugged in connects
@@ -801,6 +803,8 @@ class CaptureScreen(QWidget):
         """Applies a new shortcut map (Preferences ▸ Shortcuts) without restarting capture."""
         self._shortcuts = merge_with_defaults(shortcuts)
         self._refresh_idno_tooltip()
+        if self.live_view_widget is not None:
+            self.live_view_widget.set_zoom_key(self._shortcuts[CAPTURE]["toggle_live_view_zoom"])
 
     # --- lifecycle ---------------------------------------------------------
 
@@ -886,6 +890,9 @@ class CaptureScreen(QWidget):
             max_name_length=max_name_length,
             export_queue_warn_threshold=export_queue_warn_threshold,
             session_history=self._session_history_by_root.get(paths.root),
+        )
+        self.session.turn_new_photos_180 = lambda: bool(
+            self._camera_config is not None and self._camera_config.rotate_photos_180
         )
         self._configure_idno(campaign.naming.source == "idno")
         if was_stale:
@@ -1025,8 +1032,44 @@ class CaptureScreen(QWidget):
         self._dispatch(events)
         self._refresh_banner()
         self._refresh_preview_state()
+        self._refresh_reference_coin()
         self._check_capture_trigger_timeout()
         self.queue_changed.emit()
+
+    def _refresh_reference_coin(self) -> None:
+        """Circle of the first face on the live view while the second one is to be shot.
+        Read from the journal when the image at hand changes, never per frame."""
+        widget = self.live_view_widget
+        if widget is None:
+            return
+        session = self.session
+        key = None
+        if session is not None and self._is_master:
+            current = session.state.current_image
+            key = (
+                id(session),
+                session.state.current_idno,
+                session.state.chart_armed,
+                current.assigned_name if current is not None else None,
+                self._current_coin is not None,
+                len(session.inventory.rows),
+            )
+        if key == self._reference_coin_key:
+            return
+        self._reference_coin_key = key
+        reference = None
+        if session is not None and key is not None:
+            try:
+                found = session.first_face_coin()
+            except Exception:
+                get_logger().exception("reading the first face's coin failed")
+                found = None
+            if found is not None:
+                coin, size = found
+                width, height = size or self._current_reference_size
+                if width > 0 and height > 0:
+                    reference = (coin.cx / width, coin.cy / height, coin.diameter / 2 / height)
+        widget.set_reference_coin(reference)
 
     def _handle_pump_crash(self) -> None:
         """`session.pump()` drives every automatic step (detection, ingestion,
@@ -1807,6 +1850,8 @@ class CaptureScreen(QWidget):
                 self.toggle_live_view_guide()
             elif matches(event, actions["cycle_live_view_gain"]):
                 self.cycle_live_view_gain()
+            elif matches(event, actions["toggle_live_view_zoom"]):
+                self.toggle_live_view_zoom()
             elif matches(event, actions["go_to_name"]):
                 self.open_go_to_name()
             elif matches(event, actions["trigger_capture"]):
@@ -1912,6 +1957,11 @@ class CaptureScreen(QWidget):
         """B key: next display-only brightening step of the live view."""
         if self.live_view_widget is not None:
             self.live_view_widget.cycle_gain()
+
+    def toggle_live_view_zoom(self) -> None:
+        """Z key: camera zoom 100 % on the live view, and back."""
+        if self.live_view_widget is not None:
+            self.live_view_widget.toggle_focus_zoom()
 
     def toggle_white_balance_picker(self) -> None:
         """W key: arms/disarms picking a neutral point on the current

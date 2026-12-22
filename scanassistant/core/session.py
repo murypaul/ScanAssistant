@@ -345,6 +345,8 @@ class CaptureSession:
         # Naming by idno (`naming.source == "idno"`); every attribute below is
         # unused for a CSV campaign, whose naming path is left untouched.
         self._by_idno = campaign.naming.source == "idno"
+        # Set by the interface: whether new photos start turned (`master`).
+        self.turn_new_photos_180: Callable[[], bool] = lambda: False
         # `master`: side in pixels of the square frame of each inventory number, shared by
         # its faces; read from the journal on first use (see `_idno_side`).
         self._idno_sides: dict[str, int] | None = None
@@ -701,6 +703,7 @@ class CaptureSession:
             # image's own rotation freely (0/90/180/270), independently.
             rotation_deg=90 if self.campaign.framing.default_orientation == "vertical" else 0,
         )
+        self._turn_new_photo(name)
         events.append(ImageStateChanged(name=name, previous="INGESTED", new="IN_REVIEW"))
 
         # Persisted *before* exports are queued/processed (which can take
@@ -1845,6 +1848,52 @@ class CaptureSession:
         if current is None or current.state != "IN_REVIEW":
             raise IllegalTransitionError(current.state if current else "NONE", "rotation")
         return self.set_rotation((current.rotation_deg + 90 * direction) % 360)
+
+    def _turn_new_photo(self, name: str) -> None:
+        """`master`, when asked: the new photo starts turned by 180 degrees. Journaled like a
+        V press: that is where later exports read the rotation from."""
+        current = self.state.current_image
+        if current is None or self.campaign.mode != MODE_MASTER:
+            return
+        try:
+            turn = self.turn_new_photos_180()
+        except Exception:  # an unreadable setting never holds an ingestion
+            get_logger().warning("rotation setting unreadable", exc_info=True)
+            return
+        if not turn:
+            return
+        before = current.rotation_deg
+        current.rotation_deg = (before + 180) % 360
+        self.journal.log(
+            "FRAMING",
+            "rotation",
+            image=name,
+            details={"rotation_deg": {"before": before, "after": current.rotation_deg}},
+        )
+
+    def first_face_coin(self) -> tuple[CoinDetection, tuple[int, int] | None] | None:
+        """Coin and image size of the only face the number being shot already has."""
+        idno = self.state.current_idno
+        if not self._by_idno or not idno or self.state.chart_armed:
+            return None
+        current = self.state.current_image
+        names = [
+            row[self.inventory.name_column]
+            for row in self.inventory.rows
+            if row.get(STATUS_COLUMN) == "done"
+        ]
+        if current is not None and current.assigned_name not in names:
+            names.append(current.assigned_name)
+        faces = [name for name in names if self._master_group(name) == idno]
+        if len(faces) != 1:
+            return None
+        entries = entries_of_image(read_journal_entries(self.paths, self.fs), faces[0])
+        coin = coin_of(entries)
+        if coin is None or not coin.confident:
+            return None
+        sizes = ((entry.get("details") or {}).get("image_size") for entry in reversed(entries))
+        size = next((s for s in sizes if isinstance(s, list) and len(s) == 2), None)
+        return coin, None if size is None else (int(size[0]), int(size[1]))
 
     def set_rotation(self, rotation_deg: int) -> list[SessionEvent]:
         """Sets the current image's rotation to an absolute value in one shot

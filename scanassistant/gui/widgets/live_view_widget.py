@@ -55,6 +55,7 @@ from scanassistant.gui.theme import (
     LIVE_VIEW_GUIDE_HALO_ALPHA,
     LIVE_VIEW_GUIDE_HALO_ALPHA_FULL,
 )
+from scanassistant.gui.widgets.live_view_marks import MarksDrawing
 from scanassistant.gui.widgets.slider_field import SliderField
 from scanassistant.i18n import t
 from scanassistant.journal.techlog import get_logger
@@ -248,6 +249,10 @@ class _LiveViewStage(QWidget):
         self._guide = guide
         self._is_master = is_master
         self.expanded = False
+        self.focus_zoomed = False  # the camera sends its 100 % crop
+        self.marks = MarksDrawing()
+        # (x, y, radius) of the first face in the frame as the camera sends it.
+        self.reference: tuple[float, float, float] | None = None
         self._zoom = 1.0
         self._pan = QPointF(0.5, 0.5)  # normalized center of the visible crop
         self._drag_start: QPointF | None = None
@@ -391,18 +396,25 @@ class _LiveViewStage(QWidget):
             return target
         return image_rect_in(target, self._pixmap.width(), self._pixmap.height())
 
+    def zoomed(self) -> bool:
+        """Only part of the picture is shown: nothing drawn on it would mean anything."""
+        return self.focus_zoomed or (self.expanded and self._zoom > 1.0)
+
+    def master(self) -> bool:
+        if self._is_master is None:
+            return False
+        try:
+            return bool(self._is_master())
+        except Exception:  # a failing mode probe only costs the marks
+            get_logger().warning("live view: mode probe failed", exc_info=True)
+            return False
+
     def guide_symbol(self) -> str:
         """The style actually drawn (`auto` resolved)."""
         guide = self._guide
         if guide is None:
             return "cross"
-        master = False
-        if self._is_master is not None:
-            try:
-                master = bool(self._is_master())
-            except Exception:  # a failing mode probe only costs the default style
-                get_logger().warning("live view: mode probe failed", exc_info=True)
-        return resolve_guide_symbol(guide.live_view_guide_symbol, master=master)
+        return resolve_guide_symbol(guide.live_view_guide_symbol, master=self.master())
 
     def paintEvent(self, event: QPaintEvent) -> None:
         del event
@@ -421,10 +433,16 @@ class _LiveViewStage(QWidget):
             )
             painter.drawPixmap(int(target.x()), int(target.y()), scaled)
         guide = self._guide
-        if guide is not None and guide.live_view_guide_visible:
-            # Middle of the displayed image: unaffected by the 180 degree flip,
-            # and still the middle of the zoomed crop at hardware zoom.
-            _draw_guide(painter, target, self.guide_symbol(), guide.live_view_guide_color)
+        if guide is None or not guide.live_view_guide_visible or self.zoomed():
+            return
+        # Middle of the displayed image: unaffected by the 180 degree flip.
+        _draw_guide(painter, target, self.guide_symbol(), guide.live_view_guide_color)
+        if not self.master():
+            return
+        reference = self.reference
+        if reference is not None and guide.live_view_rotate_180:
+            reference = (1 - reference[0], 1 - reference[1], reference[2])
+        self.marks.draw(painter, target, _guide_color(guide.live_view_guide_color), reference)
 
 
 class LiveViewWidget(QWidget):
@@ -469,6 +487,7 @@ class LiveViewWidget(QWidget):
         self._stall_timer.setInterval(_NO_IMAGE_CHECK_INTERVAL_MS)
         self._stall_timer.timeout.connect(self.check_stall)
         self._drag_start_widget_pos: QPointF | None = None
+        self._expanded_by_zoom_key = False
 
         self.stage = _LiveViewStage(guide=camera_config, is_master=is_master)
         self.stage.setToolTip(t("live_view.expand_tooltip"))
@@ -538,8 +557,9 @@ class LiveViewWidget(QWidget):
         self.shrink_button.setToolTip(t("live_view.collapse_tooltip"))
         self.shrink_button.setFixedSize(24, 24)
         self.shrink_button.setStyleSheet(
+            # The theme's button padding would push the glyph out of so small a button.
             "QPushButton { background: transparent; border: none; color: white;"
-            " font-size: 12pt; }"
+            " font-size: 12pt; padding: 0; }"
             f" QPushButton:hover {{ color: {ACCENT}; }}"
         )
         self.shrink_button.setGraphicsEffect(_floating_text_shadow())
@@ -559,7 +579,7 @@ class LiveViewWidget(QWidget):
             "100%", t("live_view.focus_zoom_tooltip")
         )
         self.focus_zoom_button.setCheckable(True)
-        self.focus_zoom_button.toggled.connect(self.focusZoomToggled.emit)
+        self.focus_zoom_button.toggled.connect(self._on_focus_zoom_toggled)
         self.focus_zoom_button.setVisible(False)
 
         # The one overlay control kept as a small filled shape rather than
@@ -570,7 +590,7 @@ class LiveViewWidget(QWidget):
         self.close_button.setFixedSize(22, 22)
         self.close_button.setStyleSheet(
             "QPushButton { background: rgba(0, 0, 0, 110); border: none;"
-            " border-radius: 11px; color: white; font-weight: bold; }"
+            " border-radius: 11px; color: white; font-weight: bold; padding: 0; }"
             " QPushButton:hover { background: rgba(0, 0, 0, 170); }"
         )
         self.close_button.clicked.connect(self.closeRequested.emit)
@@ -675,6 +695,38 @@ class LiveViewWidget(QWidget):
         if self._camera_config.live_view_rotate_180:
             image = image.mirrored(True, True)
         self.stage.set_image(image)
+
+    def set_reference_coin(self, reference: tuple[float, float, float] | None) -> None:
+        """Circle of the number's first face, `None` to remove it."""
+        if reference != self.stage.reference:
+            self.stage.reference = reference
+            self.stage.update()
+
+    # --- camera zoom 100 % ------------------------------------------------------
+
+    def _on_focus_zoom_toggled(self, zoomed: bool) -> None:
+        self.stage.focus_zoomed = zoomed
+        self.stage.update()
+        self.focusZoomToggled.emit(zoomed)
+
+    def toggle_focus_zoom(self) -> None:
+        """Zoom key: 100 % from either size (the vignette is enlarged first), and
+        back to the view it was pressed from."""
+        if not self._live or self.isHidden():
+            return
+        if not self.focus_zoom_button.isChecked():
+            if not self.expanded:
+                self.expand()
+                self._expanded_by_zoom_key = True
+            self.focus_zoom_button.setChecked(True)
+        elif self._expanded_by_zoom_key:
+            self.collapse()
+        else:
+            self.focus_zoom_button.setChecked(False)
+
+    def set_zoom_key(self, key: str) -> None:
+        tooltip = t("live_view.focus_zoom_tooltip")
+        self.focus_zoom_button.setToolTip(f"{tooltip} ({key})" if key else tooltip)
 
     # --- centering symbol ----------------------------------------------------
 
@@ -824,6 +876,7 @@ class LiveViewWidget(QWidget):
         self.expandedChanged.emit(True)
 
     def collapse(self) -> None:
+        self._expanded_by_zoom_key = False
         self.expanded = False
         self.stage.expanded = False
         self.stage.reset_view()

@@ -44,6 +44,7 @@ from scanassistant.config import (
     save_config,
 )
 from scanassistant.gui.shortcuts import (
+    ACTION_LABEL_KEYS,
     CONTEXTS,
     DEFAULT_SHORTCUTS,
     conflicting_action,
@@ -54,44 +55,6 @@ from scanassistant.gui.update_worker import CameraDependencyInstallWorker
 from scanassistant.i18n import t
 from scanassistant.metadata.writer import is_available as is_exiftool_available
 from scanassistant.updater import UpdateApplyResult
-
-_ACTION_LABEL_KEYS: dict[str, dict[str, str]] = {
-    "capture": {
-        "finalize": "preferences.shortcut_finalize",
-        "reject": "preferences.shortcut_reject",
-        "rotate": "preferences.shortcut_rotate",
-        "recompute_frame": "preferences.shortcut_recompute_frame",
-        "toggle_guides": "preferences.shortcut_toggle_guides",
-        "master_preview": "preferences.shortcut_master_preview",
-        "cycle_preview": "preferences.shortcut_cycle_preview",
-        "go_to_name": "preferences.shortcut_go_to_name",
-        "rename_current": "preferences.shortcut_rename_current",
-        "trigger_capture": "preferences.shortcut_trigger_capture",
-        "pause_resume": "preferences.shortcut_pause_resume",
-        "toggle_live_view": "preferences.shortcut_toggle_live_view",
-        "toggle_live_view_panel": "preferences.shortcut_toggle_live_view_panel",
-        "pick_white_balance": "preferences.shortcut_pick_white_balance",
-        "stop_capture": "preferences.shortcut_stop_capture",
-        "focus_idno": "preferences.shortcut_focus_idno",
-        "mark_chart": "preferences.shortcut_mark_chart",
-        "toggle_center_cross": "preferences.shortcut_toggle_center_cross",
-        "cycle_live_view_gain": "preferences.shortcut_cycle_live_view_gain",
-    },
-    "name_conflict": {
-        "option_1": "preferences.shortcut_option_1",
-        "option_2": "preferences.shortcut_option_2",
-        "option_3": "preferences.shortcut_option_3",
-    },
-    "global": {
-        "new_campaign": "preferences.shortcut_new_campaign",
-        "open_campaign": "preferences.shortcut_open_campaign",
-        "quit": "preferences.shortcut_quit",
-        "search_csv": "preferences.shortcut_search_csv",
-        "start_capture": "preferences.shortcut_start_capture",
-        "shortcuts_help": "preferences.shortcut_shortcuts_help",
-        "fullscreen": "preferences.shortcut_fullscreen",
-    },
-}
 
 _CONTEXT_LABEL_KEYS = {
     "capture": "preferences.shortcuts_context_capture",
@@ -380,6 +343,13 @@ class PreferencesDialog(QDialog):
         self.camera_rotate_180_check.toggled.connect(self._on_camera_rotate_180_changed)
 
         camera = self.context.config.camera
+        self.camera_rotate_photos_check = QCheckBox(t("preferences.camera_rotate_photos_180"))
+        self.camera_rotate_photos_check.setToolTip(
+            t("preferences.camera_rotate_photos_180_tooltip")
+        )
+        self.camera_rotate_photos_check.setChecked(camera.rotate_photos_180)
+        self.camera_rotate_photos_check.toggled.connect(self._on_camera_rotate_photos_changed)
+
         self.camera_guide_check = QCheckBox(t("preferences.camera_guide_visible"))
         self.camera_guide_check.setToolTip(t("preferences.camera_guide_visible_tooltip"))
         self.camera_guide_check.setChecked(camera.live_view_guide_visible)
@@ -417,6 +387,7 @@ class PreferencesDialog(QDialog):
         layout.addWidget(self.camera_enabled_check)
         layout.addWidget(restart_note)
         layout.addWidget(self.camera_rotate_180_check)
+        layout.addWidget(self.camera_rotate_photos_check)
         layout.addWidget(self.camera_guide_check)
         layout.addLayout(guide_form)
         layout.addStretch(1)
@@ -442,6 +413,10 @@ class PreferencesDialog(QDialog):
 
     def _on_camera_rotate_180_changed(self, checked: bool) -> None:
         self.context.config.camera.live_view_rotate_180 = bool(checked)
+        self._save()
+
+    def _on_camera_rotate_photos_changed(self, checked: bool) -> None:
+        self.context.config.camera.rotate_photos_180 = bool(checked)
         self._save()
 
     def _on_camera_enabled_changed(self, checked: bool) -> None:
@@ -506,6 +481,13 @@ class PreferencesDialog(QDialog):
         self._shortcuts_status.setWordWrap(True)
 
         layout = QVBoxLayout()
+        # One width for the three sections' labels: the key column stays in line.
+        metrics = self.fontMetrics()
+        label_width = max(
+            metrics.horizontalAdvance(t(key))
+            for labels in ACTION_LABEL_KEYS.values()
+            for key in labels.values()
+        )
         for context in CONTEXTS:
             section = QLabel(f"<b>{t(_CONTEXT_LABEL_KEYS[context])}</b>")
             layout.addWidget(section)
@@ -524,7 +506,9 @@ class PreferencesDialog(QDialog):
                 )
                 row.addWidget(button, 1)
                 row.addWidget(reset_button)
-                form.addRow(t(_ACTION_LABEL_KEYS[context][action]), row)
+                label = QLabel(t(ACTION_LABEL_KEYS[context][action]))
+                label.setMinimumWidth(label_width + 16)
+                form.addRow(label, row)
                 self._shortcut_buttons[(context, action)] = button
             layout.addLayout(form)
 
@@ -551,7 +535,7 @@ class PreferencesDialog(QDialog):
                 t(
                     "preferences.shortcuts_conflict",
                     shortcut=key_string,
-                    action=t(_ACTION_LABEL_KEYS[context][conflict]),
+                    action=t(ACTION_LABEL_KEYS[context][conflict]),
                 )
             )
             return

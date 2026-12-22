@@ -55,6 +55,8 @@ DEFAULT_SHORTCUTS: dict[str, dict[str, str]] = {
         "toggle_center_cross": "X",
         # B: brighter. Display gain of the live view only; free in every context.
         "cycle_live_view_gain": "B",
+        # Z: camera zoom 100 % of the live view; free in every context.
+        "toggle_live_view_zoom": "Z",
     },
     NAME_CONFLICT: {
         "option_1": "1",
@@ -69,6 +71,46 @@ DEFAULT_SHORTCUTS: dict[str, dict[str, str]] = {
         "start_capture": "F5",
         "shortcuts_help": "F1",
         "fullscreen": "F11",
+    },
+}
+
+# What each action does, as i18n keys: shared by Preferences and the F1 window.
+ACTION_LABEL_KEYS: dict[str, dict[str, str]] = {
+    "capture": {
+        "finalize": "preferences.shortcut_finalize",
+        "reject": "preferences.shortcut_reject",
+        "rotate": "preferences.shortcut_rotate",
+        "recompute_frame": "preferences.shortcut_recompute_frame",
+        "toggle_guides": "preferences.shortcut_toggle_guides",
+        "master_preview": "preferences.shortcut_master_preview",
+        "cycle_preview": "preferences.shortcut_cycle_preview",
+        "go_to_name": "preferences.shortcut_go_to_name",
+        "rename_current": "preferences.shortcut_rename_current",
+        "trigger_capture": "preferences.shortcut_trigger_capture",
+        "pause_resume": "preferences.shortcut_pause_resume",
+        "toggle_live_view": "preferences.shortcut_toggle_live_view",
+        "toggle_live_view_panel": "preferences.shortcut_toggle_live_view_panel",
+        "pick_white_balance": "preferences.shortcut_pick_white_balance",
+        "stop_capture": "preferences.shortcut_stop_capture",
+        "focus_idno": "preferences.shortcut_focus_idno",
+        "mark_chart": "preferences.shortcut_mark_chart",
+        "toggle_center_cross": "preferences.shortcut_toggle_center_cross",
+        "cycle_live_view_gain": "preferences.shortcut_cycle_live_view_gain",
+        "toggle_live_view_zoom": "preferences.shortcut_toggle_live_view_zoom",
+    },
+    "name_conflict": {
+        "option_1": "preferences.shortcut_option_1",
+        "option_2": "preferences.shortcut_option_2",
+        "option_3": "preferences.shortcut_option_3",
+    },
+    "global": {
+        "new_campaign": "preferences.shortcut_new_campaign",
+        "open_campaign": "preferences.shortcut_open_campaign",
+        "quit": "preferences.shortcut_quit",
+        "search_csv": "preferences.shortcut_search_csv",
+        "start_capture": "preferences.shortcut_start_capture",
+        "shortcuts_help": "preferences.shortcut_shortcuts_help",
+        "fullscreen": "preferences.shortcut_fullscreen",
     },
 }
 

@@ -217,6 +217,7 @@ def propose_square(
         "coin_cx": round(detection.cx),
         "coin_cy": round(detection.cy),
         "coin_diameter_px": round(detection.diameter),
+        "image_size": list(image_size),
         "coin_confidence": detection.confidence,
         "side_measured_px": measured,
     }

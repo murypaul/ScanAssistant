@@ -29,7 +29,6 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QStackedWidget,
-    QTextEdit,
     QVBoxLayout,
     QWidget,
 )
@@ -60,15 +59,14 @@ from scanassistant.gui.screens.statistics import StatisticsScreen
 from scanassistant.gui.shortcuts import (
     CAPTURE,
     GLOBAL,
-    NAME_CONFLICT,
     merge_with_defaults,
 )
+from scanassistant.gui.shortcuts_window import ShortcutsWindow, shortcut_columns
 from scanassistant.gui.theme import apply_theme
 from scanassistant.gui.update_worker import UpdateApplyWorker, UpdateCheckWorker
 from scanassistant.gui.widgets.export_queue_panel import ExportQueuePanel
 from scanassistant.gui.widgets.hint_menu import HintMenu, text_with_hint
 from scanassistant.gui.widgets.history_panel import HistoryPanel
-from scanassistant.gui.widgets.pin_checkbox import make_pin_checkbox
 from scanassistant.gui.wizard.new_campaign import NewCampaignWizard
 from scanassistant.i18n import check_frames_refusal, t
 from scanassistant.imaging.decoders import default_decoder
@@ -83,76 +81,6 @@ from scanassistant.project.layout import CampaignPaths
 from scanassistant.project.lock import ProjectLock, acquire_lock, log_foreign_lock
 from scanassistant.updater import UpdateApplyResult, UpdateCheckResult, list_local_changes
 from scanassistant.watcher.monitor import FolderMonitor
-
-
-def _build_shortcuts_text(shortcuts: dict[str, dict[str, str]]) -> str:
-    g, c, nc = (
-        shortcuts[GLOBAL],
-        shortcuts[CAPTURE],
-        shortcuts[NAME_CONFLICT],
-    )
-    lines = [
-        "Global:",
-        f"  {g['new_campaign']}  New campaign (outside capture)",
-        f"  {g['open_campaign']}  Open a campaign (outside capture)",
-        f"  {g['quit']}  Quit",
-        f"  {g['search_csv']}  Search in the CSV viewer",
-        f"  {g['start_capture']}  Start capture (preparation)",
-        f"  {g['fullscreen']}  Full screen",
-        f"  {g['shortcuts_help']}  This help",
-        "",
-        "Capture mode:",
-        f"  {c['finalize']}  Finalize the current image",
-        f"  {c['reject']}  Reject the current image",
-        f"  {c['rotate']}  Rotate 90° (Shift+{c['rotate']}: the other way)",
-        f"  {c['go_to_name']}  Go to name",
-        f"  {c['rename_current']}  Rename current image (simple capture mode only —"
-        " full mode: Capture menu)",
-        f"  {c['recompute_frame']}  Recompute frame",
-        f"  {c['master_preview']}  Master preview",
-        f"  {c['cycle_preview']}  Cycle preview (negative / master,"
-        f" Shift+{c['cycle_preview']}: the other way)",
-        f"  {c['trigger_capture']}  Trigger the camera remotely (tethered camera only)",
-        f"  {c['pause_resume']}  Pause / Resume",
-        f"  {c['toggle_live_view']}  Toggle live view (tethered camera only)",
-        f"  {c['toggle_live_view_panel']}  Show/hide the live view panel"
-        " (tethered camera only — also View menu)",
-        f"  {c['pick_white_balance']}  Pick white balance from a neutral point in the preview"
-        " (applies to the rest of the session)",
-        f"  {c['stop_capture']}  Stop capture",
-        f"  {c['focus_idno']}  Focus the idno field (idno campaigns only)",
-        *(
-            [f"  {c['mark_chart']}  Mark the next photo as a colour chart (idno campaigns only)"]
-            if c["mark_chart"]
-            else []
-        ),
-        *(
-            [f"  {c['toggle_center_cross']}  Show/hide the live view centering symbol"]
-            if c["toggle_center_cross"]
-            else []
-        ),
-        *(
-            [
-                f"  {c['cycle_live_view_gain']}  Brighten the live view only"
-                " (x1, x2, x4, x8; the shot is unchanged)"
-            ]
-            if c["cycle_live_view_gain"]
-            else []
-        ),
-        "",
-        "Crop, always available in capture mode:",
-        "  Arrows  Move the frame (Shift: x10)",
-        "  +/-  Resize (Shift: larger step)",
-        "  Ctrl+Arrows  Rotate (Shift: x10)",
-        f"  {c['toggle_guides']}  Toggle rule-of-thirds guides",
-        "  Drag the frame's border or interior with the mouse to resize or move it",
-        "",
-        "Name conflict:",
-        f"  {nc['option_1']} / {nc['option_2']} / {nc['option_3']}  Pick an option",
-        "  Tab  Move between fields",
-    ]
-    return "\n".join(lines)
-
 
 # A cancelled copy stops within one chunk; the bound only covers a stalled disk.
 _COPY_STOP_TIMEOUT_MS = 10000
@@ -181,8 +109,7 @@ class MainWindow(QMainWindow):
         self._lock: ProjectLock | None = None
         self._lock_was_stale = False
         self._journal: Journal | None = None
-        self._shortcuts_window: QWidget | None = None
-        self._shortcuts_text_edit: QTextEdit | None = None
+        self._shortcuts_window: ShortcutsWindow | None = None
         self._update_check_worker: UpdateCheckWorker | None = None
         self._update_apply_worker: UpdateApplyWorker | None = None
         self._shutdown_panel: QWidget | None = None
@@ -608,6 +535,7 @@ class MainWindow(QMainWindow):
         self._stack.setCurrentWidget(self.project_screen)
         self.project_screen.set_naming_locked(False)
         self.project_menu.setEnabled(True)
+        self._refresh_shortcuts_window()  # the open campaign may have changed
         self._apply_menu_hints()
         # A `master` campaign has no positive to review.
         campaign = self.project_screen.campaign
@@ -731,8 +659,7 @@ class MainWindow(QMainWindow):
         self.capture_screen.set_shortcuts(self._shortcuts)
         self.check_frames_screen.set_shortcuts(self._shortcuts)
         self._apply_menu_hints()
-        if self._shortcuts_window is not None:
-            self._refresh_shortcuts_text()
+        self._refresh_shortcuts_window()
 
     # --- campaign creation / opening --------------------------------------------
 
@@ -1411,28 +1338,26 @@ class MainWindow(QMainWindow):
     # --- help ----------------------------------------------------------------
 
     def _show_shortcuts(self) -> None:
-        # No parent: a `QWidget(self)` would be embedded as a *child* of the
-        # main window (no title bar, not closable/movable) rather than
-        # becoming its own top-level window — same fix as `StatisticsScreen`.
+        # No parent: it is its own top-level window, not a child of the main one.
         if self._shortcuts_window is None:
-            window = QWidget()
-            window.setWindowTitle(t("menu.help_shortcuts"))
-            window.resize(520, 360)
-            text_edit = QTextEdit(window)
-            text_edit.setReadOnly(True)
-            layout = QVBoxLayout(window)
-            layout.addWidget(make_pin_checkbox(window))
-            layout.addWidget(text_edit)
-            self._shortcuts_window = window
-            self._shortcuts_text_edit = text_edit
-            self._refresh_shortcuts_text()
+            self._shortcuts_window = ShortcutsWindow()
+        self._refresh_shortcuts_window()
         self._shortcuts_window.show()
         self._shortcuts_window.raise_()
         self._shortcuts_window.activateWindow()
 
-    def _refresh_shortcuts_text(self) -> None:
-        if self._shortcuts_text_edit is not None:
-            self._shortcuts_text_edit.setPlainText(_build_shortcuts_text(self._shortcuts))
+    def _refresh_shortcuts_window(self) -> None:
+        if self._shortcuts_window is None:
+            return
+        campaign = self.project_screen.campaign
+        self._shortcuts_window.show_columns(
+            shortcut_columns(
+                self._shortcuts,
+                mode=campaign.mode if campaign is not None else "",
+                by_idno=campaign.naming.source == "idno" if campaign is not None else None,
+                camera=self.context.config.camera.enabled,
+            )
+        )
 
     def _show_about(self) -> None:
         QMessageBox.about(self, t("menu.help_about"), t("app.version_line", version=__version__))
