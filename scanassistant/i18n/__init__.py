@@ -31,3 +31,11 @@ def t(key: str, **kwargs: object) -> str:
     catalog = _CATALOGS[_current_language]
     template = catalog.get(key) or _CATALOGS[_DEFAULT_LANGUAGE][key]
     return template.format(**kwargs)
+
+
+def recenter_refusal(reason: str) -> str:
+    """Readable text for the code of a refused recentering (`core.recenter.RecenterRefused`)."""
+    key = f"recenter.refused.{reason}"
+    if key in _CATALOGS[_current_language] or key in _CATALOGS[_DEFAULT_LANGUAGE]:
+        return t(key)
+    return t("recenter.refused.other", reason=reason)

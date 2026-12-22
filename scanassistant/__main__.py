@@ -32,8 +32,14 @@ from scanassistant.core.events import (
 from scanassistant.core.events import Warning as WarningEvent
 from scanassistant.core.export_runner import MasterExportRunner
 from scanassistant.core.fs import RealFileSystem
+from scanassistant.core.recenter import (
+    RecenterRefused,
+    check_can_recenter,
+    recenter_campaign,
+    store_coin_margin,
+)
 from scanassistant.core.session import CaptureSession, SessionEvent
-from scanassistant.i18n import t
+from scanassistant.i18n import recenter_refusal, t
 from scanassistant.imaging.decoders import default_decoder
 from scanassistant.journal import techlog
 from scanassistant.journal.journal import Journal
@@ -65,6 +71,16 @@ def build_parser() -> argparse.ArgumentParser:
     capture.add_argument("--watched-folder", type=Path, default=None)
     capture.add_argument("--poll-interval", type=float, default=None)
 
+    recenter = subparsers.add_parser("recenter", help=t("cli.recenter_help"))
+    recenter.add_argument("--project", required=True, type=Path)
+    recenter.add_argument(
+        "--margin-pct",
+        type=float,
+        default=None,
+        help=t("cli.recenter_margin_help"),
+    )
+    recenter.add_argument("--force", action="store_true", help=t("cli.recenter_force_help"))
+
     return parser
 
 
@@ -89,6 +105,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run_create_campaign(args)
     if args.command == "capture":
         return _run_capture(args)
+    if args.command == "recenter":
+        return _run_recenter(args)
 
     from scanassistant.gui.app import run_gui
 
@@ -196,6 +214,86 @@ def _drive_capture(args: argparse.Namespace, opened: OpenedCampaign, *, lock: Pr
         session.stop()
 
     return 0
+
+
+def _run_recenter(args: argparse.Namespace) -> int:
+    try:
+        opened = open_campaign(args.project)
+        lock = acquire_lock(opened.paths.lock_file)
+    except (ScanAssistantError, OSError) as exc:
+        print(t("cli.capture_open_failed", error=str(exc)))
+        return 1
+    try:
+        journal = Journal(opened.paths.logs_dir)
+        decoder = default_decoder()
+        session = CaptureSession(
+            paths=opened.paths,
+            campaign=opened.campaign,
+            inventory=opened.inventory,
+            state=opened.state,
+            journal=journal,
+            fs=RealFileSystem(),
+            monitor=FolderMonitor(
+                Path(opened.campaign.capture.watched_folder or opened.paths.root),
+                opened.campaign.capture.extensions,
+                watch_mode="polling",
+            ),
+            export_runner=MasterExportRunner(
+                decoder=decoder,
+                campaign=opened.campaign,
+                paths=opened.paths,
+                metadata_writer=ExifToolMetadataWriter(),
+                journal=journal,
+            ),
+        )
+        try:
+            check_can_recenter(session)
+            if args.margin_pct is not None:
+                try:
+                    store_coin_margin(session, args.margin_pct)
+                except ValueError as exc:
+                    print(t("cli.recenter_margin_refused", error=str(exc)))
+                    return 1
+            report = recenter_campaign(
+                session,
+                decoder,
+                force=args.force,
+                progress=lambda done, total, name: (
+                    print(f"[{done}/{total}] {name}", flush=True) if name else None
+                ),
+            )
+        except RecenterRefused as exc:
+            print(t("cli.recenter_refused", reason=recenter_refusal(exc.reason)))
+            return 1
+        print(
+            t(
+                "cli.recenter_summary",
+                changed=report.count("recentered") + report.count("resized"),
+                total=report.total,
+                unchanged=report.count("unchanged"),
+                kept=report.count("kept"),
+                failed=report.count("failed"),
+                assemblies=report.assemblies,
+                seconds=round(report.seconds),
+            )
+        )
+        for outcome in report.outcomes:
+            if outcome.status in ("failed", "kept", "no_raw", "no_frame"):
+                print(
+                    t(
+                        "cli.recenter_listed",
+                        status=outcome.status,
+                        name=outcome.name,
+                        reason=outcome.reason,
+                    )
+                )
+        for idno in report.assembly_failures:
+            print(
+                t("cli.recenter_listed", status=t("cli.recenter_view_failed"), name=idno, reason="")
+            )
+        return 1 if report.count("failed") or report.assembly_failures else 0
+    finally:
+        lock.release()
 
 
 def _print_event(event: SessionEvent) -> None:

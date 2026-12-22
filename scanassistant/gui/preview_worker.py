@@ -17,6 +17,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QThread, Signal
 
+from scanassistant.imaging.coin_detect import CoinDetection, detect_coin
 from scanassistant.imaging.framing import FrameResult, budget_to_params, detect_frame
 from scanassistant.imaging.preview import Preview, extract_preview
 from scanassistant.imaging.raw import RawDecoder
@@ -28,6 +29,10 @@ from scanassistant.project.campaign import FramingConfig
 class PreviewResult:
     preview: Preview
     frame: FrameResult | None  # None if automatic framing is disabled (campaign.framing.enabled)
+    # `master`: the coin, in the pixels of the reference image; `None` when not asked
+    # (or when it failed: `coin_error` says why).
+    coin: CoinDetection | None = None
+    coin_error: str = ""
 
 
 # Detection (the GrabCut-based `detect_frame`, several seconds depending on
@@ -71,6 +76,7 @@ class PreviewWorker(QThread):
         skip_detection: bool = False,
         user_wb: list[float] | None = None,
         measure_highlights: bool = False,
+        find_coin: bool = False,
     ) -> None:
         super().__init__(parent)
         self._path = path
@@ -82,6 +88,7 @@ class PreviewWorker(QThread):
         self._skip_detection = skip_detection
         self._user_wb = user_wb
         self._measure_highlights = measure_highlights
+        self._find_coin = find_coin
 
     def start(self, *args, **kwargs) -> None:
         _running_workers.add(self)
@@ -98,9 +105,21 @@ class PreviewWorker(QThread):
         except Exception as exc:  # unreadable/corrupt RAW (E-05)
             self.failed.emit(str(exc))
             return
-        self.succeeded.emit(PreviewResult(preview=preview, frame=frame))
+        coin, coin_error = self._detect_coin(preview) if self._find_coin else (None, "")
+        self.succeeded.emit(
+            PreviewResult(preview=preview, frame=frame, coin=coin, coin_error=coin_error)
+        )
         if self._measure_highlights:
             self._run_highlights()
+
+    def _detect_coin(self, preview: Preview) -> tuple[CoinDetection | None, str]:
+        """The coin, in reference pixels. A failure leaves the preview intact: it is
+        journaled for the technical log and returned as text for the status line."""
+        try:
+            return detect_coin(preview.pixels).scaled(preview.scale_factor), ""
+        except Exception as exc:
+            get_logger().exception("coin detection failed on %s", self._path.name)
+            return None, f"{type(exc).__name__}: {exc}"
 
     def _run_highlights(self) -> None:
         """Mesure sur le RAW, après l'aperçu : un échec n'enlève rien à l'aperçu

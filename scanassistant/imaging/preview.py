@@ -40,6 +40,14 @@ class Preview:
     reference_width: int = 0  # full-resolution size of the developed image
     reference_height: int = 0
 
+    @property
+    def reference_size(self) -> tuple[int, int]:
+        """Full-resolution (width, height) of the image this preview stands for."""
+        return (
+            self.reference_width or round(self.width * self.scale_factor),
+            self.reference_height or round(self.height * self.scale_factor),
+        )
+
 
 def extract_preview(
     path: Path, decoder: RawDecoder, *, user_wb: list[float] | None = None

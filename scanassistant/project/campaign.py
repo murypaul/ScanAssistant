@@ -196,6 +196,12 @@ class MasterConfig(Persisted):
     # Side of the initial square frame, % of the short side of the developed image.
     square_side_pct: float = 100.0
     jpeg_subsampling: str = "4:4:4"  # 4:4:4 | 4:2:0
+    # The square frame is centered on the coin found in each new image, its side
+    # following the coin (see `coin_margin_pct`). `square_side_pct` then only sizes
+    # the first frame, before any coin has been found.
+    auto_center: bool = True
+    # Margin on each side of the coin, % of its diameter: side = diameter x (1 + 2 x margin).
+    coin_margin_pct: float = 10.0
     assembly: AssemblyConfig = field(default_factory=AssemblyConfig)
 
 
@@ -438,6 +444,10 @@ def _validate_master(self: Campaign) -> None:
             "master.jpeg_subsampling",
             f"must be one of {', '.join(JPEG_SUBSAMPLINGS)}: {master.jpeg_subsampling!r}",
         )
+    _require_type("master.auto_center", master.auto_center, bool)
+    _require_type("master.coin_margin_pct", master.coin_margin_pct, (int, float))
+    if not 0 <= master.coin_margin_pct <= 50:
+        raise InvalidCampaignError("master.coin_margin_pct", "must be within [0, 50]")
     assembly = master.assembly
     _require_type("master.assembly.enabled", assembly.enabled, bool)
     _require_type("master.assembly.quality", assembly.quality, int)
