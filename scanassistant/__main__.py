@@ -368,6 +368,8 @@ def _drive_capture(args: argparse.Namespace, opened: OpenedCampaign, *, lock: Pr
         print(t("cli.capture_recovery_report"))
         for line in report.summary_lines():
             print(f"  - {localized(line)}")
+        if report.failed_steps:
+            print(t("capture.recovery_incomplete"), file=sys.stderr)
     session.initial_scan()  # ignores pre-existing files by default
 
     poll_interval = args.poll_interval or poll_interval_s(

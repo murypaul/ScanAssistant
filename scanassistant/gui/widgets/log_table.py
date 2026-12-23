@@ -9,6 +9,7 @@ from pathlib import Path
 from PySide6.QtWidgets import QTableWidget, QTableWidgetItem, QWidget
 
 from scanassistant.i18n import t
+from scanassistant.journal.journal import read_journal_file
 
 _COLUMNS = ("ts", "level", "type", "action", "image", "details", "result")
 
@@ -25,7 +26,7 @@ class LogTableWidget(QTableWidget):
 
     def load_today(self, logs_dir: Path, *, type_filter: str = "", level_filter: str = "") -> None:
         path = logs_dir / f"events_{date.today():%Y-%m-%d}.jsonl"
-        entries = _read_entries(path)
+        entries = read_journal_file(path)
         if type_filter:
             entries = [e for e in entries if e.get("type") == type_filter]
         if level_filter:
@@ -40,15 +41,3 @@ class LogTableWidget(QTableWidget):
                 text = json.dumps(value) if isinstance(value, dict) else str(value)
                 self.setItem(row_index, col_index, QTableWidgetItem(text))
         self.resizeColumnsToContents()
-
-
-def _read_entries(path: Path) -> list[dict[str, object]]:
-    if not path.exists():
-        return []
-    entries: list[dict[str, object]] = []
-    for line in path.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        entries.append(json.loads(line))
-    return entries

@@ -686,6 +686,10 @@ _STRINGS: dict[str, str] = {
         "photos peuvent ne plus être reprises : redémarrez l'application."
     ),
     "error.E-10": "Fichier de campagne non valide : {field} - {detail}.",
+    "capture.recovery_incomplete": (
+        "Reprise incomplète, RAW intacts. Vérifiez la dernière image, puis "
+        "Campagne > Statistiques > Vérifier les fichiers."
+    ),
     "error.E-11": "CSV non importé : {count} problème(s).",
     "error.E-12": (
         "Plus de nom dans l'inventaire. Tapez-en un pour cette image, ou ajoutez des lignes au "

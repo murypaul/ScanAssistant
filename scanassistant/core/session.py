@@ -392,13 +392,17 @@ class CaptureSession:
         for entry in entries:
             self.export_queue.cancel(entry.name)
         for entry in entries:
-            context = rebuild_export_context(
-                entry.name,
-                self.paths,
-                self.fs,
-                self.campaign.capture.extensions,
-                entries=journal_entries,
-            )
+            try:
+                context = rebuild_export_context(
+                    entry.name,
+                    self.paths,
+                    self.fs,
+                    self.campaign.capture.extensions,
+                    entries=journal_entries,
+                )
+            except Exception:  # one image never keeps the capture from starting
+                get_logger().exception("rebuilding the queued export of %s failed", entry.name)
+                context = None
             if context is None:
                 # RAW gone or never framed: nothing to rebuild, the task is
                 # dropped - journaled so the missing export is traceable.

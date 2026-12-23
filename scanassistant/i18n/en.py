@@ -903,6 +903,10 @@ STRINGS: dict[str, str] = {
         "picked up automatically — save your work and restart the application."
     ),
     "error.E-10": "Invalid campaign file: {field} — {detail}.",
+    "capture.recovery_incomplete": (
+        "Recovery incomplete, RAW files are safe. Check the last image, then "
+        "Project > Statistics > Completeness check."
+    ),
     "error.E-11": "The CSV cannot be imported: {count} problem(s).",
     "error.E-12": (
         "No name left in the inventory. Type one for this image, or add rows to the"

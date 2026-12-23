@@ -895,8 +895,10 @@ class CaptureScreen(QWidget):
             self._camera_config is not None and self._camera_config.rotate_photos_180
         )
         self._configure_idno(campaign.naming.source == "idno")
+        recovery_failed = False
         if was_stale:
             report = perform_crash_recovery(self.session)
+            recovery_failed = bool(report.failed_steps)
             self._show_recovery_report(report)
         if not is_exiftool_available(exiftool_executable):
             # Persistent warning: exports will be produced without metadata.
@@ -922,6 +924,10 @@ class CaptureScreen(QWidget):
             int(poll_interval_s(campaign.capture.stabilization_delay_s) * 1000),
         )
         self._pump_timer.start(interval_ms)
+        if recovery_failed:  # after the other startup warnings, so none replaces it
+            message = {"message": t("capture.recovery_incomplete")}
+            self._set_status(format_warning(_CODE_PUMP_FAILED, message))
+            self._show_warning_banner(_CODE_PUMP_FAILED, message)
         self.setFocus()
 
     def stop(self, *, wait_for_exports: bool = True) -> None:
