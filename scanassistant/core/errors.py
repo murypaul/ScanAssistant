@@ -31,21 +31,6 @@ class IntegrityCheckFailedError(ScanAssistantError):
         super().__init__({"name": name})
 
 
-class InventoryExhaustedError(ScanAssistantError):
-    """E-12: CSV exhausted."""
-
-    code = "E-12"
-
-
-class WatchedFolderInaccessibleError(ScanAssistantError):
-    """E-07: watched folder inaccessible during capture."""
-
-    code = "E-07"
-
-    def __init__(self, reason: str) -> None:
-        super().__init__({"reason": reason})
-
-
 class NameConflictError(ScanAssistantError, ValueError):
     """Name conflict: needs operator arbitration (replace/rename) before
     the operation (ingestion, or `CaptureSession.rename_current`) can

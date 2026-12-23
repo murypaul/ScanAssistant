@@ -79,7 +79,6 @@ _MEASURED_FPS_WINDOW = 8  # rolling average over this many inter-frame gaps
 _FPS_LABEL_UPDATE_INTERVAL_S = 1.0  # display refresh — separate from the averaging window itself
 _ZOOM_MIN, _ZOOM_MAX = 1.0, 6.0
 _ZOOM_STEP = 1.15
-_LIVE_DOT_COLOR = QColor("#e2685c")
 # Live view on but no image for this long: the badge and a centred label say so
 # instead of leaving the last picture on screen as if it were current.
 _NO_IMAGE_AFTER_S = 2.0

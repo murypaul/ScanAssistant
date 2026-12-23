@@ -190,7 +190,6 @@ STRINGS: dict[str, str] = {
     "positive_review.propagation_done": "Applied to {count} image(s).",
     "positive_review.propagation_empty": "Select at least one other image first.",
     "positive_review.undo": "Undo (Ctrl+Z)",
-    "positive_review.redo": "Redo (Ctrl+Y)",
     "positive_review.loading": "Loading {name}…",
     "positive_review.rendering": "Updating preview for {name}…",
     "positive_review.regenerating": "Regenerating {name}…",
@@ -1014,14 +1013,12 @@ STRINGS: dict[str, str] = {
         "Each series is named after the idno read on its label, for example "
         "2024_5_4-001, 2024_5_4-002. No CSV file is needed."
     ),
-    "naming.locked_hint": "Naming settings cannot change during capture.",
     "capture.idno_placeholder": "Scan the label or press {shortcut} to type",
     "capture.idno_tooltip": "Idno of the object photographed next (press {shortcut} to type it)",
     "capture.idno_next_name": "Next name: {name}",
     "capture.idno_next_waiting": "Next name: (waiting for an idno)",
     "capture.idno_next_problem": "Next name: cannot be built ({problem})",
     "capture.idno_confirmed": "Idno confirmed",
-    "capture.idno_restored": "Idno field restored",
     "capture.chart_button": "Chart",
     "capture.chart_tooltip": "The next photo is a colour chart, named without a number",
     "capture.chart_armed": "Next photo: colour chart",
