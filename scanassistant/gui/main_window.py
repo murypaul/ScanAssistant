@@ -1637,14 +1637,6 @@ class MainWindow(QMainWindow):
             self, t("update.check_title"), t("update.apply_failed", error=result.error)
         )
 
-    def wait_for_update_workers(self) -> None:
-        """Attend les fils de mise à jour avant la fin de l'application, sans les
-        interrompre : détruire un fil actif fait abandonner Qt, et chaque commande
-        `git` ou `pip` qu'ils lancent a sa propre limite de temps."""
-        for worker in (self._update_check_worker, self._update_apply_worker):
-            if worker is not None:
-                worker.wait()
-
     # --- clean shutdown (processing.drain_on_exit) -----------------------------
 
     def closeEvent(self, event: QCloseEvent) -> None:

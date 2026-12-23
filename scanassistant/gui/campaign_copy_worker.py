@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import threading
-import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QThread, Signal
+from PySide6.QtCore import QObject, Signal
 
+from scanassistant.gui import kept_thread
 from scanassistant.journal.journal import Journal
 from scanassistant.journal.techlog import get_logger
 from scanassistant.project.campaign_copy import (
@@ -21,9 +21,9 @@ from scanassistant.project.campaign_copy import (
     scan_group,
 )
 
-# Kept alive until `finished`, whatever the widget that started it: Qt aborts the
-# process when a QThread is destroyed while still running.
-_running: set[_KeptThread] = set()
+
+class _CopyThread(kept_thread.KeptThread):
+    """A thread of the copy window."""
 
 
 def stop_running_copies(timeout_ms: int) -> None:
@@ -31,28 +31,12 @@ def stop_running_copies(timeout_ms: int) -> None:
 
     A cancelled copy removes its partial file, and the next run resumes where it stopped.
     """
-    deadline = time.monotonic() + timeout_ms / 1000
-    for worker in list(_running):
-        worker.cancel()
-    for worker in list(_running):
-        remaining_ms = max(0, int((deadline - time.monotonic()) * 1000))
-        if worker.wait(remaining_ms) or not worker.isRunning():
-            _running.discard(worker)
+    kept_thread.stop(_CopyThread, timeout_ms)
 
 
 def copies_running() -> bool:
     """True while a thread of the copy window is still at work."""
-    return any(worker.isRunning() for worker in _running)
-
-
-class _KeptThread(QThread):
-    def cancel(self) -> None:
-        pass
-
-    def start(self, *args, **kwargs) -> None:
-        _running.add(self)
-        self.finished.connect(lambda: _running.discard(self))
-        super().start(*args, **kwargs)
+    return kept_thread.running(_CopyThread)
 
 
 @dataclass
@@ -66,7 +50,7 @@ class CopyPreview:
     error: str = ""
 
 
-class CopyPreviewWorker(_KeptThread):
+class CopyPreviewWorker(_CopyThread):
     """Lists the campaign and checks the destination: slow on a network share or a USB disk."""
 
     completed = Signal(int, object)  # request number, CopyPreview
@@ -102,7 +86,7 @@ class CopyPreviewWorker(_KeptThread):
         self.completed.emit(self._number, preview)
 
 
-class CampaignCopyWorker(_KeptThread):
+class CampaignCopyWorker(_CopyThread):
     progressed = Signal(object)  # CopyProgress
     completed = Signal(object)  # CopyReport
     refused = Signal(str, object)  # CopyRefused.reason, details
