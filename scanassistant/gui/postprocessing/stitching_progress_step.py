@@ -370,6 +370,7 @@ class StitchingProgressStep(QWidget):
             render_params=s.render_params or RenderParams(),  # type: ignore[arg-type]
             manual=dict(manual or {}),
             previous=self._previous or (self.state.alignment if manual else None),
+            declared_grid=request.declared,
         )
         self._reset(request)
         self.mode = RUNNING
@@ -567,6 +568,12 @@ class StitchingProgressStep(QWidget):
                 self.status_message.emit(
                     t("stitch.status_done", name=Path(result.render.out_path).name)
                 )
+                if result.deliverables_error:
+                    note = t(
+                        "stitch.deliverables_failed", error=_first_line(result.deliverables_error)
+                    )
+                    self._show_banner(note, True)
+                    self.status_message.emit(note)
             self._refresh_all()
         except Exception as exc:  # noqa: BLE001 - frontière de slot
             get_logger().exception("stitching progress: end of run failed")

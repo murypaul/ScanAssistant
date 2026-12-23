@@ -389,9 +389,6 @@ class TiledImageView(QGraphicsView):
                 best = k
         return best
 
-    def cache_size(self, layer: str = "image") -> int:
-        return len(self._layers[layer].cache)
-
     def pending_count(self) -> int:
         return sum(len(layer.pending) for layer in self._layers.values())
 

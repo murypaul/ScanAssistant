@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-RENDER_SCHEMA_VERSION = 2
+RENDER_SCHEMA_VERSION = 3
 
 
 @dataclass(frozen=True)
@@ -65,6 +65,38 @@ class SeamReport:
     sharpness_step_median: float
     sharpness_step_p95: float
     worst_pairs: tuple[tuple[str, str, float], ...] = ()
+    pairs_over: tuple[tuple[str, str, float], ...] = ()
+    """Toutes les paires dont l'écart moyen dépasse 0,5 %, les pires d'abord (carte de QA-10)."""
+
+
+@dataclass(frozen=True)
+class ViewSharpness:
+    """Retard de netteté d'une vue sur la plus nette des vues qui la recouvrent (décades de S)."""
+
+    view_id: str
+    softness: float | None
+    """Moyenne sur les zones mesurées, pondérée par le nombre de cases ; `None` si non mesurée."""
+    relative: float | None
+    """`softness` moins la médiane de la série : positif, la vue est plus floue que la série."""
+    cells: int
+    zones: tuple[float | None, ...] = ()
+    """Retard par zone 3 x 3 de la vue (haut gauche, haut, haut droite, gauche, ...) ; `None` : trop
+    peu de cases communes pour mesurer."""
+
+
+@dataclass(frozen=True)
+class SharpnessReport:
+    """Netteté relative de la série (CT-03, QA-07) : informative, jamais un refus."""
+
+    views: tuple[ViewSharpness, ...]
+    series_median: float | None
+    zone_median: tuple[float | None, ...]
+    """Médiane sur les vues du retard de chaque zone 3 x 3 : motif répété d'une vue à l'autre."""
+    corner_gap: float | None
+    """Plus grand écart entre coins opposés de `zone_median` (décades)."""
+    softer_corner: str | None
+    """Coin le plus flou du motif (`top left`, `top right`, `bottom left`, `bottom right`)."""
+    cells: int = 0
 
 
 @dataclass(frozen=True)
@@ -113,3 +145,7 @@ class RenderResult:
     stats: RenderStats = field(default_factory=RenderStats)
     errors: tuple[str, ...] = ()
     cancelled: bool = False
+    sharpness: SharpnessReport | None = None
+    pixels_sha256: str = ""
+    """SHA-256 des pixels du niveau 0 : RVBA, 16 bits petit-boutiste, lignes de haut en bas, sans
+    en-tête ni compression. Même valeur quel que soit le découpage en bandes."""

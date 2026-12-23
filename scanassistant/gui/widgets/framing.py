@@ -653,10 +653,6 @@ class FramingController(QObject):
         self._sync_orientation()
         self.orientation_changed.emit()
 
-    def clear_line(self) -> None:
-        self._line = None
-        self._item.update()
-
     def _sync_orientation(self) -> None:
         self.view.set_view_rotation(self._quarters * 90.0 - self.angle_deg)
 

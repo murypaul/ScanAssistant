@@ -267,6 +267,19 @@ def _build_qss(brightness: str) -> str:
         background-color: {surface};
         border-left: 1px solid {border};
     }}
+    QWidget[role="report-page"] {{
+        background-color: {PREVIEW_BACKGROUND};
+    }}
+    QWidget[role="report-bar"] {{
+        background-color: {background};
+        border-bottom: 1px solid {border};
+    }}
+    QTextBrowser[role="report-view"] {{
+        background-color: {PREVIEW_BACKGROUND};
+        border: 0;
+        border-radius: 0;
+        padding: 18px 28px;
+    }}
     QWidget[role="info-panel"] QLabel {{
         background-color: transparent;
     }}

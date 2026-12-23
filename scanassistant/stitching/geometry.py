@@ -83,7 +83,6 @@ def _make_specs() -> dict[ModelKind, ModelSpec]:
 
 
 SPECS = _make_specs()
-MODEL_ORDER = (ModelKind.SIMILARITY, ModelKind.AFFINE, ModelKind.HOMOGRAPHY)
 
 
 def matrix(kind: ModelKind, params: np.ndarray) -> np.ndarray:
@@ -193,14 +192,13 @@ class CoverageRect:
     height: float
 
 
-def coverage(
+def coverage_mask(
     polygons: list[np.ndarray], *, cell_px: int, max_cells: int = 4_000_000
-) -> tuple[tuple[float, float, float, float], float, CoverageRect | None, int]:
-    """Emprise des contours, part couverte, plus grand rectangle entièrement couvert.
+) -> tuple[tuple[float, float, float, float], np.ndarray, float]:
+    """Emprise des contours et grille de cases couvertes : `((x0, y0, x1, y1), masque, côté)`.
 
-    Renvoie `((x0, y0, x1, y1), part couverte de l'emprise, rectangle ou None, taille de case)`.
-    Le rectangle est conservateur : un contour est tracé sur une grille de cases puis érodé
-    d'une case, donc aucune case du rectangle n'est à moitié couverte.
+    Le masque (uint8, 1 = couvert) a une case de marge vide tout autour ; la case `(r, c)` couvre
+    `x0 + (c - 1) * côté` et `y0 + (r - 1) * côté`.
     """
     allpts = np.concatenate(polygons)
     x0, y0 = allpts.min(axis=0)
@@ -213,6 +211,20 @@ def coverage(
     for poly in polygons:
         pts = np.rint((poly - [x0, y0]) / cell + 1.0).astype(np.int32)
         cv2.fillPoly(mask, [pts], 1)
+    return (float(x0), float(y0), float(x1), float(y1)), mask, cell
+
+
+def coverage(
+    polygons: list[np.ndarray], *, cell_px: int, max_cells: int = 4_000_000
+) -> tuple[tuple[float, float, float, float], float, CoverageRect | None, int]:
+    """Emprise des contours, part couverte, plus grand rectangle entièrement couvert.
+
+    Renvoie `((x0, y0, x1, y1), part couverte de l'emprise, rectangle ou None, taille de case)`.
+    Le rectangle est conservateur : un contour est tracé sur une grille de cases puis érodé
+    d'une case, donc aucune case du rectangle n'est à moitié couverte.
+    """
+    box, mask, cell = coverage_mask(polygons, cell_px=cell_px, max_cells=max_cells)
+    x0, y0, x1, y1 = box
     covered_share = float(mask.sum() * cell * cell / max((x1 - x0) * (y1 - y0), 1e-9))
     eroded = cv2.erode(
         mask, np.ones((3, 3), np.uint8), borderType=cv2.BORDER_CONSTANT, borderValue=0
@@ -224,7 +236,7 @@ def coverage(
         best = CoverageRect(
             float(x0 + (c0 - 1) * cell), float(y0 + (r0 - 1) * cell), ww * cell, hh * cell
         )
-    return (float(x0), float(y0), float(x1), float(y1)), min(covered_share, 1.0), best, int(cell)
+    return box, min(covered_share, 1.0), best, int(cell)
 
 
 def _largest_rectangle(mask: np.ndarray) -> tuple[int, int, int, int] | None:

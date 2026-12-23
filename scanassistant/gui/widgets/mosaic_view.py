@@ -76,9 +76,6 @@ class _Tile(QGraphicsPixmapItem):
     def center(self) -> QPointF:
         return self.pos() + QPointF(self.size[0] / 2, self.size[1] / 2)
 
-    def move_center(self, x: float, y: float) -> None:
-        self.setPos(x - self.size[0] / 2, y - self.size[1] / 2)
-
 
 class MosaicView(QGraphicsView):
     """Vue fixe : la scène est toujours cadrée en entier, sans défilement ni zoom."""
@@ -146,11 +143,6 @@ class MosaicView(QGraphicsView):
             image.fill(self._style.outline)
         tile.set_image(image)
 
-    def set_tile_ready(self, key: str, ready: bool = True) -> None:
-        tile = self._tiles.get(key)
-        if tile is not None:
-            self._retarget_opacity(key, 1.0 if ready else WAITING_OPACITY)
-
     def set_tiles_ready(self, keys: set[str]) -> None:
         """Éclaire ces vignettes en une seule animation (celles déjà claires sont laissées)."""
         todo = [
@@ -179,10 +171,6 @@ class MosaicView(QGraphicsView):
     def tile_center(self, key: str) -> QPointF | None:
         tile = self._tiles.get(key)
         return None if tile is None else tile.center()
-
-    def tile_opacity(self, key: str) -> float:
-        tile = self._tiles.get(key)
-        return 0.0 if tile is None else tile.opacity()
 
     def clear_tiles(self) -> None:
         self._timeline.stop()
@@ -220,13 +208,6 @@ class MosaicView(QGraphicsView):
             self._restart()
         else:
             self.finish_animation()
-
-    def _retarget_opacity(self, key: str, opacity: float) -> None:
-        tile = self._tiles[key]
-        self._snapshot()
-        pos = self._target[key][0] if key in self._target else tile.pos()
-        self._target[key] = (pos, opacity)
-        self._launch(True)
 
     def _restart(self) -> None:
         self._timeline.stop()

@@ -43,8 +43,9 @@ from scanassistant.gui.widgets.tiled_image_view import tile_to_image
 from scanassistant.i18n import t
 from scanassistant.journal.techlog import get_logger
 from scanassistant.stitching import sources
-from scanassistant.stitching.job import default_locations, output_inside_views
+from scanassistant.stitching.job import OutputInsideViews, default_locations
 from scanassistant.stitching.model import SettingsGap, ViewSource
+from scanassistant.stitching.sheet import DeclaredGrid
 
 log = logging.getLogger(__name__)
 
@@ -53,13 +54,6 @@ SCAN_THREADS = 3
 SUMMARY_DELAY_MS = 120
 PATTERNS = ("rows", "serpentine_rows", "columns", "serpentine_columns")
 _NOTE_GAPS = {"camera_white_balance", "white_balance_mode"}
-
-
-@dataclass(frozen=True)
-class DeclaredGrid:
-    rows: int
-    cols: int
-    pattern: str = "rows"
 
 
 @dataclass(frozen=True)
@@ -525,9 +519,12 @@ class StitchingViewsStep(QWidget):
         if self._folder is None:
             self.output_label.setText("")
             return
-        out, _ = default_locations(self._folder, self._out_dir)
-        self.output_label.setText(str(out.parent))
-        self.output_label.setToolTip(str(out.parent))
+        try:
+            shown = default_locations(self._folder, self._out_dir)[0].parent
+        except OutputInsideViews:
+            shown = self._out_dir or self._folder
+        self.output_label.setText(str(shown))
+        self.output_label.setToolTip(str(shown))
 
     # --- grille déclarée ---------------------------------------------------------------------
 
@@ -548,8 +545,9 @@ class StitchingViewsStep(QWidget):
     def _problem(self) -> str:
         if self._folder is None or len(self._items) < 2:
             return ""
-        out, _ = default_locations(self._folder, self._out_dir)
-        if output_inside_views(self._folder, out.parent):
+        try:
+            out, _ = default_locations(self._folder, self._out_dir)
+        except OutputInsideViews:
             return t("views.output_inside")
         if not _writable(out.parent):
             return t("views.output_unwritable")
@@ -573,7 +571,10 @@ class StitchingViewsStep(QWidget):
         if self._busy:
             self.stitch_requested.emit(None)  # renvoi vers l'étape Stitching
             return
-        out, work = default_locations(self._folder, self._out_dir)
+        try:
+            out, work = default_locations(self._folder, self._out_dir)
+        except OutputInsideViews:
+            return
         self._generation += 1  # arrête les lectures encore en attente
         request = StitchRequest(
             folder=self._folder,

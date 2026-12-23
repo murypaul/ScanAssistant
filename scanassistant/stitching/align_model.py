@@ -13,7 +13,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import StrEnum
 
-ALIGN_SCHEMA_VERSION = 1
+ALIGN_SCHEMA_VERSION = 2
 
 
 class AlignVerdict(StrEnum):
@@ -123,6 +123,32 @@ class Seam:
 
 
 @dataclass(frozen=True)
+class DisagreementCell:
+    """Désaccord des correspondances dans une case de l'image maître (`x`, `y` : indices)."""
+
+    x: int
+    y: int
+    n_points: int
+    max_px: float
+    rejected: int
+    """Points de paires écartées de l'ajustement."""
+    over: int
+    """Points dont le résidu dépasse le seuil `over_px` de la carte."""
+
+
+@dataclass(frozen=True)
+class Disagreement:
+    """Carte du désaccord local aux jointures, mesurée avant toute déformation locale (QA-09)."""
+
+    cell_px: int
+    over_px: float
+    cells: tuple[DisagreementCell, ...]
+    n_points: int = 0
+    rejected_points: int = 0
+    over_points: int = 0
+
+
+@dataclass(frozen=True)
 class Unplaced:
     view_id: str
     reason: UnplacedReason
@@ -176,3 +202,4 @@ class AlignmentResult:
     cancelled: bool = False
     manual_placements: dict[str, tuple[float, float]] = field(default_factory=dict)
     """Positions de centre données de l'extérieur, dans le repère d'ajustement (rejouables)."""
+    disagreement: Disagreement | None = None

@@ -23,6 +23,8 @@ from PySide6.QtWidgets import (
     QLabel,
     QProgressBar,
     QPushButton,
+    QStackedWidget,
+    QTextBrowser,
     QVBoxLayout,
     QWidget,
 )
@@ -183,10 +185,14 @@ class StitchingImageStep(QWidget):
         self.toolbar = self._build_toolbar()
         self.panel = self._build_panel()
 
+        self.report_page = self._build_report_page()
+        self.stack = QStackedWidget()
+        self.stack.addWidget(self.viewer)
+        self.stack.addWidget(self.report_page)
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
-        layout.addWidget(self.viewer, stretch=1)
+        layout.addWidget(self.stack, stretch=1)
         layout.addWidget(self.panel)
         self._build_shortcuts()
         self._set_open(False)
@@ -245,6 +251,33 @@ class StitchingImageStep(QWidget):
             row.addWidget(button, stretch=1)
             buttons.append(button)
         return frame, group, buttons
+
+    def _build_report_page(self) -> QWidget:
+        """Fiche de traitement lue dans l'étape même, à la place de l'image."""
+        page = QWidget()
+        page.setProperty("role", "report-page")
+        page.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        outer = QVBoxLayout(page)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        bar = QWidget()
+        bar.setProperty("role", "report-bar")
+        bar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        row = QHBoxLayout(bar)
+        row.setContentsMargins(24, 10, 16, 10)
+        self.report_title = QLabel()
+        self.report_title.setProperty("role", "secondary")
+        self.report_back = QPushButton(f"{t('image.report_back')}  Esc")
+        self.report_back.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.report_back.clicked.connect(self.hide_report)
+        row.addWidget(self.report_title, stretch=1)
+        row.addWidget(self.report_back)
+        self.report_view = QTextBrowser()
+        self.report_view.setProperty("role", "report-view")
+        self.report_view.setOpenLinks(False)
+        outer.addWidget(bar)
+        outer.addWidget(self.report_view, stretch=1)
+        return page
 
     def _build_panel(self) -> QWidget:
         panel = QWidget()
@@ -377,7 +410,7 @@ class StitchingImageStep(QWidget):
         buttons = QHBoxLayout()
         buttons.setSpacing(10)
         self.report_button = QPushButton(t("image.report"))
-        self.report_button.setEnabled(False)  # fiche de traitement : lot suivant
+        self.report_button.clicked.connect(self.toggle_report)
         self.save_button = QPushButton(f"{t('image.save')}  Ctrl+S")
         self.save_button.setProperty("role", "primary-action")
         self.save_button.clicked.connect(self.request_save)
@@ -411,10 +444,13 @@ class StitchingImageStep(QWidget):
             ("Escape", self.cancel),
         ]
         self._shortcuts = []
+        self._image_shortcuts = []  # inactifs tant que la fiche remplace l'image
         for sequence, slot in bindings:
             shortcut = QShortcut(QKeySequence(sequence), self)
             shortcut.activated.connect(slot)
             self._shortcuts.append(shortcut)
+            if sequence not in ("Ctrl+S", "Escape"):
+                self._image_shortcuts.append(shortcut)
 
     # --- ouverture ---------------------------------------------------------------------------
 
@@ -448,6 +484,8 @@ class StitchingImageStep(QWidget):
                 has_seams = True
             except (OSError, ValueError):
                 log.exception("seam map unreadable: %s", joints)
+        self.hide_report()
+        self.report_button.setVisible(stitched.report_path is not None)
         self.seams_label.setVisible(has_seams)
         self.seams_toggle.setVisible(has_seams)
         self.seams_toggle.setChecked(False)
@@ -477,6 +515,47 @@ class StitchingImageStep(QWidget):
         self.panel.setEnabled(is_open)
         self.toolbar.setEnabled(is_open)
         self._hint.setVisible(is_open)
+        if not is_open:
+            self.report_button.setVisible(False)
+
+    # --- fiche de traitement -----------------------------------------------------------------
+
+    @property
+    def is_report_open(self) -> bool:
+        return self.stack.currentWidget() is self.report_page
+
+    def toggle_report(self) -> None:
+        if self.is_report_open:
+            self.hide_report()
+        else:
+            self.show_report()
+
+    def show_report(self) -> bool:
+        """Affiche la fiche à la place de l'image. Faux (message dans la barre d'état) si elle
+        n'existe plus ou n'est pas lisible : l'image reste affichée."""
+        path = self._stitched.report_path if self._stitched is not None else None
+        if path is None:
+            return False
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            log.exception("report unreadable: %s", path)
+            self.status_message.emit(t("image.report_error", error=exc))
+            return False
+        self.report_view.setMarkdown(text)
+        self.report_view.moveCursor(self.report_view.textCursor().MoveOperation.Start)
+        self.report_title.setText(t("image.report_title", name=path.name))
+        self.stack.setCurrentWidget(self.report_page)
+        self.report_button.setText(t("image.report_back"))
+        for shortcut in self._image_shortcuts:
+            shortcut.setEnabled(False)
+        return True
+
+    def hide_report(self) -> None:
+        self.stack.setCurrentWidget(self.viewer)
+        self.report_button.setText(t("image.report"))
+        for shortcut in self._image_shortcuts:
+            shortcut.setEnabled(True)
 
     # --- bords et cadre ----------------------------------------------------------------------
 
@@ -752,11 +831,14 @@ class StitchingImageStep(QWidget):
         self._pool.start(self._task)
 
     def cancel(self) -> None:
-        """Échap : arrête l'enregistrement en cours, ou ferme la demande de confirmation."""
+        """Échap : arrête l'enregistrement en cours, ou ferme la demande de confirmation, ou
+        ferme la fiche."""
         if self._saving and self._token is not None:
             self._token.cancel()
         elif self.confirm_row.isVisible():
             self._hide_save_box()
+        elif self.is_report_open:
+            self.hide_report()
 
     def _on_save_progress(self, done: int, total: int) -> None:
         percent = int(100 * done / max(total, 1))
@@ -780,9 +862,6 @@ class StitchingImageStep(QWidget):
             name = Path(result.out_path).name
             self._show_status(t("image.saved", name=name), "ok")
             self.status_message.emit(t("image.saved", name=name))
-
-    def wait_for_save(self, timeout_ms: int = 10000) -> bool:
-        return self._pool.waitForDone(timeout_ms)
 
     def shutdown(self, timeout_ms: int = 15000) -> None:
         """Fermeture : annule l'enregistrement, libère la visionneuse et le lecteur."""

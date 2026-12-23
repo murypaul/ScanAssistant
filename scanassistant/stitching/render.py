@@ -26,6 +26,7 @@ rangées (le fichier temporaire est supprimé) : la relance refait seulement le 
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -62,6 +63,7 @@ from scanassistant.stitching.model import AnalysisResult, ViewSource
 from scanassistant.stitching.params import RenderParams
 from scanassistant.stitching.photometry import ViewPose
 from scanassistant.stitching.progress import BandRendered, PhotometryEstimated, PreviewReady
+from scanassistant.stitching.quality import summarise_sharpness
 from scanassistant.stitching.render_model import (
     RENDER_SCHEMA_VERSION,
     FieldViewInfo,
@@ -280,7 +282,20 @@ def _view_patch(
         (w // REDUCTION, h // REDUCTION),
         interpolation=cv2.INTER_AREA,
     )
-    return seams.Patch(k, ax0, ay0, lin, ramp, be.log_energy, be.valid_share, be.mean_level, sat_q)
+    zone = _zones(mx, my, pose.width, pose.height)
+    return seams.Patch(
+        k, ax0, ay0, lin, ramp, be.log_energy, be.valid_share, be.mean_level, sat_q, zone
+    )
+
+
+def _zones(mx: np.ndarray, my: np.ndarray, width: int, height: int) -> np.ndarray:
+    """Zone 3 x 3 de la vue (0..8, ligne par ligne) au centre de chaque case de `REDUCTION`."""
+    r = REDUCTION
+    cx = mx[r // 2 :: r, r // 2 :: r]
+    cy = my[r // 2 :: r, r // 2 :: r]
+    col = np.clip(np.floor(cx * (3.0 / width)), 0, 2)
+    row = np.clip(np.floor(cy * (3.0 / height)), 0, 2)
+    return (row * 3 + col).astype(np.uint8)
 
 
 def _luma(lin: np.ndarray) -> np.ndarray:
@@ -322,6 +337,10 @@ def render_block(ctx: _Context, bx: int, by: int, bw: int, bh: int) -> _BlockOut
         (ox, oy),
         ctx.cancel,
     )
+    if blend.best is not None:
+        acc.sharp = seams.measure_sharpness(
+            patches, blend.best, (margin, margin + bh, margin, margin + bw)
+        )
     return _BlockOut(rgba, blend.label[sl].copy(), len(patches), acc)
 
 
@@ -468,8 +487,12 @@ def render(
     on_event: Callable[[TaskEvent], None] | None = None,
     cancel: CancelToken | None = None,
     budget: MemoryBudget | None = None,
+    photometry_fixed: PhotometrySummary | None = None,
 ) -> RenderResult:
     """Rend l'image maître `out` (et `<out>_joints.tif`, `<out>_apercu.jpg` à côté).
+
+    `photometry_fixed` : gains et vignetage déjà connus (rejeu d'un projet) ; la photométrie n'est
+    alors ni échantillonnée ni ajustée, et la vue de champ n'est pas relue.
 
     Lève `Cancelled` si `cancel` est déclenché (rien n'est laissé à moitié écrit) ; toute autre
     exception est journalisée, rapportée par `TaskError(fatal=True)` puis relevée.
@@ -481,6 +504,8 @@ def render(
         raise ValueError("the work folder must be outside the views folder")
     if any((folder / v.path).resolve() == out for v in analysis.views):
         raise ValueError("the output file would overwrite a view")
+    if out.parent == folder or folder in out.parents:
+        raise ValueError("the output must not be inside the views folder")
     if alignment.extent is None or not alignment.views:
         raise ValueError("the alignment has no placed view to render")
     if params.block_margin_px < support_px() or params.block_margin_px % ALIGN_PX:
@@ -510,7 +535,7 @@ def render(
     with PeakSampler() as sampler:
         run.sampler = sampler
         try:
-            result = _render(run, analysis, alignment, folder, key, budget)
+            result = _render(run, analysis, alignment, folder, key, budget, photometry_fixed)
         except Cancelled:
             run.channel.emit(TaskCancelled(run.channel.stage))
             run.journal.log("STITCH", "render_cancelled", details={"stage": run.channel.stage})
@@ -579,6 +604,7 @@ def _render(
     folder: Path,
     key: str,
     budget: MemoryBudget | None,
+    photometry_fixed: PhotometrySummary | None = None,
 ) -> RenderResult:
     params = run.params
     b = alignment.distortion.b
@@ -610,7 +636,7 @@ def _render(
         for vt in wanted
     ]
     field_task: DevelopTask | None = None
-    if params.field_view and params.field_view in by_id:
+    if params.field_view and params.field_view in by_id and photometry_fixed is None:
         fv = by_id[params.field_view]
         field_task = DevelopTask(
             str(folder / fv.path),
@@ -681,38 +707,42 @@ def _render(
 
     # --- photometry --------------------------------------------------------------------------
     run.stage("photometry", 1)
-    centre = np.array([cw / 2.0, ch / 2.0])
-    reference = int(np.argmin([np.hypot(*(np.array(_centre(p)) - centre)) for p in poses]))
-    samples = photometry.sample_overlaps(poses, b, (cw, ch), quarter, params, run.cancel)
-    field_report: photometry.FieldViewReport | None = None
-    field_vig: np.ndarray | None = None
-    if params.field_view:
-        field_report, field_vig = _field_view(run, analysis, params, done, field_task, errors)
-    use_field = field_vig is not None and params.field_mode == "apply"
-    fit = photometry.fit(samples, len(poses), reference, params, field_vig if use_field else None)
-    if field_report is not None and field_vig is not None and not use_field:
-        field_report = photometry.FieldViewReport(
-            **{
-                **field_report.__dict__,
-                "mean_difference_pct": photometry.compare_vignetting(fit.vignetting, field_vig),
-            }
+    if photometry_fixed is not None:
+        summary, gains, vignetting = _fixed_photometry(photometry_fixed, ids)
+    else:
+        centre = np.array([cw / 2.0, ch / 2.0])
+        reference = int(np.argmin([np.hypot(*(np.array(_centre(p)) - centre)) for p in poses]))
+        samples = photometry.sample_overlaps(poses, b, (cw, ch), quarter, params, run.cancel)
+        field_report: photometry.FieldViewReport | None = None
+        field_vig: np.ndarray | None = None
+        if params.field_view:
+            field_report, field_vig = _field_view(run, analysis, params, done, field_task, errors)
+        use_field = field_vig is not None and params.field_mode == "apply"
+        fit = photometry.fit(
+            samples, len(poses), reference, params, field_vig if use_field else None
         )
-    summary = _photometry_summary(fit, ids, field_report, use_field)
+        if field_report is not None and field_vig is not None and not use_field:
+            field_report = photometry.FieldViewReport(
+                **{
+                    **field_report.__dict__,
+                    "mean_difference_pct": photometry.compare_vignetting(fit.vignetting, field_vig),
+                }
+            )
+        summary = _photometry_summary(fit, ids, field_report, use_field)
+        gains, vignetting = fit.gains, fit.vignetting
     run.channel.advance()
     run.channel.emit(
         PhotometryEstimated(
             len(poses),
-            fit.pair_count,
-            fit.corner_pct,
-            fit.pair_median_pct,
-            fit.pair_p95_pct,
-            None if field_report is None else field_report.used,
+            summary.pair_count,
+            summary.corner_pct,
+            summary.pair_median_pct,
+            summary.pair_p95_pct,
+            None if summary.field_view is None else summary.field_view.used,
         )
     )
-    run.end("photometry", pairs=fit.pair_count, corner_pct=list(fit.corner_pct))
-    ctx = _Context(
-        poses, b, fit.gains, fit.vignetting, ViewCache([], 1), params, (cw, ch), run.cancel
-    )
+    run.end("photometry", pairs=summary.pair_count, corner_pct=list(summary.corner_pct))
+    ctx = _Context(poses, b, gains, vignetting, ViewCache([], 1), params, (cw, ch), run.cancel)
     run.cancel.raise_if_cancelled()
     preview_img, preview_scale = early_preview(ctx, quarter, params.early_preview_px)
     run.channel.emit(PreviewReady(preview_img, preview_scale))
@@ -758,6 +788,7 @@ def _render(
     joints_dat = run.work / "joints.dat"
     labels = np.memmap(joints_dat, dtype=label_dtype, mode="w+", shape=(ch, cw))
     acc = seams.SeamAccumulator()
+    pixel_hash = hashlib.sha256()
     views_per_block: list[int] = []
     t_render = time.monotonic()
     pool = ThreadPoolExecutor(max_workers=plan.workers, thread_name_prefix="render")
@@ -815,6 +846,7 @@ def _render(
                     run.sampler.peak_bytes if run.sampler else None,
                 )
             )
+            pixel_hash.update(np.ascontiguousarray(strip, dtype="<u2"))
             yield strip
             del strip
 
@@ -874,6 +906,7 @@ def _render(
         **{
             **quality.__dict__,
             "worst_pairs": tuple((ids[a], ids[c], pct) for a, c, pct in quality.worst_pairs),
+            "pairs_over": tuple((ids[a], ids[c], pct) for a, c, pct in quality.pairs_over),
         }
     )
     stats = RenderStats(
@@ -909,7 +942,21 @@ def _render(
         white_balance=wb,
         stats=stats,
         errors=tuple(errors),
+        sharpness=summarise_sharpness(acc.sharp, ids),
+        pixels_sha256=pixel_hash.hexdigest(),
     )
+
+
+def _fixed_photometry(
+    given: PhotometrySummary, ids: list[str]
+) -> tuple[PhotometrySummary, np.ndarray, np.ndarray]:
+    """Gains `(n, 3)` dans l'ordre de `ids` et vignetage `(3, k)` d'une photométrie déjà connue."""
+    by_view = {v.view_id: v.gains for v in given.views}
+    missing = [vid for vid in ids if vid not in by_view]
+    if missing:
+        raise ValueError(f"no recorded gain for: {', '.join(missing)}")
+    gains = np.array([by_view[vid] for vid in ids], dtype=np.float64)
+    return given, gains, np.array(given.vignetting, dtype=np.float64)
 
 
 def _centre(pose: ViewPose) -> tuple[float, float]:

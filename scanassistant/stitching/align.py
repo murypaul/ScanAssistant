@@ -46,6 +46,8 @@ from scanassistant.stitching.align_model import (
     AlignmentResult,
     AlignStats,
     AlignVerdict,
+    Disagreement,
+    DisagreementCell,
     Distortion,
     Extent,
     ModelFit,
@@ -824,6 +826,7 @@ def _report(
     seams: list[Seam] = []
     per_view: dict[int, list[float]] = {}  # somme des carrés, nb de points, maximum
     all_norms: list[np.ndarray] = []
+    cells: dict[tuple[int, int], list[float]] = {}  # n, maximum, écartés, au-delà du seuil
     for pair in problem.pairs:
         r, qa = problem.residuals(outcome.params, b, pair)
         norms = np.linalg.norm(r, axis=1)
@@ -845,6 +848,7 @@ def _report(
                 pair.rejected_reason,
             )
         )
+        _bin_disagreement(cells, qa - origin, norms, not pair.active, params)
         if pair.active:
             all_norms.append(norms)
             for v in (pair.a, pair.b):
@@ -954,6 +958,49 @@ def _report(
         manual_placements={
             v: (float(x), float(y)) for v, (x, y) in manual.items() if v in placement_of
         },
+        disagreement=_disagreement(cells, params),
+    )
+
+
+def _bin_disagreement(
+    cells: dict[tuple[int, int], list[float]],
+    positions: np.ndarray,
+    norms: np.ndarray,
+    rejected: bool,
+    params: AlignParams,
+) -> None:
+    """Range les points d'une paire par case de `disagreement_cell_px` de l'image maître."""
+    size = params.disagreement_cell_px
+    ix = np.floor(positions[:, 0] / size).astype(np.int64)
+    iy = np.floor(positions[:, 1] / size).astype(np.int64)
+    key = iy * (1 << 20) + ix
+    order = np.argsort(key, kind="stable")
+    key, norms = key[order], norms[order]
+    uniq, start = np.unique(key, return_index=True)
+    over = norms > params.check_rms_px
+    for u, lo, hi in zip(
+        uniq.tolist(), start.tolist(), [*start[1:].tolist(), len(key)], strict=True
+    ):
+        cur = cells.setdefault((u & ((1 << 20) - 1), u >> 20), [0.0, 0.0, 0.0, 0.0])
+        n = hi - lo
+        cur[0] += n
+        cur[1] = max(cur[1], float(norms[lo:hi].max()))
+        cur[2] += n if rejected else 0
+        cur[3] += int(over[lo:hi].sum())
+
+
+def _disagreement(cells: dict[tuple[int, int], list[float]], params: AlignParams) -> Disagreement:
+    rows = tuple(
+        DisagreementCell(x, y, int(n), mx, int(rej), int(over))
+        for (x, y), (n, mx, rej, over) in sorted(cells.items(), key=lambda kv: (kv[0][1], kv[0][0]))
+    )
+    return Disagreement(
+        params.disagreement_cell_px,
+        params.check_rms_px,
+        rows,
+        sum(c.n_points for c in rows),
+        sum(c.rejected for c in rows),
+        sum(c.over for c in rows),
     )
 
 

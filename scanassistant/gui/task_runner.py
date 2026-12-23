@@ -10,6 +10,7 @@ from __future__ import annotations
 import atexit
 import contextlib
 import logging
+import multiprocessing
 import os
 import time
 from collections.abc import Callable, Hashable
@@ -20,6 +21,7 @@ from PySide6.QtCore import QObject, QThread, QTimer, Signal
 from scanassistant.core.eventqueue import EventQueue
 from scanassistant.core.longtask import Cancelled, CancelToken, TaskEvent
 from scanassistant.journal.techlog import get_logger
+from scanassistant.utils import exitcode
 
 MAX_REFRESH_HZ = 20
 
@@ -33,19 +35,35 @@ EXIT_GRACE_MS = 2000
 """Dernier délai accordé à un fil encore actif à la sortie du processus."""
 
 
+def _stop_children() -> None:
+    """Arrête les processus enfants de `multiprocessing` encore vivants : `os._exit` saute leur
+    nettoyage et ils resteraient orphelins jusqu'à la fin de leur travail."""
+    children = multiprocessing.active_children()
+    for child in children:
+        with contextlib.suppress(Exception):
+            child.terminate()
+    for child in children:
+        with contextlib.suppress(Exception):
+            child.join(1.0)
+
+
 def _exit_guard() -> None:
     """Garde-fou de sortie : un `QThread` détruit pendant qu'il tourne fait abandonner le
     processus (`QThread: Destroyed while thread is still running`, code 134). Si une tâche ignore
     encore l'annulation à la sortie, on lui laisse `EXIT_GRACE_MS`, puis le processus quitte tout
-    de suite (code 0, journaux vidés) sans détruire le fil : l'opérateur a fermé l'application,
-    le travail rangé est celui des étapes finies."""
+    de suite, avec le code de sortie que l'interpréteur allait rendre (`utils.exitcode`, 0 si
+    personne ne l'a mémorisé) et les journaux vidés, sans détruire le fil : l'opérateur a fermé
+    l'application, le travail rangé est celui des étapes finies. Les processus enfants d'un
+    calcul sont arrêtés d'abord (`_stop_children`) : `os._exit` saute le nettoyage de
+    `multiprocessing`."""
     stuck = [t for t in list(_running) if t.isRunning() and not t.wait(EXIT_GRACE_MS)]
     if stuck:
         get_logger().error(
             "exit with %d task thread(s) still running: exiting directly", len(stuck)
         )
+        _stop_children()
         logging.shutdown()
-        os._exit(0)
+        os._exit(exitcode.current())
 
 
 atexit.register(_exit_guard)

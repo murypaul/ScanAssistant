@@ -1,6 +1,9 @@
 """Ligne de commande : `analyse` (analyse seule), `align` (analyse, reprise sans recalcul, puis
-ajustement global) et `render` (analyse, alignement, puis image maître) :
-`python -m scanassistant.stitching render <dossier> --work <dossier> --out <fichier.tif>`."""
+ajustement global), `render` (analyse, alignement, puis image maître, avec sa fiche de traitement
+et son projet rejouable) :
+`python -m scanassistant.stitching render <dossier> --work <dossier> --out <fichier.tif>`, et
+`replay` (régénère l'image maître d'un projet, sans réanalyse) :
+`python -m scanassistant.stitching replay <projet.json> --out <fichier.tif>`."""
 
 from __future__ import annotations
 
@@ -17,7 +20,10 @@ from scanassistant.core.longtask import (
     TaskError,
     TaskEvent,
 )
+from scanassistant.journal.journal import Journal
 from scanassistant.stitching.align import ALIGN_FILE, align, load_alignment
+from scanassistant.stitching.deliverables import write_deliverables
+from scanassistant.stitching.job import output_inside_views
 from scanassistant.stitching.params import AlignParams, AnalysisParams, RenderParams
 from scanassistant.stitching.pipeline import RESULT_FILE, analyse, load_result
 from scanassistant.stitching.progress import (
@@ -25,6 +31,7 @@ from scanassistant.stitching.progress import (
     BandRendered,
     PhotometryEstimated,
 )
+from scanassistant.stitching.project import ProjectError, load_project, replay
 from scanassistant.stitching.render import RENDER_FILE, render
 from scanassistant.stitching.report import alignment_text, render_text, summary_text
 from scanassistant.utils.atomic import atomic_write_text
@@ -127,11 +134,31 @@ def main(argv: list[str] | None = None) -> int:
         "--render-set", action="append", default=[], metavar="NAME=VALUE", help="render parameter"
     )
     rd.add_argument("--quiet", action="store_true")
+    rp = sub.add_parser(
+        "replay",
+        help="regenerate the master image of a project (no analysis, no adjustment), checking "
+        "the source views by SHA-256",
+    )
+    rp.add_argument("project", type=Path, help="<name>_project.json written next to a master image")
+    rp.add_argument("--out", type=Path, required=True, help="master TIFF to write")
+    rp.add_argument(
+        "--folder", type=Path, default=None, help="views folder (default: the one in the project)"
+    )
+    rp.add_argument(
+        "--work", type=Path, default=None, help="work folder (default: temporary, removed)"
+    )
+    rp.add_argument("--workers", type=int, default=None)
+    rp.add_argument("--band", type=int, default=None, help="block and band height in pixels")
+    rp.add_argument("--memory-gib", type=float, default=None)
+    rp.add_argument("--overwrite", action="store_true", help="replace an existing output file")
+    rp.add_argument("--quiet", action="store_true")
     args = parser.parse_args(argv)
     if args.command == "align":
         return _align_command(args)
     if args.command == "render":
         return _render_command(args)
+    if args.command == "replay":
+        return _replay_command(args)
 
     changes: dict[str, object] = {"workers": args.workers, "refine": not args.no_refine}
     if args.min_links is not None:
@@ -289,12 +316,16 @@ def _render_command(args: argparse.Namespace) -> int:
     except (KeyError, ValueError) as exc:
         print(f"Error: bad option: {exc}", file=sys.stderr)
         return 2
+    if output_inside_views(args.folder, args.out.parent):
+        print(
+            f"Error: the master image must not be written in the views folder: {args.out}",
+            file=sys.stderr,
+        )
+        return 2
     show = _printer(args.quiet)
     try:
         analysis = analyse(args.folder, args.work, analysis_params, on_event=show)  # type: ignore[arg-type]
-        atomic_write_text(args.work / "summary.txt", summary_text(analysis) + "\n")
         alignment = align(analysis, args.work, align_params, on_event=show)  # type: ignore[arg-type]
-        atomic_write_text(args.work / "alignment_summary.txt", alignment_text(alignment) + "\n")
         result = render(
             analysis,
             alignment,
@@ -313,11 +344,70 @@ def _render_command(args: argparse.Namespace) -> int:
     except Exception as exc:  # noqa: BLE001 - déjà journalisée
         print(f"Error: {type(exc).__name__}: {exc} (see {args.work}/LOGS)", file=sys.stderr)
         return 1
-    text = render_text(result)
-    atomic_write_text(args.work / "render_summary.txt", text + "\n")
-    print(text)
+    print(render_text(result))
     print(f"\nFull result: {args.work / RENDER_FILE}")
+    try:
+        delivered = write_deliverables(
+            analysis,
+            alignment,
+            result,
+            analysis_params=analysis_params,  # type: ignore[arg-type]
+            align_params=align_params,  # type: ignore[arg-type]
+            render_params=render_params,  # type: ignore[arg-type]
+            journal=Journal(args.work / "LOGS"),
+        )
+    except Exception as exc:  # noqa: BLE001 - l'image maître est écrite
+        print(
+            f"Error: master image written, but not its report and project: "
+            f"{type(exc).__name__}: {exc} (see {args.work}/LOGS)",
+            file=sys.stderr,
+        )
+        return 1
+    print(f"Report: {delivered.report_md}\nProject: {delivered.project}")
     return 0
+
+
+def _replay_command(args: argparse.Namespace) -> int:
+    show = _printer(args.quiet)
+    try:
+        project = load_project(args.project)
+        outcome = replay(
+            project,
+            args.out,
+            folder=args.folder,
+            work=args.work,
+            workers=args.workers,
+            band_px=args.band,
+            memory_target_gib=args.memory_gib,
+            overwrite=args.overwrite,
+            on_event=show,
+        )
+    except ProjectError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+    except Cancelled:
+        print("Cancelled: nothing was left half written.", file=sys.stderr)
+        return 130
+    except (OSError, ValueError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+    except Exception as exc:  # noqa: BLE001 - déjà journalisée par le rendu
+        print(f"Error: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+    for line in outcome.version_differences:
+        print(f"Warning: {line}", file=sys.stderr)
+    if outcome.identical:
+        print(
+            f"Identical: {args.out} has the pixels of the original "
+            f"(SHA-256 {outcome.expected_sha256})."
+        )
+        return 0
+    print(
+        f"Different: the pixels of {args.out} differ from the original "
+        f"(expected {outcome.expected_sha256}, got {outcome.render.pixels_sha256}).",
+        file=sys.stderr,
+    )
+    return 3
 
 
 if __name__ == "__main__":

@@ -39,6 +39,9 @@ class Patch:
     valid_share: np.ndarray  # (h/r, w/r) float32
     level: np.ndarray  # (h/r, w/r) float32 : luminance moyenne des cases
     saturated: np.ndarray | None = None  # (h/r, w/r) part de pixels saturés de chaque case
+    zone: np.ndarray | None = (
+        None  # (h/r, w/r) uint8 : zone 3 x 3 de la vue (0..8, ligne par ligne)
+    )
 
     @property
     def x1(self) -> int:
@@ -66,6 +69,7 @@ class Blend:
     rgb: np.ndarray  # (H, W, 3) float32 dans [0, 1]
     covered: np.ndarray  # (H, W) bool
     label: np.ndarray  # (H, W) uint16 : 1 + indice de la vue de plus grand poids ; 0 hors vues
+    best: np.ndarray | None = None  # (H/r, W/r) float32 : S_max parmi les vues de chaque case
 
 
 def blend(
@@ -104,7 +108,7 @@ def blend(
     covered = total > 0
     rgb = np.clip(acc / np.maximum(total, 1e-30)[..., None], 0.0, 1.0)
     rgb[~covered] = 0.0
-    return Blend(rgb, covered, label)
+    return Blend(rgb, covered, label, best)
 
 
 # --- Contrôle des raccords (QA-10) -----------------------------------------------------------
@@ -117,8 +121,15 @@ class SeamAccumulator:
     cells: dict[tuple[int, int, int, int], list[float]] = field(default_factory=dict)
     boundary_cells: int = 0
     flat_cells: int = 0
+    sharp: dict[tuple[int, int], list[float]] = field(default_factory=dict)
+    """`(vue, zone) -> [somme de S_max - S, nombre de cases]` sur les cases couvertes par au moins
+    deux vues (CT-03)."""
 
     def merge(self, other: SeamAccumulator) -> None:
+        for key, (sd, n) in other.sharp.items():
+            cur = self.sharp.setdefault(key, [0.0, 0.0])
+            cur[0] += sd
+            cur[1] += n
         for key, (sd, n, ss) in other.cells.items():
             cur = self.cells.setdefault(key, [0.0, 0.0, 0.0])
             cur[0] += sd
@@ -144,6 +155,63 @@ def _window_stats(p: Patch) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         sat = cv2.boxFilter(p.saturated, -1, k, borderType=cv2.BORDER_CONSTANT, normalize=False)
         ok &= sat < 0.5  # une couture dans des hautes lumières écrêtées ne se voit pas
     return mean, contrast, ok
+
+
+SHARP_MIN_VALID = 0.99
+"""Part valide minimale d'une case pour que son énergie compte (bord de vue exclu)."""
+SHARP_MAX_SATURATED = 0.05
+SHARP_MIN_LEVEL = 1e-3
+
+
+def measure_sharpness(
+    patches: list[Patch],
+    best: np.ndarray,
+    inner: tuple[int, int, int, int],
+) -> dict[tuple[int, int], list[float]]:
+    """Retard de netteté de chaque vue sur la vue la plus nette au même endroit, par zone.
+
+    Pour chaque case de `inner` (`(y0, y1, x0, x1)` en pixels de la fenêtre, sans la marge) portée
+    par deux vues valides au moins : `S_max - S` de chaque vue, rangé par `(vue, zone 3 x 3 de la
+    vue)`. La même case, donc le même contenu : le retard ne vient que du flou, jamais de l'image.
+    """
+    r = REDUCTION
+    y0, y1, x0, x1 = inner
+    cy0, cy1, cx0, cx1 = -(-y0 // r), -(-y1 // r), -(-x0 // r), -(-x1 // r)
+    shape = best.shape
+    count = np.zeros(shape, np.uint8)
+    usable: list[tuple[Patch, tuple[slice, slice], np.ndarray]] = []
+    for p in patches:
+        if p.zone is None:
+            continue
+        qy, qx = p.y0 // r, p.x0 // r
+        h, w = p.log_energy.shape
+        ys = slice(max(cy0, qy), min(cy1, qy + h, shape[0]))
+        xs = slice(max(cx0, qx), min(cx1, qx + w, shape[1]))
+        if ys.start >= ys.stop or xs.start >= xs.stop:
+            continue
+        local = (slice(ys.start - qy, ys.stop - qy), slice(xs.start - qx, xs.stop - qx))
+        ok = p.valid_share[local] >= SHARP_MIN_VALID
+        ok &= p.level[local] > SHARP_MIN_LEVEL
+        if p.saturated is not None:
+            ok &= p.saturated[local] < SHARP_MAX_SATURATED
+        count[ys, xs] += ok
+        usable.append((p, (ys, xs), ok))
+    out: dict[tuple[int, int], list[float]] = {}
+    for p, (ys, xs), ok in usable:
+        qy, qx = p.y0 // r, p.x0 // r
+        local = (slice(ys.start - qy, ys.stop - qy), slice(xs.start - qx, xs.stop - qx))
+        sel = ok & (count[ys, xs] >= 2)
+        if not sel.any():
+            continue
+        late = (best[ys, xs] - p.log_energy[local])[sel].astype(np.float64)
+        zones = p.zone[local][sel].astype(np.int64)
+        sums = np.bincount(zones, weights=late, minlength=9)
+        counts = np.bincount(zones, minlength=9)
+        for z in np.nonzero(counts)[0].tolist():
+            cur = out.setdefault((p.view, z), [0.0, 0.0])
+            cur[0] += float(sums[z])
+            cur[1] += float(counts[z])
+    return out
 
 
 def measure_seams(
@@ -242,6 +310,9 @@ def measure_seams(
     return acc
 
 
+MAX_PAIRS_OVER = 300
+
+
 @dataclass(frozen=True)
 class SeamQuality:
     """Résumé des écarts aux coutures (contenu plat seulement)."""
@@ -258,6 +329,9 @@ class SeamQuality:
     sharpness_step_median: float  # |S_a - S_b| médian entre les deux côtés (log10 d'énergie)
     sharpness_step_p95: float
     worst_pairs: tuple[tuple[int, int, float], ...] = ()  # (vue a, vue b, écart en %)
+    pairs_over: tuple[
+        tuple[int, int, float], ...
+    ] = ()  # paires au-delà de 0,5 %, les pires d'abord
 
 
 def summarise(acc: SeamAccumulator, min_cells: int = 5) -> SeamQuality:
@@ -291,4 +365,9 @@ def summarise(acc: SeamAccumulator, min_cells: int = 5) -> SeamQuality:
         sharpness_step_median=float(np.median(seg_ds)),
         sharpness_step_p95=float(np.percentile(seg_ds, 95)),
         worst_pairs=tuple((a, b, float(p)) for (a, b), p in worst),
+        pairs_over=tuple(
+            (a, b, float(p))
+            for (a, b), p in sorted(pair_pct.items(), key=lambda kv: -kv[1])
+            if p > 0.5
+        )[:MAX_PAIRS_OVER],
     )

@@ -124,10 +124,6 @@ MATCH_FIELDS = (
 )
 
 
-def parameters_as_dict(params: AnalysisParams) -> dict[str, object]:
-    return {f.name: getattr(params, f.name) for f in fields(params)}
-
-
 PROJECTIVE_SIGMA_MAX = 1e-6
 """Plafond de `AlignParams.projective_sigma` (5 fois la valeur de départ) : au-delà, l'homographie
 est libre et dérive (échelles de 0,82 à 1,61 sur la série réelle)."""
@@ -198,6 +194,8 @@ class AlignParams:
     seam_median_px: float = 2.0
     seam_rms_px: float = 4.0
     max_seams: int = 40
+    disagreement_cell_px: int = 256
+    """Côté des cases de la carte du désaccord local aux jointures (pixels de l'image maître)."""
     coverage_cell_px: int = 32
     px_per_mm: float | None = None
     """Échelle déclarée par l'opérateur ; sans elle l'image maître est « sans échelle »."""

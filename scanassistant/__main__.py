@@ -41,6 +41,7 @@ from scanassistant.metadata.writer import ExifToolMetadataWriter
 from scanassistant.project.campaign import Campaign, OpenedCampaign, create_campaign, open_campaign
 from scanassistant.project.errors import ScanAssistantError
 from scanassistant.project.lock import ProjectLock, acquire_lock, log_foreign_lock
+from scanassistant.utils import exitcode
 from scanassistant.watcher.monitor import FolderMonitor
 from scanassistant.watcher.stability import poll_interval_s
 
@@ -217,4 +218,4 @@ def _print_event(event: SessionEvent) -> None:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(exitcode.run(main))

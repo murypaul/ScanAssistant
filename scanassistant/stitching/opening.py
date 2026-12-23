@@ -10,7 +10,9 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
+from scanassistant.i18n import t
 from scanassistant.stitching.align_model import AlignmentResult, Seam
+from scanassistant.stitching.quality import tilted_corner
 from scanassistant.stitching.render_model import RenderResult
 
 RENDER_FILE = "render.json"
@@ -25,8 +27,8 @@ class StitchedImage:
     render: RenderResult | None = None
     alignment: AlignmentResult | None = None
     focus_note: str | None = None
-    """Une phrase sur la mise au point, seulement si un défaut est signalé (renseignée par la
-    mesure de netteté)."""
+    """Une phrase sur la mise au point, seulement si un motif de netteté se répète d'une vue à
+    l'autre (`quality.tilted_corner`)."""
 
     @property
     def full_rect(self) -> tuple[float, float, float, float] | None:
@@ -36,6 +38,14 @@ class StitchedImage:
         if self.alignment is not None and self.alignment.extent is not None:
             return self.alignment.extent.full_rect
         return None
+
+    @property
+    def report_path(self) -> Path | None:
+        """Fiche de traitement (`<nom>_report.md`) à côté de l'image maître, si elle existe."""
+        from scanassistant.stitching.sheet import sheet_paths
+
+        path = sheet_paths(self.master)[0]
+        return path if path.is_file() else None
 
     @property
     def joints_path(self) -> Path | None:
@@ -95,7 +105,13 @@ def open_stitched(path: Path) -> StitchedImage:
         work=work if (render is not None or alignment is not None) else None,
         render=render,
         alignment=alignment,
+        focus_note=_focus_note(render),
     )
+
+
+def _focus_note(render: RenderResult | None) -> str | None:
+    corner = tilted_corner(render.sharpness) if render is not None else None
+    return None if corner is None else t(f"image.focus_softer_{corner.replace(' ', '_')}")
 
 
 def _locate(recorded: Path, work: Path) -> Path | None:
