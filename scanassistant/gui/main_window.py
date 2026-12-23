@@ -42,10 +42,15 @@ from scanassistant.core.errors import IllegalTransitionError
 from scanassistant.core.events import CriticalError
 from scanassistant.core.export_runner import MasterExportRunner
 from scanassistant.core.fs import RealFileSystem
-from scanassistant.core.positive_finalize_runner import PositiveFinalizeRunner
-from scanassistant.core.queue import PooledExportExecutor, ThreadedExportExecutor
+from scanassistant.core.queue import ThreadedExportExecutor
 from scanassistant.core.recenter import RecenterRefused, check_can_recenter
 from scanassistant.core.session import CaptureSession
+from scanassistant.core.session_factory import (
+    SessionSettings,
+    build_export_runner,
+    build_positive_pool,
+    build_session,
+)
 from scanassistant.gui.campaign_copy_worker import copies_running, stop_running_copies
 from scanassistant.gui.dialogs.preferences import PreferencesDialog
 from scanassistant.gui.errors import format_business_error, format_critical
@@ -82,7 +87,6 @@ from scanassistant.project.inventory import Inventory
 from scanassistant.project.layout import CampaignPaths
 from scanassistant.project.lock import ProjectLock, acquire_lock, log_foreign_lock
 from scanassistant.updater import UpdateApplyResult, UpdateCheckResult, list_local_changes
-from scanassistant.watcher.monitor import FolderMonitor
 
 if TYPE_CHECKING:
     from scanassistant.gui.postprocessing import PostProcessingScreen
@@ -1015,12 +1019,14 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, t("check_frames.title"), check_frames_refusal(reason))
             return
         # Its own runner: files are redone on a thread the export queue does not know.
-        runner = MasterExportRunner(
-            decoder=default_decoder(),
+        runner = build_export_runner(
             campaign=session.campaign,
             paths=session.paths,
-            metadata_writer=ExifToolMetadataWriter(executable=self.context.config.paths.exiftool),
             journal=session.journal,
+            decoder=default_decoder(),
+            exiftool_executable=self.context.config.paths.exiftool,
+            runner_class=MasterExportRunner,
+            writer_class=ExifToolMetadataWriter,
         )
         try:
             self.check_frames_screen.load(session, runner, default_decoder())
@@ -1086,51 +1092,36 @@ class MainWindow(QMainWindow):
                 name="scanassistant-offline-session-shutdown",
                 daemon=True,
             ).start()
-        monitor = FolderMonitor(
-            Path(campaign.capture.watched_folder or paths.root),
-            campaign.capture.extensions,
-            watch_mode="polling",
-            stabilization_delay_s=campaign.capture.stabilization_delay_s,
-            stabilization_timeout_s=campaign.capture.stabilization_timeout_s,
-            extra_ignored_suffixes=tuple(campaign.capture.extra_ignored_suffixes),
-        )
-        exiftool_executable = self.context.config.paths.exiftool
-        export_runner = MasterExportRunner(
-            decoder=default_decoder(),
+        settings = SessionSettings.from_config(self.context.config)
+        # Same dedicated jpeg_positive pool as the live-capture session: without it,
+        # "Confirm and next" on the calibration screen blocks on the full render.
+        self._offline_session = build_session(
             campaign=campaign,
-            paths=paths,
-            metadata_writer=ExifToolMetadataWriter(executable=exiftool_executable),
-            journal=journal,
-        )
-        # Same dedicated jpeg_positive pool `gui.screens.capture` wires for
-        # the live-capture session — without it, `CaptureSession` falls back
-        # to `InlineExportExecutor`, and every Confirm on the calibration
-        # screen (`regenerate_positive`) runs the ~16.7s render synchronously
-        # inside the call instead of handing it to a background worker,
-        # blocking "Confirm and next" on the full render every time.
-        positive_finalize_runner = PositiveFinalizeRunner(
-            decoder=default_decoder(),
-            campaign=campaign,
-            paths=paths,
-            metadata_writer=ExifToolMetadataWriter(executable=exiftool_executable),
-            journal=journal,
-        )
-        self._offline_session = CaptureSession(
-            paths=paths,
-            campaign=campaign,
-            inventory=inventory,
             state=state,
+            inventory=inventory,
+            paths=paths,
             journal=journal,
-            fs=RealFileSystem(),
-            monitor=monitor,
-            export_runner=export_runner,
-            export_executor=ThreadedExportExecutor(),
-            positive_finalize_runner=positive_finalize_runner,
-            positive_finalize_executor=PooledExportExecutor(
-                worker_count=self.context.config.processing.positive_finalize_workers
+            watched_folder=Path(campaign.capture.watched_folder or paths.root),
+            export_runner=build_export_runner(
+                campaign=campaign,
+                paths=paths,
+                journal=journal,
+                decoder=default_decoder(),
+                exiftool_executable=settings.exiftool_executable,
+                runner_class=MasterExportRunner,
+                writer_class=ExifToolMetadataWriter,
             ),
-            disk_warn_gb=self.context.config.thresholds.disk_warn_gb,
-            disk_critical_gb=self.context.config.thresholds.disk_critical_gb,
+            export_executor=ThreadedExportExecutor(),
+            positive_finalize=build_positive_pool(
+                campaign=campaign,
+                paths=paths,
+                journal=journal,
+                decoder=default_decoder(),
+                workers=self.context.config.processing.positive_finalize_workers,
+                exiftool_executable=settings.exiftool_executable,
+                writer_class=ExifToolMetadataWriter,
+            ),
+            settings=settings,
         )
         self._offline_session_journal = journal
         return self._offline_session
