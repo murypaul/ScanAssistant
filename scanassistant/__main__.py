@@ -37,15 +37,14 @@ from scanassistant.core.events import (
     StabilizationTimedOut,
 )
 from scanassistant.core.events import Warning as WarningEvent
-from scanassistant.core.export_runner import MasterExportRunner
-from scanassistant.core.fs import RealFileSystem
 from scanassistant.core.recenter import (
     RecenterRefused,
     check_can_recenter,
     recenter_campaign,
     store_coin_margin,
 )
-from scanassistant.core.session import CaptureSession, SessionEvent
+from scanassistant.core.session import SessionEvent
+from scanassistant.core.session_factory import build_export_runner, build_session
 from scanassistant.i18n import (
     apply_language,
     copy_refusal,
@@ -57,7 +56,6 @@ from scanassistant.i18n import (
 from scanassistant.imaging.decoders import default_decoder
 from scanassistant.journal import techlog
 from scanassistant.journal.journal import Journal
-from scanassistant.metadata.writer import ExifToolMetadataWriter
 from scanassistant.project.campaign import Campaign, OpenedCampaign, create_campaign, open_campaign
 from scanassistant.project.campaign_copy import (
     DEFAULT_GROUPS,
@@ -75,7 +73,6 @@ from scanassistant.project.layout import CampaignPaths
 from scanassistant.project.lock import ProjectLock, acquire_lock, live_holder, log_foreign_lock
 from scanassistant.utils import exitcode
 from scanassistant.utils.atomic import atomic_write_bytes
-from scanassistant.watcher.monitor import FolderMonitor
 from scanassistant.watcher.stability import poll_interval_s
 
 
@@ -333,31 +330,20 @@ def _drive_capture(args: argparse.Namespace, opened: OpenedCampaign, *, lock: Pr
         return 1
 
     journal = Journal(opened.paths.logs_dir)
-    monitor = FolderMonitor(
-        watched_folder,
-        opened.campaign.capture.extensions,
-        # Always "polling" here: this headless loop drives `tick()` itself
-        # without starting `FolderMonitor.start()`'s real watchdog thread —
-        # native mode, which assumes that thread, is reserved for the GUI.
-        watch_mode="polling",
-        stabilization_delay_s=opened.campaign.capture.stabilization_delay_s,
-        stabilization_timeout_s=opened.campaign.capture.stabilization_timeout_s,
-        extra_ignored_suffixes=tuple(opened.campaign.capture.extra_ignored_suffixes),
-    )
-    session = CaptureSession(
-        paths=opened.paths,
+    # The command line does not read the application settings: default thresholds,
+    # exiftool from the PATH, exports done in this thread.
+    session = build_session(
         campaign=opened.campaign,
-        inventory=opened.inventory,
         state=opened.state,
+        inventory=opened.inventory,
+        paths=opened.paths,
         journal=journal,
-        fs=RealFileSystem(),
-        monitor=monitor,
-        export_runner=MasterExportRunner(
-            decoder=default_decoder(),
+        watched_folder=watched_folder,
+        export_runner=build_export_runner(
             campaign=opened.campaign,
             paths=opened.paths,
-            metadata_writer=ExifToolMetadataWriter(),
             journal=journal,
+            decoder=default_decoder(),
         ),
     )
     log_foreign_lock(journal, lock)
@@ -402,24 +388,18 @@ def _run_recenter(args: argparse.Namespace) -> int:
     try:
         journal = Journal(opened.paths.logs_dir)
         decoder = default_decoder()
-        session = CaptureSession(
-            paths=opened.paths,
+        session = build_session(
             campaign=opened.campaign,
-            inventory=opened.inventory,
             state=opened.state,
+            inventory=opened.inventory,
+            paths=opened.paths,
             journal=journal,
-            fs=RealFileSystem(),
-            monitor=FolderMonitor(
-                Path(opened.campaign.capture.watched_folder or opened.paths.root),
-                opened.campaign.capture.extensions,
-                watch_mode="polling",
-            ),
-            export_runner=MasterExportRunner(
-                decoder=decoder,
+            watched_folder=Path(opened.campaign.capture.watched_folder or opened.paths.root),
+            export_runner=build_export_runner(
                 campaign=opened.campaign,
                 paths=opened.paths,
-                metadata_writer=ExifToolMetadataWriter(),
                 journal=journal,
+                decoder=decoder,
             ),
         )
         try:

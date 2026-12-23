@@ -11,12 +11,12 @@ preview never waits for it.
 
 from __future__ import annotations
 
-import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QThread, Signal
+from PySide6.QtCore import QObject, Signal
 
+from scanassistant.gui import kept_thread
 from scanassistant.imaging.coin_detect import CoinDetection, detect_coin
 from scanassistant.imaging.framing import FrameResult, budget_to_params, detect_frame
 from scanassistant.imaging.preview import Preview, extract_preview
@@ -35,31 +35,18 @@ class PreviewResult:
     coin_error: str = ""
 
 
-# Detection (the GrabCut-based `detect_frame`, several seconds depending on
-# `framing.detection_budget_s`) can outlive the widget that started it — the
-# operator moves to the next image, or closes the app, while one is still
-# running. Nothing else may then hold a reference to the worker; if Python
-# garbage-collects it while its thread is still running, Qt aborts the whole
-# process rather than raising a catchable error. Kept alive here,
-# independent of any widget's lifetime, until `finished` fires.
-_running_workers: set[PreviewWorker] = set()
-
-
 def wait_for_running_workers(timeout_ms: int) -> None:
-    """Attend tous les workers encore actifs, sous une borne globale.
+    """Attend tous les workers d'aperçu encore actifs, sous une borne globale.
 
-    Le worker courant d'un écran n'est pas le seul à tourner : un plus ancien,
-    dont la détection est plus lente, ne vit que dans le registre. Les workers
-    terminés sont retirés du registre sans attendre la file d'événements Qt.
+    Le worker courant d'un écran n'est pas le seul à tourner : un plus ancien, dont la
+    détection est plus lente, ne vit que dans le registre.
     """
-    deadline = time.monotonic() + timeout_ms / 1000
-    for worker in list(_running_workers):
-        remaining_ms = max(0, int((deadline - time.monotonic()) * 1000))
-        if worker.wait(remaining_ms) or not worker.isRunning():
-            _running_workers.discard(worker)
+    kept_thread.wait_for(PreviewWorker, timeout_ms)
 
 
-class PreviewWorker(QThread):
+class PreviewWorker(kept_thread.KeptThread):
+    # Detection can last several seconds and outlive the widget that started it (next
+    # image, application closing): kept alive by the registry until it has finished.
     succeeded = Signal(object)  # PreviewResult
     failed = Signal(str)
     # `HighlightStats`, or None when the file has no sensor mosaic to measure.
@@ -89,11 +76,6 @@ class PreviewWorker(QThread):
         self._user_wb = user_wb
         self._measure_highlights = measure_highlights
         self._find_coin = find_coin
-
-    def start(self, *args, **kwargs) -> None:
-        _running_workers.add(self)
-        self.finished.connect(lambda: _running_workers.discard(self))
-        super().start(*args, **kwargs)
 
     def run(self) -> None:
         try:

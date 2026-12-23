@@ -42,10 +42,15 @@ from scanassistant.core.errors import IllegalTransitionError
 from scanassistant.core.events import CriticalError
 from scanassistant.core.export_runner import MasterExportRunner
 from scanassistant.core.fs import RealFileSystem
-from scanassistant.core.positive_finalize_runner import PositiveFinalizeRunner
-from scanassistant.core.queue import PooledExportExecutor, ThreadedExportExecutor
+from scanassistant.core.queue import ThreadedExportExecutor
 from scanassistant.core.recenter import RecenterRefused, check_can_recenter
 from scanassistant.core.session import CaptureSession
+from scanassistant.core.session_factory import (
+    SessionSettings,
+    build_export_runner,
+    build_positive_pool,
+    build_session,
+)
 from scanassistant.gui.campaign_copy_worker import copies_running, stop_running_copies
 from scanassistant.gui.dialogs.preferences import PreferencesDialog
 from scanassistant.gui.errors import format_business_error, format_critical
@@ -82,7 +87,6 @@ from scanassistant.project.inventory import Inventory
 from scanassistant.project.layout import CampaignPaths
 from scanassistant.project.lock import ProjectLock, acquire_lock, log_foreign_lock
 from scanassistant.updater import UpdateApplyResult, UpdateCheckResult, list_local_changes
-from scanassistant.watcher.monitor import FolderMonitor
 
 if TYPE_CHECKING:
     from scanassistant.gui.postprocessing import PostProcessingScreen
@@ -90,6 +94,7 @@ if TYPE_CHECKING:
 
 # A cancelled copy stops within one chunk; the bound only covers a stalled disk.
 _COPY_STOP_TIMEOUT_MS = 10000
+_EXIT_LOCK_POLL_MS = 100  # watch of the threads a closed window left at work
 
 
 class _ShutdownPanel(QWidget):
@@ -140,6 +145,8 @@ class MainWindow(QMainWindow):
         self._shutdown_panel: QWidget | None = None
         self._shutdown_label: QLabel | None = None
         self._shutdown_timer: QTimer | None = None
+        self._exit_lock_timer: QTimer | None = None  # lock kept for threads still at work
+        self._exit_idle_polls = 0
         # Set only while `closeEvent` is draining `_offline_session` (no
         # active capture) through the shared shutdown panel — `_poll_shutdown`/
         # `_finish_shutdown` branch on it instead of always assuming
@@ -907,7 +914,56 @@ class MainWindow(QMainWindow):
         self.home_screen.set_recent_projects(self.context.config.general.recent_projects)
         self._rebuild_recent_menu()
 
+    def _release_lock_at_exit(self) -> None:
+        """Rend le verrou à la sortie. Un fil de l'écran des positifs encore au travail
+        peut écrire dans la campagne : le verrou est alors gardé jusqu'à sa fin, sans
+        retarder la fermeture de la fenêtre."""
+        self.positive_review_screen.stop_export_poll()
+        if not self.positive_review_screen.has_pending_workers():
+            self._release_lock_or_log()
+        elif self._exit_lock_timer is None:
+            self._exit_idle_polls = 0
+            self._exit_lock_timer = QTimer(self)
+            self._exit_lock_timer.timeout.connect(self._poll_exit_lock)
+            self._exit_lock_timer.start(_EXIT_LOCK_POLL_MS)
+
+    def _poll_exit_lock(self) -> None:
+        # Deux passages au repos de suite : le résultat d'un fil fini, encore en file
+        # d'attente, peut en lancer un autre.
+        busy = self.positive_review_screen.has_running_workers()
+        self._exit_idle_polls = 0 if busy else self._exit_idle_polls + 1
+        if self._exit_idle_polls >= 2:
+            self._release_lock_or_log()
+
+    def release_deferred_lock(self) -> None:
+        """Rend le verrou gardé à la fermeture, s'il y en a un : à appeler après la
+        dernière attente des fils, même si l'un d'eux a dépassé la borne."""
+        if self._exit_lock_timer is not None:
+            self._release_lock_or_log()
+
+    def _release_lock_or_log(self) -> None:
+        try:
+            self._release_lock()
+        except Exception as exc:  # noqa: BLE001 - the window closes all the same
+            # The lock left behind is taken over at the next opening, with recovery.
+            get_logger().exception("exit: campaign lock not released")
+            if self._journal is not None:
+                with contextlib.suppress(Exception):
+                    self._journal.log(
+                        "SYSTEM",
+                        "error",
+                        level="error",
+                        details={
+                            "action": "release_lock_at_exit",
+                            "error": f"{type(exc).__name__}: {exc}",
+                        },
+                        result="error",
+                    )
+
     def _release_lock(self) -> None:
+        if self._exit_lock_timer is not None:
+            self._exit_lock_timer.stop()
+            self._exit_lock_timer = None
         if self._lock is not None:
             self._lock.release()
             self._lock = None
@@ -1015,12 +1071,14 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, t("check_frames.title"), check_frames_refusal(reason))
             return
         # Its own runner: files are redone on a thread the export queue does not know.
-        runner = MasterExportRunner(
-            decoder=default_decoder(),
+        runner = build_export_runner(
             campaign=session.campaign,
             paths=session.paths,
-            metadata_writer=ExifToolMetadataWriter(executable=self.context.config.paths.exiftool),
             journal=session.journal,
+            decoder=default_decoder(),
+            exiftool_executable=self.context.config.paths.exiftool,
+            runner_class=MasterExportRunner,
+            writer_class=ExifToolMetadataWriter,
         )
         try:
             self.check_frames_screen.load(session, runner, default_decoder())
@@ -1086,51 +1144,36 @@ class MainWindow(QMainWindow):
                 name="scanassistant-offline-session-shutdown",
                 daemon=True,
             ).start()
-        monitor = FolderMonitor(
-            Path(campaign.capture.watched_folder or paths.root),
-            campaign.capture.extensions,
-            watch_mode="polling",
-            stabilization_delay_s=campaign.capture.stabilization_delay_s,
-            stabilization_timeout_s=campaign.capture.stabilization_timeout_s,
-            extra_ignored_suffixes=tuple(campaign.capture.extra_ignored_suffixes),
-        )
-        exiftool_executable = self.context.config.paths.exiftool
-        export_runner = MasterExportRunner(
-            decoder=default_decoder(),
+        settings = SessionSettings.from_config(self.context.config)
+        # Same dedicated jpeg_positive pool as the live-capture session: without it,
+        # "Confirm and next" on the calibration screen blocks on the full render.
+        self._offline_session = build_session(
             campaign=campaign,
-            paths=paths,
-            metadata_writer=ExifToolMetadataWriter(executable=exiftool_executable),
-            journal=journal,
-        )
-        # Same dedicated jpeg_positive pool `gui.screens.capture` wires for
-        # the live-capture session — without it, `CaptureSession` falls back
-        # to `InlineExportExecutor`, and every Confirm on the calibration
-        # screen (`regenerate_positive`) runs the ~16.7s render synchronously
-        # inside the call instead of handing it to a background worker,
-        # blocking "Confirm and next" on the full render every time.
-        positive_finalize_runner = PositiveFinalizeRunner(
-            decoder=default_decoder(),
-            campaign=campaign,
-            paths=paths,
-            metadata_writer=ExifToolMetadataWriter(executable=exiftool_executable),
-            journal=journal,
-        )
-        self._offline_session = CaptureSession(
-            paths=paths,
-            campaign=campaign,
-            inventory=inventory,
             state=state,
+            inventory=inventory,
+            paths=paths,
             journal=journal,
-            fs=RealFileSystem(),
-            monitor=monitor,
-            export_runner=export_runner,
-            export_executor=ThreadedExportExecutor(),
-            positive_finalize_runner=positive_finalize_runner,
-            positive_finalize_executor=PooledExportExecutor(
-                worker_count=self.context.config.processing.positive_finalize_workers
+            watched_folder=Path(campaign.capture.watched_folder or paths.root),
+            export_runner=build_export_runner(
+                campaign=campaign,
+                paths=paths,
+                journal=journal,
+                decoder=default_decoder(),
+                exiftool_executable=settings.exiftool_executable,
+                runner_class=MasterExportRunner,
+                writer_class=ExifToolMetadataWriter,
             ),
-            disk_warn_gb=self.context.config.thresholds.disk_warn_gb,
-            disk_critical_gb=self.context.config.thresholds.disk_critical_gb,
+            export_executor=ThreadedExportExecutor(),
+            positive_finalize=build_positive_pool(
+                campaign=campaign,
+                paths=paths,
+                journal=journal,
+                decoder=default_decoder(),
+                workers=self.context.config.processing.positive_finalize_workers,
+                exiftool_executable=settings.exiftool_executable,
+                writer_class=ExifToolMetadataWriter,
+            ),
+            settings=settings,
         )
         self._offline_session_journal = journal
         return self._offline_session
@@ -1637,14 +1680,6 @@ class MainWindow(QMainWindow):
             self, t("update.check_title"), t("update.apply_failed", error=result.error)
         )
 
-    def wait_for_update_workers(self) -> None:
-        """Attend les fils de mise à jour avant la fin de l'application, sans les
-        interrompre : détruire un fil actif fait abandonner Qt, et chaque commande
-        `git` ou `pip` qu'ils lancent a sa propre limite de temps."""
-        for worker in (self._update_check_worker, self._update_apply_worker):
-            if worker is not None:
-                worker.wait()
-
     # --- clean shutdown (processing.drain_on_exit) -----------------------------
 
     def closeEvent(self, event: QCloseEvent) -> None:
@@ -1702,20 +1737,20 @@ class MainWindow(QMainWindow):
 
         if self.capture_screen.session is None:
             if self._offline_session is None:
-                self._release_lock()
+                self._release_lock_at_exit()
                 super().closeEvent(event)
                 return
             pending = len(self._offline_session.export_queue)
             if pending == 0:
                 self._offline_session.shutdown_executors()
-                self._release_lock()
+                self._release_lock_at_exit()
                 super().closeEvent(event)
                 return
             if not self.context.config.processing.drain_on_exit:
                 # Abandon whatever's still in flight rather than block
                 # quitting on it — the pool's own worker threads are
                 # daemons, so they die with the process either way.
-                self._release_lock()
+                self._release_lock_at_exit()
                 super().closeEvent(event)
                 return
             event.ignore()
@@ -1727,12 +1762,12 @@ class MainWindow(QMainWindow):
         if pending == 0:
             # Nothing left to wait for: shut the executor thread down cleanly.
             self.capture_screen.finish_shutdown(wait_for_exports=True)
-            self._release_lock()
+            self._release_lock_at_exit()
             super().closeEvent(event)
             return
         if not self.context.config.processing.drain_on_exit:
             self.capture_screen.finish_shutdown(wait_for_exports=False)
-            self._release_lock()
+            self._release_lock_at_exit()
             super().closeEvent(event)
             return
 
@@ -1824,5 +1859,5 @@ class MainWindow(QMainWindow):
             self._shutdown_offline_session = None
         else:
             self.capture_screen.finish_shutdown(wait_for_exports=wait_for_exports)
-        self._release_lock()
+        self._release_lock_at_exit()
         self.close()

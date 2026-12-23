@@ -10,8 +10,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QThread, Signal
+from PySide6.QtCore import Signal
 
+from scanassistant.gui.kept_thread import KeptThread
 from scanassistant.updater import (
     UpdateApplyResult,
     UpdateCheckResult,
@@ -21,7 +22,13 @@ from scanassistant.updater import (
 )
 
 
-class UpdateCheckWorker(QThread):
+class _CommandThread(KeptThread):
+    """Runs `git` or `pip`: never cut, each command has its own time limit."""
+
+    never_cut = True
+
+
+class UpdateCheckWorker(_CommandThread):
     finished_check = Signal(object)  # UpdateCheckResult
 
     def __init__(self, app_dir: Path) -> None:
@@ -33,7 +40,7 @@ class UpdateCheckWorker(QThread):
         self.finished_check.emit(result)
 
 
-class UpdateApplyWorker(QThread):
+class UpdateApplyWorker(_CommandThread):
     finished_apply = Signal(object)  # UpdateApplyResult
 
     def __init__(
@@ -53,7 +60,7 @@ class UpdateApplyWorker(QThread):
         self.finished_apply.emit(result)
 
 
-class CameraDependencyInstallWorker(QThread):
+class CameraDependencyInstallWorker(_CommandThread):
     finished_install = Signal(object)  # UpdateApplyResult
 
     def __init__(self, app_dir: Path, python_executable: str) -> None:

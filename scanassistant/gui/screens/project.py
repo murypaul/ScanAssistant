@@ -1128,12 +1128,9 @@ class ProjectScreen(QWidget):
         self.export_queue_panel = ExportQueuePanel()
         layout = QVBoxLayout()
         layout.addWidget(self.export_queue_panel, 1)
-        self._export_queue_tab_widget = QWidget()
-        self._export_queue_tab_widget.setLayout(layout)
-        return self._export_queue_tab_widget
-
-    def show_export_queue_tab(self) -> None:
-        self._tabs.setCurrentIndex(self._tabs.indexOf(self._export_queue_tab_widget))
+        tab = QWidget()
+        tab.setLayout(layout)
+        return tab
 
     def _build_log_tab(self) -> QWidget:
         self.log_type_filter = QComboBox()

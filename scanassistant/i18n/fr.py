@@ -195,7 +195,6 @@ _STRINGS: dict[str, str] = {
     "positive_review.propagation_done": "Appliqué à {count} image(s).",
     "positive_review.propagation_empty": "Sélectionnez d'abord au moins une autre image.",
     "positive_review.undo": "Annuler (Ctrl+Z)",
-    "positive_review.redo": "Rétablir (Ctrl+Y)",
     "positive_review.loading": "Chargement de {name}…",
     "positive_review.rendering": "Mise à jour de l'aperçu de {name}…",
     "positive_review.regenerating": "Régénération de {name}…",
@@ -792,14 +791,12 @@ _STRINGS: dict[str, str] = {
         "Chaque série porte l'idno lu sur son étiquette, par exemple 2024_5_4-001, "
         "2024_5_4-002. Aucun CSV."
     ),
-    "naming.locked_hint": "Nommage non modifiable pendant la prise de vue.",
     "capture.idno_placeholder": "Scanner l'étiquette ou {shortcut} pour taper",
     "capture.idno_tooltip": "Idno du prochain objet photographié ({shortcut} pour le taper)",
     "capture.idno_next_name": "Prochain nom : {name}",
     "capture.idno_next_waiting": "Prochain nom : (en attente d'un idno)",
     "capture.idno_next_problem": "Prochain nom : impossible ({problem})",
     "capture.idno_confirmed": "Idno confirmé",
-    "capture.idno_restored": "Champ idno rétabli",
     "capture.chart_button": "Charte",
     "capture.chart_tooltip": "La prochaine photo est une charte couleur, nommée sans numéro",
     "capture.chart_armed": "Prochaine photo : charte couleur",

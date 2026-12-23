@@ -12,7 +12,7 @@ import copy
 from contextlib import ExitStack
 from typing import Any
 
-from PySide6.QtCore import QSignalBlocker, Qt, Signal
+from PySide6.QtCore import QSignalBlocker, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QFormLayout,
@@ -294,6 +294,3 @@ class NamingSettingsWidget(QWidget):
             self.preview_label.setText(t("naming.preview_problem", problem=failure))
         else:
             self.preview_label.setText(t("naming.preview", name=name, chart=chart))
-
-    def focus_first(self) -> None:
-        self.template_edit.setFocus(Qt.FocusReason.OtherFocusReason)

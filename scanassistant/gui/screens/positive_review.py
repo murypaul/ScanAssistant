@@ -56,7 +56,6 @@ cached_linear`'s freshness check, `_print_engine_loaded_for`).
 from __future__ import annotations
 
 import contextlib
-import time
 from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -66,7 +65,7 @@ from typing import Any
 import cv2
 import numpy as np
 from PIL import Image
-from PySide6.QtCore import QEvent, QObject, QPointF, QSize, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, QPointF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QCloseEvent, QIcon, QKeyEvent, QPixmap, QResizeEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -86,6 +85,7 @@ from scanassistant.core.positive_review import list_positives_by_category
 from scanassistant.core.queue import ExportContext
 from scanassistant.core.recovery import read_journal_entries, rebuild_export_context
 from scanassistant.core.session import CaptureSession
+from scanassistant.gui.kept_thread import KeptThread
 from scanassistant.gui.widgets.histogram_widget import HistogramWidget
 from scanassistant.gui.widgets.preview_area import PreviewArea
 from scanassistant.gui.widgets.print_calibration_panel import AutoValues, PrintCalibrationPanel
@@ -165,7 +165,7 @@ _THUMBNAIL_REFRESH_ATTEMPTS = 40  # ~16s at the interval above
 _LIVE_PREVIEW_MAX_DIM = 1024
 
 
-class _CallWorker(QThread):
+class _CallWorker(KeptThread):
     """Runs a zero-arg callable on a background `QThread` and reports back
     via a signal — used for every print_engine operation this screen used
     to run synchronously on the GUI thread (decode, regenerate, propagate,
@@ -572,6 +572,17 @@ class PositiveReviewScreen(QWidget):
         for worker in list(self._workers):
             worker.wait()
 
+    def stop_export_poll(self) -> None:
+        """À la sortie : plus de relève, qui relancerait un fil écrivant dans la campagne."""
+        self._export_poll_timer.stop()
+
+    def has_pending_workers(self) -> bool:
+        """Vrai tant qu'un fil de l'écran n'a pas fini et rendu son résultat."""
+        return bool(self._workers)
+
+    def has_running_workers(self) -> bool:
+        return any(worker.isRunning() for worker in self._workers)
+
     def save_pending_before_quit(self) -> None:
         """Enregistre le réglage qui attend encore son délai, avant que l'application
         ne libère la session. Sans réglage en attente, rien n'est écrit.
@@ -602,13 +613,6 @@ class PositiveReviewScreen(QWidget):
                     },
                     result="error",
                 )
-
-    def wait_for_workers_before_exit(self, timeout_ms: int) -> None:
-        """Attend les fils encore actifs, `timeout_ms` au plus en tout : détruire un
-        fil actif fait abandonner Qt."""
-        deadline = time.monotonic() + timeout_ms / 1000
-        for worker in list(self._workers):
-            worker.wait(max(0, int((deadline - time.monotonic()) * 1000)))
 
     def closeEvent(self, event: QCloseEvent) -> None:
         # Otherwise a tick after this point starts a worker nothing waits for.

@@ -65,16 +65,19 @@ from scanassistant.core.events import (
     StabilizationTimedOut,
 )
 from scanassistant.core.events import Warning as WarningEvent
-from scanassistant.core.export_runner import MasterExportRunner
 from scanassistant.core.fs import FileSystem
-from scanassistant.core.positive_finalize_runner import PositiveFinalizeRunner
 from scanassistant.core.queue import (
     ExportExecutor,
     ExportRunner,
     InlineExportExecutor,
-    PooledExportExecutor,
 )
 from scanassistant.core.session import CaptureSession, SessionHistoryEntry
+from scanassistant.core.session_factory import (
+    SessionSettings,
+    build_export_runner,
+    build_positive_pool,
+    build_session,
+)
 from scanassistant.gui.errors import format_critical, format_warning
 from scanassistant.gui.preview_worker import (
     PreviewResult,
@@ -106,14 +109,12 @@ from scanassistant.imaging.raw import RawDecoder
 from scanassistant.imaging.white_balance import sample_white_balance
 from scanassistant.journal.journal import Journal
 from scanassistant.journal.techlog import get_logger
-from scanassistant.metadata.writer import ExifToolMetadataWriter
 from scanassistant.metadata.writer import is_available as is_exiftool_available
 from scanassistant.project.campaign import MODE_MASTER, Campaign, save_campaign
 from scanassistant.project.errors import InvalidCampaignError
 from scanassistant.project.inventory import MAX_NAME_LENGTH, STATUS_COLUMN, Inventory
 from scanassistant.project.layout import CampaignPaths
 from scanassistant.project.state import FramingState, ProjectState
-from scanassistant.watcher.monitor import FolderMonitor
 from scanassistant.watcher.stability import poll_interval_s
 
 _STATUS_MESSAGE_DURATION_MS = 5000
@@ -835,60 +836,45 @@ class CaptureScreen(QWidget):
         max_name_length: int = MAX_NAME_LENGTH,
         export_queue_warn_threshold: int = 20,
     ) -> None:
-        monitor = FolderMonitor(
-            Path(campaign.capture.watched_folder),
-            campaign.capture.extensions,
-            watch_mode="polling",
-            stabilization_delay_s=campaign.capture.stabilization_delay_s,
-            stabilization_timeout_s=campaign.capture.stabilization_timeout_s,
-            extra_ignored_suffixes=tuple(campaign.capture.extra_ignored_suffixes),
-        )
         if self._camera_controller is not None:
             self._camera_controller.set_download_folder(Path(campaign.capture.watched_folder))
-        export_runner = self._export_runner_override or MasterExportRunner(
-            decoder=self._decoder,
+        export_runner = self._export_runner_override or build_export_runner(
             campaign=campaign,
             paths=paths,
-            metadata_writer=ExifToolMetadataWriter(executable=exiftool_executable),
             journal=journal,
+            decoder=self._decoder,
+            exiftool_executable=exiftool_executable,
         )
-        # Dedicated pool for jpeg_positive: a real render measured ~16.7s
-        # (RAW decode + density-domain), enough to make the master export
-        # queue fall behind capture if it ran on the same single worker as
-        # tiff/jpeg_master above. An injected `export_runner` override (tests)
-        # means every export kind, jpeg_positive included, should go through
-        # that same fake/deterministic runner instead — reused here rather
-        # than spinning up a real pooled decode against it.
+        # An injected runner (tests) takes the positives too.
         if self._export_runner_override is not None:
-            positive_finalize_runner: ExportRunner | None = self._export_runner_override
-            positive_finalize_executor: ExportExecutor | None = self._make_export_executor()
+            positive_finalize = (self._export_runner_override, self._make_export_executor())
         else:
-            positive_finalize_runner = PositiveFinalizeRunner(
-                decoder=self._decoder,
+            positive_finalize = build_positive_pool(
                 campaign=campaign,
                 paths=paths,
-                metadata_writer=ExifToolMetadataWriter(executable=exiftool_executable),
                 journal=journal,
+                decoder=self._decoder,
+                workers=self._positive_finalize_workers,
+                exiftool_executable=exiftool_executable,
             )
-            positive_finalize_executor = PooledExportExecutor(
-                worker_count=self._positive_finalize_workers
-            )
-        self.session = CaptureSession(
-            paths=paths,
+        self.session = build_session(
             campaign=campaign,
-            inventory=inventory,
             state=state,
+            inventory=inventory,
+            paths=paths,
             journal=journal,
+            watched_folder=Path(campaign.capture.watched_folder),
             fs=fs,
-            monitor=monitor,
             export_runner=export_runner,
             export_executor=self._make_export_executor(),
-            positive_finalize_runner=positive_finalize_runner,
-            positive_finalize_executor=positive_finalize_executor,
-            disk_warn_gb=disk_warn_gb,
-            disk_critical_gb=disk_critical_gb,
-            max_name_length=max_name_length,
-            export_queue_warn_threshold=export_queue_warn_threshold,
+            positive_finalize=positive_finalize,
+            settings=SessionSettings(
+                exiftool_executable=exiftool_executable,
+                disk_warn_gb=disk_warn_gb,
+                disk_critical_gb=disk_critical_gb,
+                max_name_length=max_name_length,
+                export_queue_warn_threshold=export_queue_warn_threshold,
+            ),
             session_history=self._session_history_by_root.get(paths.root),
         )
         self.session.turn_new_photos_180 = lambda: bool(
