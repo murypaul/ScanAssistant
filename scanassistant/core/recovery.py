@@ -13,10 +13,9 @@ content frame.
 
 from __future__ import annotations
 
-import json
-
 from scanassistant.core.fs import FileSystem
 from scanassistant.core.queue import ExportContext
+from scanassistant.journal.journal import read_journal_file
 from scanassistant.project.layout import CampaignPaths
 from scanassistant.project.positive_overrides import load_positive_overrides
 
@@ -29,16 +28,15 @@ _FRAME_DETAIL_KEYS = ("x", "y", "width", "height", "angle_deg")
 
 
 def read_journal_entries(paths: CampaignPaths, fs: FileSystem) -> list[dict]:
-    """Replays every `LOGS/events_*.jsonl` file, in chronological order."""
+    """Replays every `LOGS/events_*.jsonl` file, in chronological order.
+
+    An unreadable line or file is left out, so an entry may be missing.
+    """
     entries: list[dict] = []
     for log_path in sorted(fs.list_dir(paths.logs_dir)):
         if log_path.suffix != ".jsonl":
             continue
-        for line in fs.read_text(log_path).splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            entries.append(json.loads(line))
+        entries.extend(read_journal_file(log_path, fs.read_bytes))
     return entries
 
 
