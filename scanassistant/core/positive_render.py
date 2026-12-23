@@ -59,6 +59,16 @@ def render_positive_jpeg(
     final_width, final_height = framing.final_dimensions_px
     final_dimensions_px = (final_width, final_height)
     user_wb = campaign.imaging.white_balance
+    # Relevée avant le décodage : un RAW remplacé pendant le rendu ne doit pas prêter son
+    # empreinte aux pixels de l'ancien.
+    fingerprint = positive_linear_cache.DecodeFingerprint.for_decode(
+        raw_path=context.raw_path,
+        frame=frame,
+        rotation_deg=context.rotation_deg,
+        size_mode=framing.size_mode,
+        final_dimensions_px=final_dimensions_px,
+        white_balance=user_wb,
+    )
     # Décodé ici, et non par `print_engine.render_print` qui masque le tableau intermédiaire :
     # le décodage RAW linéaire (l'essentiel du temps de rendu) alimente aussi le cache de
     # l'écran de réglage, qui n'a alors pas à le refaire.
@@ -92,14 +102,7 @@ def render_positive_jpeg(
         name,
         linear,
         geometry.frame_in_output,
-        positive_linear_cache.DecodeFingerprint.for_decode(
-            raw_path=context.raw_path,
-            frame=frame,
-            rotation_deg=context.rotation_deg,
-            size_mode=framing.size_mode,
-            final_dimensions_px=final_dimensions_px,
-            white_balance=user_wb,
-        ),
+        fingerprint,
         content_frame=fraction if automatic else None,
         content_mask_source=result.content_mask_source if automatic else None,
     )

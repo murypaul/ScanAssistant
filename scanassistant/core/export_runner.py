@@ -33,7 +33,8 @@ from scanassistant.project.layout import CampaignPaths
 
 _CacheKey = tuple[
     str,
-    str,
+    tuple[str, int, int],
+    int,
     tuple[int, int, int, int, float],
     str,
     str,
@@ -50,6 +51,16 @@ _WRITE_ATTEMPTS = 2  # E-06: two attempts, then the image is flagged ERROR
 def _final_dimensions(values: list[int]) -> tuple[int, int]:
     width, height = values
     return (width, height)
+
+
+def _raw_identity(context: ExportContext) -> tuple[str, int, int]:
+    """Which photo is behind the name: a rejected or replaced image leaves its name to
+    another RAW."""
+    try:
+        stat = context.raw_path.stat()
+    except OSError:  # developing it is what reports the unreadable RAW
+        return (context.source_file, -1, -1)
+    return (context.source_file, stat.st_size, stat.st_mtime_ns)
 
 
 class MasterExportRunner:
@@ -202,8 +213,10 @@ class MasterExportRunner:
         white_balance = self._campaign.imaging.white_balance
         # The exact sRGB curve only for `master`: the other modes keep their rendering.
         gamma = SRGB_GAMMA if self._campaign.mode == MODE_MASTER else None
+        # Read before developing: a RAW replaced meanwhile must not pass for this one.
         key: _CacheKey = (
             name,
+            _raw_identity(context),
             context.rotation_deg,
             (context.x, context.y, context.width, context.height, context.angle_deg),
             exports.tiff.colorspace,
