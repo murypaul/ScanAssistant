@@ -1458,6 +1458,14 @@ class MainWindow(QMainWindow):
             self, t("update.check_title"), t("update.apply_failed", error=result.error)
         )
 
+    def wait_for_update_workers(self) -> None:
+        """Attend les fils de mise à jour avant la fin de l'application, sans les
+        interrompre : détruire un fil actif fait abandonner Qt, et chaque commande
+        `git` ou `pip` qu'ils lancent a sa propre limite de temps."""
+        for worker in (self._update_check_worker, self._update_apply_worker):
+            if worker is not None:
+                worker.wait()
+
     # --- clean shutdown (processing.drain_on_exit) -----------------------------
 
     def closeEvent(self, event: QCloseEvent) -> None:
@@ -1503,6 +1511,10 @@ class MainWindow(QMainWindow):
             self._shutdown_frames = True
             self._show_shutdown_panel(self.check_frames_screen.pending_count())
             return
+
+        # Qt closes no child widget with the window: a positive setting still
+        # waiting is saved here, before its export is counted below.
+        self.positive_review_screen.save_pending_before_quit()
 
         if self.capture_screen.session is None:
             if self._offline_session is None:

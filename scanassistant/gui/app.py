@@ -40,6 +40,10 @@ def run_gui(context: AppContext | None = None) -> int:
     apply_theme(app, resolved_context.config.ui.brightness)
 
     window = MainWindow(resolved_context)
+    app.aboutToQuit.connect(
+        lambda: window.positive_review_screen.wait_for_workers_before_exit(_WORKERS_QUIT_TIMEOUT_MS)
+    )
+    app.aboutToQuit.connect(window.wait_for_update_workers)
     app.installEventFilter(WindowOpenTrace(resolved_context.camera_trace, window))
     window.show()
 

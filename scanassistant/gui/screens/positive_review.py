@@ -55,6 +55,7 @@ cached_linear`'s freshness check, `_print_engine_loaded_for`).
 
 from __future__ import annotations
 
+import time
 from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -94,6 +95,7 @@ from scanassistant.imaging.decoders import default_decoder
 from scanassistant.imaging.framing import RELIABLE, ConfidenceComponents, FrameResult
 from scanassistant.imaging.geometry import FrameGeometry, apply_geometry
 from scanassistant.imaging.raw import RawDecoder
+from scanassistant.journal.techlog import get_logger
 from scanassistant.project import positive_linear_cache
 from scanassistant.project.layout import CampaignPaths
 from scanassistant.project.positive_overrides import (
@@ -568,6 +570,32 @@ class PositiveReviewScreen(QWidget):
         process when that happens, confirmed while testing this screen)."""
         for worker in list(self._workers):
             worker.wait()
+
+    def save_pending_before_quit(self) -> None:
+        """Enregistre le réglage qui attend encore son délai, avant que l'application
+        ne libère la session. Sans réglage en attente, rien n'est écrit.
+
+        Dans le fil appelant : la demande d'export doit être dans la file avant que
+        la fermeture ne compte ce qui reste à faire."""
+        if not self._confirm_pending:
+            return
+        self._confirm_debounce_timer.stop()
+        self._confirm_pending = False
+        session, name = self._session, self._current_name
+        if session is None or name is None or self._print_engine_loaded_for != name:
+            return
+        try:
+            self._persist_print_overrides_for_current(name)
+            session.regenerate_positive(name)
+        except Exception:  # noqa: BLE001 - a failed save must not hold the application open
+            get_logger().exception("positive review: last setting of %s not saved at exit", name)
+
+    def wait_for_workers_before_exit(self, timeout_ms: int) -> None:
+        """Attend les fils encore actifs, `timeout_ms` au plus en tout : détruire un
+        fil actif fait abandonner Qt."""
+        deadline = time.monotonic() + timeout_ms / 1000
+        for worker in list(self._workers):
+            worker.wait(max(0, int((deadline - time.monotonic()) * 1000)))
 
     def closeEvent(self, event: QCloseEvent) -> None:
         # Otherwise a tick after this point starts a worker nothing waits for.
