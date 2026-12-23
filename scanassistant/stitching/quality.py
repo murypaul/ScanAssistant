@@ -69,9 +69,9 @@ class Measure:
 @dataclass(frozen=True)
 class QualityReport:
     measures: tuple[Measure, ...]
-    """QA-01 à QA-10 (CCTP § 10)."""
+    """Mesures de l'image rendue, QA-01 à QA-10."""
     input_checks: tuple[Measure, ...]
-    """CT-01 à CT-06 (CCTP § 7)."""
+    """Contrôles des vues, CT-01 à CT-06."""
 
 
 def not_measured(id_: str, name: str, reason: str, threshold: str = "") -> Measure:
@@ -577,7 +577,7 @@ def not_measured_with_chart() -> list[Measure]:
     ]
 
 
-# --- Contrôle des entrées (CCTP § 7) ------------------------------------------------------------
+# --- Contrôle des entrées ----------------------------------------------------------------------
 
 
 def ct01(analysis: AnalysisResult, render: RenderResult) -> Measure:
@@ -706,7 +706,7 @@ def _guarded(id_: str, name: str, compute: Callable[[], Measure]) -> Measure:
 def evaluate(
     analysis: AnalysisResult, alignment: AlignmentResult, render: RenderResult
 ) -> QualityReport:
-    """Toutes les mesures (§ 10) et tous les contrôles d'entrée (§ 7) d'un assemblage rendu."""
+    """Toutes les mesures et tous les contrôles d'entrée d'un assemblage rendu."""
     m08 = _guarded("QA-08", "Missing zone or duplicate", lambda: qa08(analysis, alignment, render))
     measures = (
         _guarded("QA-01", "Registration error", lambda: qa01(alignment)),

@@ -1818,6 +1818,9 @@ class MainWindow(QMainWindow):
         if self._shutdown_offline_session is not None:
             if wait_for_exports:
                 self._shutdown_offline_session.shutdown_executors()
+            else:
+                # Given up: `close()` below would count its exports and wait again.
+                self._offline_session = None
             self._shutdown_offline_session = None
         else:
             self.capture_screen.finish_shutdown(wait_for_exports=wait_for_exports)

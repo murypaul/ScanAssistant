@@ -55,6 +55,7 @@ cached_linear`'s freshness check, `_print_engine_loaded_for`).
 
 from __future__ import annotations
 
+import contextlib
 import time
 from collections import OrderedDict
 from collections.abc import Callable
@@ -587,8 +588,20 @@ class PositiveReviewScreen(QWidget):
         try:
             self._persist_print_overrides_for_current(name)
             session.regenerate_positive(name)
-        except Exception:  # noqa: BLE001 - a failed save must not hold the application open
+        except Exception as exc:  # noqa: BLE001 - a failed save must not hold the application open
             get_logger().exception("positive review: last setting of %s not saved at exit", name)
+            with contextlib.suppress(Exception):  # the disk may refuse this one too
+                session.journal.log(
+                    "SYSTEM",
+                    "error",
+                    level="error",
+                    image=name,
+                    details={
+                        "action": "save_positive_setting_at_exit",
+                        "error": f"{type(exc).__name__}: {exc}",
+                    },
+                    result="error",
+                )
 
     def wait_for_workers_before_exit(self, timeout_ms: int) -> None:
         """Attend les fils encore actifs, `timeout_ms` au plus en tout : détruire un

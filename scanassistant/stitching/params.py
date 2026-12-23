@@ -51,8 +51,8 @@ class AnalysisParams:
     ransac_px: float = 3.0
     ransac_iterations: int = 10000
     link_min_inliers: int = 10
-    """Correspondances retenues sous lesquelles une paire ne lie pas deux vues. Le CCTP dit 25 ;
-    10 avec la plausibilité stricte ci-dessous retrouve 214 paires au lieu de 169 sur 2024_4_3."""
+    """Correspondances retenues sous lesquelles une paire ne lie pas deux vues. 10 avec
+    la plausibilité stricte retrouve 214 paires sur une série de 88 vues, 25 seulement 169."""
     strong_inliers: int = 25
     """À partir de là, plausibilité large."""
     warn_inliers: int = 100
@@ -245,7 +245,7 @@ class RenderParams:
     block_margin_px: int = SEAM_BLOCK_MARGIN_PX
     clip_level: float = 0.98
     """Un pixel de vue au-dessus de ce niveau (lumière linéaire, 1 = blanc) est saturé."""
-    # --- Photométrie (AS-04, AS-09) -----------------------------------------------------------
+    # --- Photométrie -------------------------------------------------------------------------
     photo_step_px: int = 96
     """Pas de la grille de points d'échantillonnage dans l'image maître."""
     photo_margin_px: int = 60
