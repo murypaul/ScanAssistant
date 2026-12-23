@@ -7,42 +7,44 @@ Aucun verrou : l'objet suit la discipline de fil de la session qui le possède.
 from __future__ import annotations
 
 from collections.abc import Iterable
-from dataclasses import dataclass
+from enum import Enum, auto
+
+from scanassistant.core.queue import ExportTask
 
 
-@dataclass(frozen=True)
-class StaleCompletion:
-    """Fin d'un export remplacé ou abandonné alors qu'il tournait déjà."""
+class Stale(Enum):
+    """Pourquoi la fin d'une tâche n'est pas à prendre en compte."""
 
-    orphan: bool  # ce qu'il vient d'écrire n'appartient plus à aucune image
-    last: bool  # plus aucune fin périmée attendue pour ce nom
+    SUPERSEDED = auto()  # redemandée : la nouvelle tâche réécrit le même fichier
+    ORPHAN = auto()  # image rejetée ou renommée : son fichier n'appartient à personne
 
 
 class ExportTracker:
     """État des exports par nom d'image.
 
-    Les fins périmées sont décomptées par nom : les premières à arriver après une
-    nouvelle demande sont tenues pour celles de l'ancienne.
+    Une tâche périmée est désignée elle-même, pas décomptée : les fins de deux
+    exécuteurs arrivent dans n'importe quel ordre.
     """
 
     def __init__(self) -> None:
         self._pending_kinds: dict[str, set[str]] = {}
         self._ready: set[str] = set()  # exportés, pas encore validés
         self._awaiting: set[str] = set()  # validés, exports pas encore finis
-        self._stale: dict[str, int] = {}
-        self._stale_orphans: set[str] = set()  # fins périmées dont le fichier est à supprimer
+        # Par `id` : deux demandes identiques donnent des tâches égales. La tâche est
+        # gardée avec, pour que son `id` ne soit pas réattribué.
+        self._stale: dict[int, tuple[ExportTask, Stale]] = {}
+        self._orphan_files: set[tuple[str, str]] = set()  # (nom, genre) pas encore récrit
 
     # --- demandes --------------------------------------------------------------
 
-    def request(self, name: str, kinds: Iterable[str], *, in_flight: int) -> None:
-        """Nouvelle demande pour `name`, qui remplace les `in_flight` tâches déjà lancées.
-
-        `in_flight` compte aussi les tâches déjà périmées et pas encore finies : le
-        décompte est porté à cette valeur, jamais additionné.
-        """
-        if in_flight > self._stale.get(name, 0):
-            self._stale[name] = in_flight
-        self._pending_kinds[name] = set(kinds)
+    def request(self, name: str, kinds: Iterable[str], *, running: Iterable[ExportTask]) -> None:
+        """Nouvelle demande pour `name`. Des tâches `running`, seules celles des genres
+        redemandés sont remplacées ; les autres restent attendues."""
+        kinds = set(kinds)
+        for task in running:
+            if task.kind in kinds:
+                self._stale.setdefault(id(task), (task, Stale.SUPERSEDED))
+        self._pending_kinds.setdefault(name, set()).update(kinds)
 
     def mark_ready(self, name: str) -> None:
         """`name` n'a plus rien à attendre avant sa validation."""
@@ -50,21 +52,38 @@ class ExportTracker:
 
     # --- fins de tâche ---------------------------------------------------------
 
-    def take_stale(self, name: str) -> StaleCompletion | None:
-        """Décompte une fin périmée de `name` ; `None` si la fin est à prendre en compte."""
-        count = self._stale.get(name)
-        if not count:
-            return None
-        remaining = count - 1
-        if remaining > 0:
-            self._stale[name] = remaining
-        else:
-            del self._stale[name]
-        return StaleCompletion(orphan=name in self._stale_orphans, last=remaining == 0)
+    def take_stale(self, task: ExportTask) -> Stale | None:
+        """À la fin de `task` : `None` si son résultat est à prendre en compte."""
+        entry = self._stale.pop(id(task), None)
+        return None if entry is None else entry[1]
 
-    def end_cleanup(self, name: str) -> None:
-        """Le dernier orphelin de `name` est supprimé : les exports suivants sont gardés."""
-        self._stale_orphans.discard(name)
+    def orphan_landed(self, task: ExportTask, *, running: Iterable[ExportTask]) -> bool:
+        """Un orphelin a écrit son fichier. Vrai s'il est à supprimer maintenant.
+
+        Faux tant qu'une tâche `running` du même genre n'est pas orpheline : elle a pu
+        déjà écrire au même endroit. Si elle échoue, `take_orphan_file` le dira.
+        """
+        key = (task.name, task.kind)
+        if any(t.kind == task.kind and not self._is_orphan(t) for t in running):
+            self._orphan_files.add(key)
+            return False
+        self._orphan_files.discard(key)
+        return True
+
+    def written(self, name: str, kind: str) -> None:
+        """Le fichier a été récrit : ce n'est plus celui d'un orphelin."""
+        self._orphan_files.discard((name, kind))
+
+    def take_orphan_file(self, name: str, kind: str) -> bool:
+        """Après un échec : vrai si le fichier en place est resté celui d'un orphelin."""
+        if (name, kind) not in self._orphan_files:
+            return False
+        self._orphan_files.discard((name, kind))
+        return True
+
+    def _is_orphan(self, task: ExportTask) -> bool:
+        entry = self._stale.get(id(task))
+        return entry is not None and entry[1] is Stale.ORPHAN
 
     def completed(self, name: str, kind: str) -> bool:
         """Un export a réussi. Vrai s'il était le dernier attendu pour `name`."""
@@ -108,13 +127,17 @@ class ExportTracker:
         self._ready.discard(name)
         return True
 
-    def forget(self, name: str, *, in_flight: int) -> None:
-        """Abandonne `name` (rejet, renommage) : les `in_flight` tâches encore lancées
-        deviennent périmées et leurs fichiers orphelins."""
-        if in_flight:
-            self._stale[name] = max(self._stale.get(name, 0), in_flight)
-            self._stale_orphans.add(name)
+    def forget(self, name: str, *, running: Iterable[ExportTask]) -> list[str]:
+        """Abandonne `name` (rejet, renommage) : les tâches `running` deviennent orphelines.
+
+        Rend les genres dont le fichier en place est peut-être celui d'un orphelin plus ancien.
+        """
+        for task in running:
+            self._stale[id(task)] = (task, Stale.ORPHAN)
+        left = sorted(kind for n, kind in self._orphan_files if n == name)
+        self._orphan_files.difference_update((name, kind) for kind in left)
         self.failed(name)
+        return left
 
     def release(self, name: str) -> None:
         """Oublie que `name` est prêt ou attendu, sans toucher aux tâches suivies."""

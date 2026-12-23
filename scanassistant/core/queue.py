@@ -21,7 +21,6 @@ without the added risk of a real worker pool.
 
 from __future__ import annotations
 
-import contextlib
 import queue as queue_module
 import threading
 import time
@@ -433,8 +432,9 @@ class ExportQueue:
         """True if a not-yet-checked-out task remains."""
         return bool(self._tasks)
 
-    def in_flight_count(self, name: str) -> int:
-        return sum(1 for task in self._in_flight if task.name == name)
+    def in_flight_tasks(self, name: str) -> list[ExportTask]:
+        """Tasks of `name` handed to an executor and not yet `complete()`d."""
+        return [task for task in self._in_flight if task.name == name]
 
     def pending_tasks(self) -> list[ExportTask]:
         """Read-only snapshot of pending + in-flight tasks (for the "Export queue" panel)."""
@@ -480,9 +480,15 @@ class ExportQueue:
         return None
 
     def complete(self, task: ExportTask) -> None:
-        """Un-marks a task as in-flight once its result has been collected."""
-        with contextlib.suppress(ValueError):  # already completed/removed — tolerate defensively
-            self._in_flight.remove(task)
+        """Un-marks a task as in-flight once its result has been collected.
+
+        That very object, not an equal one: two requests with the same context
+        are two tasks, and only one of them may be superseded.
+        """
+        for index, running in enumerate(self._in_flight):
+            if running is task:  # already completed/removed otherwise: tolerated
+                del self._in_flight[index]
+                return
 
     def drain(
         self, runner: ExportRunner, *, deadline: float | None = None

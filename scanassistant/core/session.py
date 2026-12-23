@@ -69,7 +69,7 @@ from scanassistant.core.events import (
 from scanassistant.core.events import (
     Warning as WarningEvent,
 )
-from scanassistant.core.export_tracker import ExportTracker
+from scanassistant.core.export_tracker import ExportTracker, Stale
 from scanassistant.core.frame_marks import CORRECTED, FrameMarks, coin_of, marks_of
 from scanassistant.core.fs import FileSystem
 from scanassistant.core.ingest import ImageFile, find_conflicting_path, image_files, ingest_file
@@ -754,16 +754,16 @@ class CaptureSession:
         self._queue_exports(name, kinds, self._build_export_context(name))
 
     def _queue_exports(self, name: str, kinds: list[str], context: ExportContext | None) -> None:
-        """Queues export tasks for `name`, (re)setting what is expected of it.
+        """Queues export tasks for `name`, adding them to what is expected of it.
 
-        Tasks still in flight from a previous, now superseded queuing
-        (rotation/reframe/retry before the first export finished) are counted
-        first, so that their completions are not credited to this one.
+        Tasks of the same kinds still in flight (rotation/reframe/retry before
+        the first export finished) are marked superseded first, so that their
+        completions are not credited to this request.
         """
         if "tiff" in kinds:
             self._assembly.drop_of(name, "re-exported")
-        in_flight = self.export_queue.in_flight_count(name)
-        self._export_tracker.request(name, kinds, in_flight=in_flight)
+        running = self.export_queue.in_flight_tasks(name)
+        self._export_tracker.request(name, kinds, running=running)
         self.export_queue.enqueue(name, kinds, context)
 
     def _build_export_context(self, name: str) -> ExportContext:
@@ -867,17 +867,22 @@ class CaptureSession:
                 events.extend(self._assembly.finish(task, result))
                 continue
             self.export_queue.complete(task)
-            stale = self._export_tracker.take_stale(task.name)
+            stale = self._export_tracker.take_stale(task)
             if stale is not None:
-                if stale.orphan:
-                    # Rejected or renamed while this task was already in
-                    # flight: the file it just wrote (if any) is an orphan for
-                    # an image that no longer exists in this form.
-                    self._delete_derivatives(task.name)
-                    if stale.last:
-                        self._export_tracker.end_cleanup(task.name)
+                # A failed task wrote nothing: nothing to remove.
+                if not isinstance(result, ExportFailure):
+                    if stale is Stale.SUPERSEDED:
+                        self._export_tracker.written(task.name, task.kind)
+                    elif self._export_tracker.orphan_landed(
+                        task, running=self.export_queue.in_flight_tasks(task.name)
+                    ):
+                        # Rejected or renamed while this task was in flight: what
+                        # it wrote belongs to no image.
+                        self._delete_export(task.name, task.kind)
                 continue
             if isinstance(result, ExportFailure):
+                if self._export_tracker.take_orphan_file(task.name, task.kind):
+                    self._delete_export(task.name, task.kind)
                 events.extend(self._flag_export_failure(task, result))
                 continue
             # A successful export makes a previously recorded error for
@@ -890,6 +895,7 @@ class CaptureSession:
                 for e in self.state.error_images
                 if not (e.name == task.name and e.kind == task.kind)
             ]
+            self._export_tracker.written(task.name, task.kind)
             self._log_export(task, result)
             if result is not None and result.metadata_missing:
                 events.append(
@@ -1366,11 +1372,10 @@ class CaptureSession:
 
         self._assembly.drop_of(name, "rejected")
         cancelled = self.export_queue.cancel(name)
-        in_flight = self.export_queue.in_flight_count(name)
         # Tasks already running on the executor (possibly mid-write) can't be
         # cancelled from here: cleaned up in `_drain_exports` instead, once
         # their (now orphan) completion comes in.
-        self._export_tracker.forget(name, in_flight=in_flight)
+        self._export_tracker.forget(name, running=self.export_queue.in_flight_tasks(name))
         self.state.export_queue = self.export_queue.to_state_entries()
 
         deleted = self._delete_derivatives(name)
@@ -1511,6 +1516,17 @@ class CaptureSession:
             deleted.append(str(image_file.path))
         return deleted
 
+    def _delete_export(self, name: str, kind: str) -> None:
+        """Deletes the one derivative an export task of `kind` writes for `name`."""
+        path = {
+            "tiff": self.paths.tiff_dir / f"{name}.tif",
+            "jpeg_master": self.paths.jpeg_master_dir / f"{name}.jpg",
+            "jpeg_positive": self.paths.jpeg_positive_dir
+            / f"{name}{self.campaign.exports.jpeg_positive.suffix}.jpg",
+        }[kind]
+        if self.fs.exists(path):
+            self.fs.remove(path)
+
     # --- rename (menu-only in full mode; primary interaction in simple mode) ---
 
     def _vacate_row(self, name: str) -> None:
@@ -1650,8 +1666,11 @@ class CaptureSession:
         # (nothing is ever queued there).
         exports_were_ready = self._export_tracker.is_ready(old_name)
         cancelled = self.export_queue.cancel(old_name)
-        in_flight = self.export_queue.in_flight_count(old_name)
-        self._export_tracker.forget(old_name, in_flight=in_flight)
+        running = self.export_queue.in_flight_tasks(old_name)
+        # An older image's export still sitting under `old_name` must not be
+        # carried over to the new name.
+        for kind in self._export_tracker.forget(old_name, running=running):
+            self._delete_export(old_name, kind)
         self.state.export_queue = self.export_queue.to_state_entries()
 
         # RAW + sidecar: always a move, never a modification of content.
