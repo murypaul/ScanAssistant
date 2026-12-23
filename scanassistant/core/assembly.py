@@ -13,7 +13,8 @@ from pathlib import Path
 
 from scanassistant.core.events import SessionEvent
 from scanassistant.core.events import Warning as WarningEvent
-from scanassistant.core.fs import FileSystem
+from scanassistant.core.frame_marks import coin_of
+from scanassistant.core.fs import FileSystem, RealFileSystem
 from scanassistant.core.metadata_step import write_derivative_metadata
 from scanassistant.core.naming import (
     CounterState,
@@ -31,7 +32,14 @@ from scanassistant.core.queue import (
     ExportRunner,
     ExportTask,
 )
+from scanassistant.core.recovery import (
+    entries_of_image,
+    read_journal_entries,
+    rebuild_export_context,
+)
 from scanassistant.imaging.assembly import assemble_faces, face_size
+from scanassistant.imaging.coin_detect import CoinDetection
+from scanassistant.imaging.face_seam import SeamOutcome
 from scanassistant.journal.journal import Journal
 from scanassistant.journal.techlog import get_logger
 from scanassistant.metadata.writer import ASSEMBLY_TYPE, MetadataWriter
@@ -142,6 +150,13 @@ def _build(
         destination,
         quality=campaign.master.assembly.quality,
         subsampling=campaign.master.jpeg_subsampling,
+        blend=campaign.master.assembly.blend_seam,
+        coins=(
+            _coins_of_faces(task.faces, obverse_size, campaign, paths)
+            if campaign.master.assembly.blend_seam
+            else (None, None)
+        ),
+        on_seam=lambda seam: _journal_seam(journal, task.idno, seam),
     )
     context = ExportContext(
         raw_path=task.raw_path or paths.raw_dir / task.faces[0],
@@ -171,6 +186,54 @@ def _build(
         size_px=size,
         metadata_missing=outcome == "missing",
     )
+
+
+def _coins_of_faces(
+    faces: tuple[str, str],
+    face_px: tuple[int, int],
+    campaign: Campaign,
+    paths: CampaignPaths,
+) -> tuple[CoinDetection | None, CoinDetection | None]:
+    """The coin of each face in its exported pixels, from the journaled frame and
+    detection; `None` where the journal does not tell (the face is then searched)."""
+    fs = RealFileSystem()
+    try:
+        entries = read_journal_entries(paths, fs)
+    except Exception:
+        get_logger().exception("reading the journal for the coins failed")
+        return (None, None)
+
+    def coin_in_face(name: str) -> CoinDetection | None:
+        try:
+            context = rebuild_export_context(
+                name, paths, fs, campaign.capture.extensions, entries=entries
+            )
+            coin = coin_of(entries_of_image(entries, name))
+            if context is None or coin is None or context.width <= 0:
+                return None
+            scale = face_px[0] / context.width
+            cx, cy = (coin.cx - context.x) * scale, (coin.cy - context.y) * scale
+            for _ in range((context.rotation_deg // 90) % 4):  # square faces, clockwise
+                cx, cy = face_px[0] - cy, cx
+            return CoinDetection(cx, cy, coin.diameter * scale, coin.confidence)
+        except Exception:
+            get_logger().exception("reading the coin of %s failed", name)
+            return None
+
+    obverse, reverse = (coin_in_face(name) for name in faces)
+    return obverse, reverse
+
+
+def _journal_seam(journal: Journal, idno: str, seam: SeamOutcome) -> None:
+    details: dict[str, object] = {
+        "idno": idno,
+        "blended": seam.blended,
+        "step_before": round(seam.step_before, 2),
+        "step_after": round(seam.step_after, 2),
+    }
+    if seam.reason:
+        details["reason"] = seam.reason
+    journal.log("ASSEMBLY", "seam", details=details)
 
 
 _CHART_KIND = "chart"

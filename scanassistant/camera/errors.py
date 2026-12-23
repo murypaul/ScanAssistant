@@ -40,3 +40,22 @@ class CameraBusyError(CameraBackendError):
 
 class CameraIOError(CameraBackendError):
     """Any other backend failure (disconnected mid-call, protocol error, ...)."""
+
+
+class CameraLinkError(CameraIOError):
+    """The USB link itself failed. `dead`: the session cannot be used any more
+    (the device it was opened on is gone), no point in trying again on it."""
+
+    def __init__(self, message: str, *, dead: bool = False) -> None:
+        super().__init__(message)
+        self.dead = dead
+
+
+class CameraFrameError(CameraIOError):
+    """A live view frame arrived but cannot be decoded (empty or truncated
+    payload). The link itself is fine: unlike other `CameraIOError`, a lone
+    one is not worth alarming the operator about."""
+
+    def __init__(self, message: str, *, size: int) -> None:
+        super().__init__(message)
+        self.size = size

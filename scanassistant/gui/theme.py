@@ -19,13 +19,25 @@ BORDER_STRONG = "#8f8168"  # QLineEdit/QComboBox/QSpinBox/QPushButton borders:
 # checked at 3.5:1+ against SURFACE, BORDER alone measures under 2:1 there.
 TEXT_PRIMARY = "#ece7df"
 TEXT_SECONDARY = "#998d7d"  # checked at 4.5:1+ against BACKGROUND and SURFACE
+TEXT_DISABLED = "#655d52"  # unavailable menu entries: well under the secondary text
 ACCENT = "#5f9bd6"  # focus/selection/primary actions — deliberately not a
 # status color: ACCENT_OK must mean "reliable framing", nothing else.
 ACCENT_OK = "#7cc47f"
 ACCENT_WARNING = "#e0a458"
 ACCENT_CRITICAL = "#e2685c"
 PREVIEW_BACKGROUND = "#171310"
-
+# Centering symbol drawn over the live view: bright, saturated colours that
+# read on the camera image, not on the app surface (hence no relation to ACCENT_*).
+LIVE_VIEW_GUIDE_COLORS = {
+    "red": "#ff2a2a",
+    "yellow": "#ffe83a",
+    "green": "#3aff5c",
+    "cyan": "#3af0ff",
+    "white": "#ffffff",
+}
+LIVE_VIEW_GUIDE_ALPHA_FULL = 150  # the light full cross (0-255)
+LIVE_VIEW_GUIDE_HALO_ALPHA = 170  # dark halo under the other styles
+LIVE_VIEW_GUIDE_HALO_ALPHA_FULL = 55
 ACCENT_WARNING_BG = "#3a2f1f"  # dark amber banner
 ACCENT_CRITICAL_BG = "#3a231f"  # dark red banner
 
@@ -95,6 +107,7 @@ def _build_qss(brightness: str) -> str:
     border_strong = _scaled(BORDER_STRONG, brightness)
     text_primary = _scaled(TEXT_PRIMARY, brightness)
     text_secondary = _scaled(TEXT_SECONDARY, brightness)
+    text_disabled = _scaled(TEXT_DISABLED, brightness)
     warning_bg = _scaled(ACCENT_WARNING_BG, brightness)
     critical_bg = _scaled(ACCENT_CRITICAL_BG, brightness)
     return f"""
@@ -244,6 +257,9 @@ def _build_qss(brightness: str) -> str:
     QMenu::item:selected {{
         background-color: {border};
     }}
+    QMenu::item:disabled {{
+        color: {text_disabled};
+    }}
     QLabel[role="secondary"] {{
         color: {text_secondary};
     }}
@@ -374,14 +390,14 @@ def _build_qss(brightness: str) -> str:
         padding: 2px 0;
         min-height: 0;
     }}
-    QProgressBar {{
+    QProgressBar[role="step-progress"], QProgressBar[role="tool-progress"] {{
         background-color: {background};
         border: none;
         border-radius: 3px;
         max-height: 6px;
         text-align: center;
     }}
-    QProgressBar::chunk {{
+    QProgressBar[role="step-progress"]::chunk, QProgressBar[role="tool-progress"]::chunk {{
         background-color: {ACCENT};
         border-radius: 3px;
     }}

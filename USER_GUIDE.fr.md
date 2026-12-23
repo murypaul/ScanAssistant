@@ -32,34 +32,34 @@ que des fichiers déjà ingérés en toute sécurité.
 
 ## Créer une campagne
 
-Depuis l'écran d'accueil, **New campaign** ouvre un assistant en plusieurs
-étapes :
+Depuis l'écran d'accueil, **Nouvelle campagne** ouvre un assistant en
+plusieurs étapes :
 
 1. **Identité** : nom, description, opérateur, institution, support, et le
-   **Capture mode** : **Negative (inverted positive)** (le déroulé que
-   décrit surtout ce guide), **Master (TIFF + JPEG, no inversion)** pour
-   des objets comme les monnaies (voir [Mode master](#mode-master-objets-monnaies)),
-   ou **Simple (RAW only)**.
+   **Mode de prise de vue** : **Négatif (positif inversé)** (le déroulé que
+   décrit surtout ce guide), **Master (TIFF + JPEG, sans inversion)** pour
+   des objets comme les monnaies (voir [Mode
+   master](#mode-master-objets-monnaies)), ou **Simple (RAW seul)**.
 2. **Dossiers** — emplacement de la campagne, et quel dossier surveiller
    pour les fichiers entrants (les fichiers qui y sont déposés sont
    déplacés dans la campagne une fois vérifiés).
-3. **Naming** : choisir d'où viennent les noms des images. **CSV list** :
+3. **Nommage** : choisir d'où viennent les noms des images. **Liste CSV** :
    choisir le fichier d'inventaire ; l'application détecte son format et
    vous demande de confirmer quelle colonne contient les noms, avec un
-   aperçu et un rapport de validation avant l'import. **Idno labels** :
+   aperçu et un rapport de validation avant l'import. **Étiquettes idno** :
    aucun fichier nécessaire, chaque série est nommée d'après l'idno lu sur
    son étiquette, voir [Nommage par idno](#nommage-par-idno).
-4. **Prise de vue et recadrage** — orientation par défaut, mode de
-   dimensions de sortie, marges, recadrage automatique activé ou non.
-   En mode *Simple* (RAW seulement, fichiers renommés et déplacés sans
-   détection de cadre ni aucun export TIFF/JPEG/positif), les étapes
-   Recadrage et Exports de l'assistant sont sautées, aucune des deux ne
-   s'appliquant. En mode *Master*, cette étape devient **Square frame**.
+4. **Prise de vue et cadrage** : orientation par défaut, mode de dimensions
+   de sortie, marges, recadrage automatique activé ou non. En mode *Simple*
+   (RAW seulement, fichiers renommés et déplacés sans détection de cadre ni
+   aucun export TIFF/JPEG/positif), les étapes Recadrage et Exports de
+   l'assistant sont sautées, aucune des deux ne s'appliquant. En mode
+   *Master*, cette étape devient **Cadre carré**.
 5. **Exports** — réglages pour le TIFF, le JPEG maître et le JPEG positif.
    Le positif est produit par un moteur en domaine de densité qui
    reconstitue le procédé de tirage argentique (base du film, puis réponse
-   du film, puis réponse du papier) au lieu d'étirer une image déjà
-   inversée — voir [Calibrage positif](#calibrage-positif).
+   du film, puis réponse du papier) au lieu d'étirer une image déjà inversée
+   — voir [Réglage des positifs](#réglage-des-positifs).
 6. **Métadonnées** — champs IPTC écrits sur chaque export (créateur,
    institution, copyright, collection, mots-clés).
 7. **Récapitulatif** — vérification, puis création. Tout reste modifiable
@@ -67,59 +67,62 @@ Depuis l'écran d'accueil, **New campaign** ouvre un assistant en plusieurs
 
 ## L'écran projet
 
-Il s'ouvre en dehors du mode capture. Un bouton **Start capture** reste
-visible en permanence sous les onglets — plus rapide à atteindre que
-le menu ou le raccourci clavier. Onglets : **Summary**, **Folders**,
-**Capture**, **Framing**, **Exports**, **Metadata**, **CSV** (appelé
+Il s'ouvre en dehors du mode capture. Un bouton **Démarrer la prise de vue**
+reste visible en permanence sous les onglets — plus rapide à atteindre que
+le menu ou le raccourci clavier. Onglets : **Résumé**, **Dossiers**, **Prise
+de vue**, **Cadrage**, **Exports**, **Métadonnées**, **CSV** (appelé
 **Images** pour une campagne idno, où il liste une ligne par image prise ;
-table de l'inventaire, avec recherche, filtre par statut, positionnement du
-curseur sur une ligne `todo`, ou clic droit sur une ligne `done` pour
-**Redo this image…** — la remet en attente d'une nouvelle prise sous le
-même nom, sans toucher aux fichiers déjà produits tant que la nouvelle
-prise n'est pas réellement arrivée, moment où le panneau de conflit de
-nom habituel laisse choisir quoi faire des anciens ; disponible ici ou en
-pause, jamais pendant une capture active), **Export queue** (même liste en
+table de l'inventaire, avec recherche, filtre par état, positionnement du
+curseur sur une ligne « à faire », ou clic droit sur une ligne « fait » pour
+**Refaire cette image…** — la remet en attente d'une nouvelle prise sous le
+même nom, sans toucher aux fichiers déjà produits tant que la nouvelle prise
+n'est pas réellement arrivée, moment où le panneau de conflit de nom
+habituel laisse choisir quoi faire des anciens ; disponible ici ou en pause,
+jamais pendant une capture active), **Traitements en cours** (même liste en
 lecture seule que le panneau dédié de l'écran capture — nom et type de
-dérivé pour chaque tâche encore en attente, mise à jour même en dehors
-d'une session de capture active, par exemple pendant qu'une régénération
-lancée depuis Statistics tourne encore en arrière-plan), et **Log**
-(événements du jour, filtrables, avec un raccourci vers le dossier de
-logs).
+dérivé pour chaque tâche encore en attente, mise à jour même en dehors d'une
+session de capture active, par exemple pendant qu'une régénération lancée
+depuis **Statistiques…** tourne encore en arrière-plan), et **Journal**
+(événements du jour, filtrables, avec un raccourci vers le dossier de logs).
 
 Chaque changement de réglage est appliqué et enregistré immédiatement — il
 n'y a pas d'étape de sauvegarde séparée.
 
-L'onglet **Summary** propose un bouton **Reset campaign…** (confirmation
-obligatoire) pour repartir de zéro : chaque ligne repasse à todo, le
-curseur revient au début, et les exports TIFF/JPEG déjà produits sont
-supprimés (toujours régénérables depuis les RAW). Les négatifs capturés ne
-sont jamais supprimés — ils sont déplacés dans un dossier horodaté sous
-`BACKUP/`, de sorte que le dossier RAW redevienne vide et prêt pour de
-nouvelles prises sous les mêmes noms, sans jamais rien perdre. Les
+L'onglet **Résumé** propose un bouton **Réinitialiser la campagne…**
+(confirmation obligatoire) pour repartir de zéro : chaque ligne repasse à «
+à faire », le curseur revient au début, et les exports TIFF/JPEG déjà
+produits sont supprimés (toujours régénérables depuis les RAW). Les négatifs
+capturés ne sont jamais supprimés — ils sont déplacés dans un dossier
+horodaté sous `BACKUP/`, de sorte que le dossier RAW redevienne vide et prêt
+pour de nouvelles prises sous les mêmes noms, sans jamais rien perdre. Les
 paramètres de la campagne eux-mêmes ne sont pas touchés.
 
 Pour une campagne idno, les réglages de nommage se trouvent dans l'onglet
-**Capture**, sous **Names from idno labels** ; ils sont en lecture seule
-pendant une capture.
+**Prise de vue**, sous **Noms tirés des étiquettes idno** ; ils sont en
+lecture seule pendant une capture.
 
 ## Mode capture
+
+Les menus affichent les touches ; les entrées indisponibles sont grisées.
+Les opérations incompatibles (prise de vue, recentrage, vérification des
+cadres, copie) sont refusées avec un message.
 
 Utilisable en plein écran, une image à la fois :
 
 ```
-┌──────────────────────────────────────────────────────────────────┐
-│ File  Project  Capture  Processing  Metadata  View  Help          │
-├──────────────────────────────────────────────────────────────────┤
-│  NEG_00125            ● RELIABLE 0.94                              │
-├──────────────────────────────────────────────────────────────────┤
-│                                                                    │
-│                  [ aperçu de l'image courante ]                   │
-│              cadre détecté en surimpression, coloré               │
-│                                                                    │
-├──────────────────────────────────────────────────────────────────┤
-│  next: NEG_00126   export queue: 2   127/842 · 15%                │
-│  TIFF written (NEG_00124)                            ● CAPTURE    │
-└──────────────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────────────┐
+│ Fichier  Campagne  Prise de vue  Traitement  Métadonnées  Affichage  Aide│
+├──────────────────────────────────────────────────────────────────────────┤
+│  NEG_00125            ● FIABLE 0.94                                      │
+├──────────────────────────────────────────────────────────────────────────┤
+│                                                                          │
+│                  [ aperçu de l'image courante ]                          │
+│              cadre détecté en surimpression, coloré                      │
+│                                                                          │
+├──────────────────────────────────────────────────────────────────────────┤
+│  suivant : NEG_00126  exports en attente : 2  127/842 · 15 %             │
+│  Exports terminés (NEG_00124)                   ● PRISE DE VUE           │
+└──────────────────────────────────────────────────────────────────────────┘
 ```
 
 Rien n'est jamais dessiné par-dessus l'image elle-même à part le cadre
@@ -132,32 +135,32 @@ vers l'aperçu du cadre réellement appliqué (plutôt que le cadre brut
 avec surimpression).
 
 Un petit histogramme de luminance, translucide, se trouve dans un coin de
-l'aperçu — un repère rapide sur l'exposition. Il ne suit que la vue
-négatif, pas le basculement vers l'aperçu maître ci-dessus. Il n'y a pas
-d'aperçu positif pendant la capture : le jugement de tonalité se fait
-entièrement dans l'écran dédié [Calibrage positif](#calibrage-positif),
-après la capture — voir plus bas. La capture elle-même se juge sur le
-négatif brut et son histogramme.
+l'aperçu — un repère rapide sur l'exposition. Il ne suit que la vue négatif,
+pas le basculement vers l'aperçu maître ci-dessus. Il n'y a pas d'aperçu
+positif pendant la capture : le jugement de tonalité se fait entièrement
+dans l'écran dédié [Réglage des positifs](#réglage-des-positifs), après la
+capture — voir plus bas. La capture elle-même se juge sur le négatif brut et
+son histogramme.
 
 Après chaque prise RAW, la barre d'information signale les hautes lumières
-brûlées, mesurées sur les données du capteur (pas sur l'aperçu), environ
-une demi-seconde après l'affichage de l'aperçu : **RAW highlights: OK**,
-ou **RAW highlights clipped: R 0.40 %, G 0.15 %** (les canaux au-dessus du
-seuil). Si la mesure échoue : **RAW highlights: not measured, RAW safe** ;
-la prise est intacte. Rien n'est affiché pour un fichier TIFF, PNG ou JPEG.
-L'histogramme porte une marque rouge en haut à droite quand le RAW est
-brûlé, et une marque bleue en haut à gauche quand plus du seuil des pixels
-de l'aperçu sont noir pur. Le seuil est de 0,1 % des photosites ; on le
-change par `thresholds.highlight_clip_pct` (0,01 à 50) dans `config.json`
-(pas de champ dans les préférences).
+brûlées, mesurées sur les données du capteur (pas sur l'aperçu), environ une
+demi-seconde après l'affichage de l'aperçu : **Hautes lumières RAW : OK**,
+ou **Hautes lumières RAW brûlées : R 0,40 %, G 0,15 %** (les canaux
+au-dessus du seuil). Si la mesure échoue : **Hautes lumières RAW : non
+mesurées, RAW intact** ; la prise est intacte. Rien n'est affiché pour un
+fichier TIFF, PNG ou JPEG. L'histogramme porte une marque rouge en haut à
+droite quand le RAW est brûlé, et une marque bleue en haut à gauche quand
+plus du seuil des pixels de l'aperçu sont noir pur. Le seuil est de 0,1 %
+des photosites ; on le change par `thresholds.highlight_clip_pct` (0,01 à
+50) dans `config.json` (pas de champ dans les préférences).
 
-**Capture > Rename current image…** renomme l'image en cours de revue —
-son RAW, son sidecar et tout export déjà produit sont déplacés ensemble,
-en place. En mode *Simple*, où renommer à la volée est le principal
-moyen de corriger un nom, cette action est liée à une touche dédiée (`N`)
-plutôt que réservée au menu. Renommer vers un nom déjà utilisé ouvre le
-même panneau de [conflit de nom](#conflits-de-noms) qu'un fichier entrant
-en conflit — reprendre un nom volontairement (rattraper une mauvaise
+**Prise de vue > Renommer l'image en cours…** renomme l'image en cours de
+revue — son RAW, son sidecar et tout export déjà produit sont déplacés
+ensemble, en place. En mode *Simple*, où renommer à la volée est le
+principal moyen de corriger un nom, cette action est liée à une touche
+dédiée (`N`) plutôt que réservée au menu. Renommer vers un nom déjà utilisé
+ouvre le même panneau de [conflit de nom](#conflits-de-noms) qu'un fichier
+entrant en conflit — reprendre un nom volontairement (rattraper une mauvaise
 prise) est une opération normale, pas une impasse.
 
 Si une prise arrive alors que toutes les lignes de l'inventaire ont déjà
@@ -171,26 +174,27 @@ tentative de capture.
 
 Une campagne idno n'a pas de liste CSV : les images sont nommées d'après
 l'**idno** (numéro d'inventaire) de l'objet photographié, lu sur son
-étiquette. Choisir **Idno labels** à l'étape **Naming** de l'assistant de
-nouvelle campagne. Les réglages, tous accompagnés d'un aperçu en direct
-des noms obtenus sur un **Example idno** :
+étiquette. Choisir **Étiquettes idno** à l'étape **Nommage** de l'assistant
+de nouvelle campagne. Les réglages, tous accompagnés d'un aperçu en direct
+des noms obtenus sur un **Idno d'exemple** :
 
-- **Name formula** : doit contenir `{idno}` et un seul compteur fait de
+- **Formule du nom** : doit contenir `{idno}` et un seul compteur fait de
   signes `#` ; par défaut `{idno}-###`, qui donne `2024_5_4-001`,
   `2024_5_4-002`...
-- **First number** de la série.
-- **Character replacements** : par défaut, un `.` dans l'idno devient `_`.
-- **Expected idno pattern** : expression régulière facultative. Un idno qui
-  ne la respecte pas déclenche seulement un avertissement ; il est
+- **Premier numéro** de la série.
+- **Remplacements de caractères** : par défaut, un `.` dans l'idno devient
+  `_`.
+- **Motif attendu de l'idno** : expression régulière facultative. Un idno
+  qui ne la respecte pas déclenche seulement un avertissement ; il est
   accepté.
-- **Colour chart name** : par défaut `{idno}-000`, sans compteur.
+- **Nom de la charte couleur** : par défaut `{idno}-000`, sans compteur.
 
 Sur l'écran de capture, un **champ idno** se trouve à côté du nom de
-l'image. Une douchette de codes-barres ou DataMatrix en mode clavier y
-tape simplement l'idno suivi d'Entrée ; on peut aussi appuyer sur `F2` et
-le taper. Entrée valide l'idno et **ne** valide **pas** l'image courante ;
+l'image. Une douchette de codes-barres ou DataMatrix en mode clavier y tape
+simplement l'idno suivi d'Entrée ; on peut aussi appuyer sur `F2` et le
+taper. Entrée valide l'idno et **ne** valide **pas** l'image courante ;
 Échap remet l'idno précédent et n'arrête pas la capture. Sous le champ,
-**Next name** affiche le nom que recevra la prochaine image.
+**Prochain nom** affiche le nom que recevra la prochaine image.
 
 - Chaque image prend l'idno en vigueur au moment de son arrivée : changer
   d'idno pendant qu'un fichier attend ne change pas ce fichier.
@@ -203,28 +207,28 @@ le taper. Entrée valide l'idno et **ne** valide **pas** l'image courante ;
 - Un nom impossible à construire (à cause de la formule, par exemple)
   laisse l'image en attente et le bandeau en donne la raison ; modifier
   l'idno ou les réglages de nommage.
-- Une photo prise sous le mauvais idno se rejette (`R`) ; saisir le bon
-  idno et reprendre la photo. **Capture > Rename current image…**
+- Une photo prise sous le mauvais idno se rejette (`R`) ; saisir le bon idno
+  et reprendre la photo. **Prise de vue > Renommer l'image en cours…**
   fonctionne toujours et conserve l'idno de l'objet photographié.
 
-**Charte de couleurs.** Appuyer sur le bouton **Chart** (ou **Capture >
-Mark the next photo as a colour chart**) avant la première photo d'une
-série : la photo suivante est nommée `{idno}-000`, ne prend aucun numéro
-de la série, et est marquée `colour-chart` dans ses métadonnées. Appuyer
-de nouveau sur le bouton ou sur Échap pour la désarmer. C'est facultatif
-et aucune touche n'est attribuée par défaut (en choisir une dans les
+**Charte de couleurs.** Appuyer sur le bouton **Charte** (ou **Prise de
+vue > Prochaine photo = charte couleur**) avant la première photo d'une série :
+la photo suivante est nommée `{idno}-000`, ne prend aucun numéro de la
+série, et est marquée `colour-chart` dans ses métadonnées. Appuyer de
+nouveau sur le bouton ou sur Échap pour la désarmer. C'est facultatif et
+aucune touche n'est attribuée par défaut (en choisir une dans les
 préférences si besoin).
 
 **Remise à 001.** Quand un idno a déjà des images, le bandeau propose
-**Restart at 001** ; la même action est dans **Capture > Restart
-numbering of the current idno**. Elle demande, dans le bandeau,
-« Restart ... at 001? n image(s) with all their files go to BACKUP. » :
-appuyer sur **Confirm restart** (ou **Cancel** ; la demande expire après
-30 secondes, et Entrée ne confirme pas). L'ancienne série, charte
-comprise, part dans `BACKUP/` et l'image suivante redevient `-001` ; rien
-n'est supprimé. L'action est refusée tant qu'une image de la série est en
-revue ou en cours d'export : la valider ou attendre, puis réessayer. Si
-elle est interrompue, la répéter pour la terminer.
+**Redémarrer à 001** ; la même action est dans **Prise de vue > Redémarrer
+la numérotation de l'idno**. Elle demande, dans le bandeau, « Redémarrer ...
+à 001 ? n image(s) et leurs fichiers vont dans BACKUP. » : appuyer sur
+**Confirmer** (ou **Annuler** ; la demande expire après 30 secondes, et
+Entrée ne confirme pas). L'ancienne série, charte comprise, part dans
+`BACKUP/` et l'image suivante redevient `-001` ; rien n'est supprimé.
+L'action est refusée tant qu'une image de la série est en revue ou en cours
+d'export : la valider ou attendre, puis réessayer. Si elle est interrompue,
+la répéter pour la terminer.
 
 L'idno brut, tel que saisi ou lu, est écrit dans le champ XMP
 `AOSourceInvNo` (affiché par exiftool sous le nom `ArtworkSourceInventoryNo`) des fichiers TIFF, JPEG maître et JPEG positif et du
@@ -233,64 +237,91 @@ sidecar du RAW.
 ## Mode master (objets, monnaies)
 
 Pour des objets photographiés à plat, comme les monnaies et les médailles,
-pas pour des négatifs. Rien n'est inversé et aucun cadre n'est détecté.
+pas pour des négatifs. Rien n'est inversé ; le cadre carré suit la monnaie.
 Chaque image donne un TIFF 16 bits (sans compression), un JPEG maître pleine
 taille (4:4:4, courbe sRGB exacte) et aucun positif.
 
 **Photographier des monnaies, pas à pas**
 
-1. **New campaign**. À la première page, régler **Capture mode** sur
-   **Master (TIFF + JPEG, no inversion)**.
-2. **Naming** : choisir **Idno labels** (voir [Nommage par idno](#nommage-par-idno)).
-   Avec `{idno}-###` par défaut, l'avers est `-001` et le revers `-002` :
-   l'ordre de prise de vue.
-3. Page **Square frame** : **Square side (% of the short side)** règle le
-   premier cadre (100 par défaut). Cocher **Obverse + reverse view** pour
-   obtenir l'image combinée (ci-dessous). La page **Exports** ne propose
-   que le TIFF et le JPEG maître.
+1. **Nouvelle campagne**. À la première page, régler **Mode de prise de
+   vue** sur **Master (TIFF + JPEG, sans inversion)**.
+2. **Nommage** : choisir **Étiquettes idno** (voir [Nommage par
+   idno](#nommage-par-idno)). Avec `{idno}-###` par défaut, l'avers est
+   `-001` et le revers `-002` : l'ordre de prise de vue.
+3. Page **Cadre carré** : **Côté du carré (% du petit côté)** règle le
+   premier cadre (100 par défaut). Cocher **Vue assemblée avers + revers**
+   pour obtenir l'image combinée (ci-dessous). La page **Exports** ne
+   propose que le TIFF et le JPEG maître.
 4. Lancer la capture. Saisir l'idno, photographier l'avers, retourner la
    monnaie, photographier le revers. Saisir l'idno suivant pour la monnaie
-   suivante. Facultatif : appuyer sur **Chart** avant la première photo pour
-   photographier une charte de couleurs.
+   suivante. Facultatif : appuyer sur **Charte** avant la première photo
+   pour photographier une charte de couleurs.
 
-**Cadre carré.** Chaque image démarre avec le cadre de la précédente ;
-rien n'est détecté. Ne l'ajuster que si la monnaie a bougé : les flèches le
-déplacent d'1 pixel d'aperçu (Maj : 10), `+` / `-` le redimensionnent, et on
-peut le glisser, lui ou ses bords. Il reste toujours carré. `C` remet le
-carré initial, centré. La rotation
-du cadre (Ctrl+flèches) est inactive ; `V` fait toujours tourner l'image.
+**Cadre carré.** À chaque prise, le cadre est centré sur la monnaie, avec
+une marge de 10 % par défaut. Toutes les faces d'un numéro ont la même
+taille. Quand une monnaie est près du bord de la photo, le cadre est
+resserré, jusqu'à une marge de 5 %. Si la monnaie n'est pas trouvée, le
+cadre précédent est gardé et la barre d'état le dit. Pour ajuster : les
+flèches le déplacent d'1 pixel d'aperçu (Maj : 10), `+` / `-` le
+redimensionnent, ou le glisser, lui ou ses bords. Il reste toujours carré.
+`C` le centre sur la monnaie. La rotation du cadre (Ctrl+flèches) est
+inactive ; `V` fait toujours tourner l'image.
 
 **Vue avers + revers.** Case cochée, dès que `-001` et `-002` d'un idno sont
 exportés, `ASSEMBLY/{idno}-000.jpg` est écrit : avers à gauche, revers à
-droite, à la même échelle, sans fond ajouté ni rotation. Il est refait
-automatiquement quand une face est rejetée, renommée, refaite ou réexportée.
-La photo de charte s'appelle alors `{idno}-C` (et non `{idno}-000`). Seuls
-`-001` et `-002` sont utilisés. Le fichier garde la relation aux deux faces
-dans ses métadonnées.
+droite, à la même échelle, sans fond ajouté ni rotation. Avec **Fondre la
+jointure** (activé par défaut), le fond est harmonisé à la jonction des deux
+faces ; les monnaies ne sont pas touchées. Il est refait automatiquement
+quand une face est rejetée, renommée, refaite ou réexportée. La photo de
+charte s'appelle alors `{idno}-C` (et non `{idno}-000`). Seuls `-001` et
+`-002` sont utilisés. Le fichier garde la relation aux deux faces dans ses
+métadonnées.
 
 Si les deux cadres n'ont pas la même taille, aucune vue n'est faite et un
-bandeau indique « No obverse + reverse view for <idno>: the two faces have
-different frame sizes. » Donner le même cadre aux deux faces, puis refaire
-l'une d'elles. Si le fichier ne peut pas être écrit, le bandeau indique
-« The obverse + reverse view of <idno> could not be written: <reason>. The
-two faces are safe. » (les deux faces sont intactes).
+bandeau indique « Pas de vue avers + revers pour <idno> : les deux faces
+n'ont pas la même taille de cadre. » Donner le même cadre aux deux faces,
+puis refaire l'une d'elles. Si le fichier ne peut pas être écrit, le bandeau
+indique « Vue avers + revers de <idno> non écrite : <raison>. Les deux faces
+sont intactes. »
+
+**Fin de campagne de monnaies**
+
+1. Arrêter la capture, ouvrir **Campagne > Statistiques…**, vérifier **Marge
+   autour de la pièce (%)** et cliquer sur **Recentrer tous les cadres**.
+   Nécessaire pour les campagnes faites avant la 1.26.0 : leurs cadres et
+   leurs vues ne changent qu'à ce moment. Les RAW ne sont jamais touchés ;
+   les cadres corrigés à la main sont gardés, sauf si **Aussi les cadres
+   corrigés à la main** est coché.
+2. Ouvrir **Campagne > Vérifier les cadres…**. **À vérifier** liste les
+   images douteuses. Entrée ou double-clic en ouvre une : les flèches
+   déplacent le cadre (Maj : ×10), `+` / `-` le redimensionnent pour toutes
+   les faces du numéro, `C` le centre sur la monnaie, `Ctrl+Z` annule, `O`
+   (**Cadre juste**) la retire de la liste, Page préc. / Page suiv. changent
+   d'image, Échap revient. Les fichiers sont refaits quand on quitte
+   l'image.
+3. **Campagne > Exporter les résultats…** (voir [Exporter les
+   résultats](#exporter-les-résultats)).
+
+En ligne de commande : `python -m scanassistant recenter --project <campagne>`
+(`--force` refait tous les fichiers, `--include-corrected` déplace aussi les
+cadres corrigés à la main).
 
 Sur l'écran projet, le cadrage et les exports sont verrouillés dans ce mode.
 Une version antérieure à 1.23.0 refuse d'ouvrir une campagne master.
 
 ## Raccourcis clavier
 
-Tout ce qui suit se fait sans toucher la souris, qui reste disponible à
-tout moment. Les raccourcis reposent sur des lettres (indépendants de la
+Tout ce qui suit se fait sans toucher la souris, qui reste disponible à tout
+moment. Les raccourcis reposent sur des lettres (indépendants de la
 disposition du clavier). Ce sont les valeurs par défaut — modifiez-les
-depuis **File > Preferences > Shortcuts** (cliquez sur la touche actuelle,
-puis appuyez sur la nouvelle). Les déplacements et la rotation du cadre
-(flèches, +/−, Ctrl+flèches) restent fixes — c'est un geste spatial, pas un
-raccourci à choisir — de même que le rôle d'Échap comme annulation dans le
-panneau de conflit de nom. Tab reste reconfigurable en Capture (ci-dessous)
-mais garde toujours son rôle habituel de navigation entre champs/options
-dans le panneau de conflit de nom, puisqu'un seul des deux contextes est
-actif à la fois.
+depuis **Fichier > Préférences… > Raccourcis** (cliquez sur la touche
+actuelle, puis appuyez sur la nouvelle). Les déplacements et la rotation du
+cadre (flèches, +/−, Ctrl+flèches) restent fixes — c'est un geste spatial,
+pas un raccourci à choisir — de même que le rôle d'Échap comme annulation
+dans le panneau de conflit de nom. Tab reste reconfigurable en Capture
+(ci-dessous) mais garde toujours son rôle habituel de navigation entre
+champs/options dans le panneau de conflit de nom, puisqu'un seul des deux
+contextes est actif à la fois.
 
 ### Capture
 
@@ -300,13 +331,16 @@ actif à la fois.
 | R | Rejeter l'image courante |
 | V | Rotation 90° (cycle 0°→90°→180°→270°) — Maj+V tourne dans l'autre sens |
 | Ctrl+G | Aller à un nom déjà en attente (autocomplétion à la saisie) |
-| C | Recalculer le cadre (relance la détection automatique). En mode master : retour au carré initial |
+| C | Recalculer le cadre (relance la détection automatique). En mode master : centrer le cadre carré sur la monnaie |
 | T | Basculer l'aperçu maître (cadre appliqué) |
 | K | Cycler l'aperçu (négatif → maître), même bascule que T — Maj+K cycle dans l'autre sens |
 | Tab | Pause / reprendre |
 | Espace | Déclencher une capture à distance (appareil tethered uniquement, voir [Capture tethered](#capture-tethered-live-view-et-déclenchement-à-distance) ci-dessous) |
 | L | Activer/désactiver le live view (appareil tethered uniquement) |
-| (aucune) | Afficher/masquer le symbole de centrage du live view (appareil tethered uniquement ; sans touche par défaut, à régler dans Preferences) |
+| H | Afficher/masquer le panneau du live view |
+| X | Afficher/masquer les repères de cadrage du live view (symbole de centrage) |
+| B | Éclaircir le live view (affichage seul) |
+| Z | Zoom 100 % du live view (boîtier) |
 | W | Choisir la balance des blancs sur un point neutre de l'aperçu (cliquer après avoir appuyé sur W) — s'applique au reste de la séance, aperçu et exports ; Échap annule |
 | F11 | Plein écran |
 | Échap | Arrêter la capture (retour à la préparation ; les exports continuent) |
@@ -335,7 +369,7 @@ cours. Retoucher un cadrage plusieurs fois avant de passer à la suite ne
 produit jamais plus qu'un seul export final. En cas d'erreur, glissez le
 cadre en arrière ou appuyez sur `C` pour revenir à la détection
 automatique. En [mode master](#mode-master-objets-monnaies), le cadre reste
-carré et passe d'une image à la suivante ; Ctrl+flèches gauche et droite sont sans effet.
+carré et suit la monnaie ; Ctrl+flèches gauche et droite sont sans effet.
 
 ### Balance des blancs
 
@@ -361,7 +395,7 @@ reste ouverte (un arrêt/reprise de la capture ne la réinitialise pas).
 | Entrée | Valider l'option sélectionnée |
 | Échap | Équivaut à l'option 1 avec un champ vide |
 
-### Écran de calibrage positif
+### Écran de réglage des positifs
 
 Ctrl+clic/Maj+clic (souris) sélectionne aussi plusieurs vignettes dans
 la grille.
@@ -388,21 +422,30 @@ la grille.
 | Ctrl+Q | Quitter |
 | F5 | Démarrer la capture |
 | Ctrl+F | Rechercher dans le visualiseur CSV |
-| F1 | Cette liste de raccourcis |
+| F1 | Cette liste de raccourcis, en tableau (grisé : inutilisé dans cette campagne) |
 | F11 | Plein écran |
 | Alt+lettre | Ouvrir le menu correspondant |
 
 ## Capture tethered (live view et déclenchement à distance)
 
-Optionnel, désactivé par défaut (à activer dans **File > Preferences >
-Camera** — prend effet au prochain démarrage de l'application). Le
-firmware Nikon éteint l'écran arrière de l'appareil tant qu'il est
-connecté en USB : impossible de voir ce qu'on cadre sur l'appareil
-lui-même — cette fonctionnalité affiche le flux en direct à l'écran à la
-place, et permet de déclencher au clavier. Elle ne remplace pas le
-chargement du film et le cadrage à la main, et ne pilote à distance ni
-l'exposition, ni l'ISO, ni l'ouverture, ni la mise au point — seuls le
-flux en direct et le déclenchement sont concernés.
+Optionnel, désactivé par défaut (à activer dans **Fichier > Préférences… >
+Appareil** — prend effet au prochain démarrage de l'application). Le
+firmware Nikon éteint l'écran arrière de l'appareil tant qu'il est connecté
+en USB : impossible de voir ce qu'on cadre sur l'appareil lui-même — cette
+fonctionnalité affiche le flux en direct à l'écran à la place, et permet de
+déclencher au clavier. Elle ne remplace pas le chargement du film et le
+cadrage à la main, et ne pilote à distance ni l'exposition, ni l'ISO, ni
+l'ouverture, ni la mise au point — seuls le flux en direct et le
+déclenchement sont concernés.
+
+**Changer l'exposition pendant une séance**
+
+1. Appuyer sur `L` pour fermer le live view.
+2. Régler le boîtier avec ses molettes et ses menus.
+3. Appuyer sur `L` pour rouvrir le live view.
+
+La première photo après l'allumage du boîtier peut être plus lente quand la
+carte mémoire est pleine.
 
 Le **Nikon D750** est le premier boîtier pris en charge (USB/PTP). Avant
 de connecter l'appareil :
@@ -424,6 +467,8 @@ de connecter l'appareil :
 
 Une fois activé et l'appareil connecté :
 
+- Un téléchargement n'écrase jamais une photo encore en attente dans le
+  dossier surveillé.
 - **`L`** active/désactive la vignette de live view, dans un coin de la
   zone d'aperçu. Elle ne démarre jamais toute seule — l'activer maintient
   le miroir de l'appareil relevé, pensez à la désactiver une fois le
@@ -438,24 +483,38 @@ Une fois activé et l'appareil connecté :
 - Faites glisser le curseur d'opacité de la vignette pour voir au travers
   le dernier aperçu accepté ; cliquez sur la vignette pour l'agrandir et
   utilisez la molette/le glissement de la souris pour zoomer et vous
-  déplacer et vérifier la mise au point de près, cliquez à nouveau (ou
-  sur l'icône de réduction) pour revenir à la petite vignette.
-- **Live view centering symbol** (**File > Preferences > Camera**) dessine
-  une croix, un réticule (centre vide) ou un point au centre du live view,
-  en rouge, jaune, vert, cyan ou blanc (**Symbol**, **Colour**). Désactivé
-  par défaut. Le raccourci **Show/hide the live view centering symbol** n'a
-  pas de touche par défaut : en assigner une dans **Shortcuts**.
+  déplacer, cliquez à nouveau (ou sur l'icône de réduction) pour revenir à
+  la petite vignette. Agrandir ne zoome pas le boîtier : appuyez sur `Z` ou
+  **100%** pour vérifier la mise au point.
+- Faites glisser un bord ou un coin de la petite vignette pour l'étirer.
+- **`X`** ou le bouton **+** affiche le symbole de centrage. **Fichier >
+  Préférences… > Appareil** règle **Repère** (avec
+  **Automatique (grande croix en mode Master)**, la croix est petite hors de
+  ce mode) et **Couleur**. En mode master, des
+  traits de marge en pointillés montrent jusqu'où la monnaie peut approcher
+  du bord, et une fois la première face d'un numéro prise, son contour aide
+  à placer la seconde.
+- **`B`** éclaircit le live view seul (x1 à x8) : la prise et l'alerte de
+  hautes lumières sont inchangées.
+- **Tourner les photos de 180° comme le live view** (même onglet, désactivé
+  par défaut) : en mode master, chaque nouvelle photo démarre tournée de
+  180°.
+- Une image illisible est ignorée et la dernière reste à l'écran. Le live
+  view repart seul si rien de lisible n'arrive ; s'il s'arrête, le bandeau
+  dit d'appuyer sur `L`.
 - Faites glisser la vignette repliée elle-même pour la repositionner où
   vous voulez sur l'aperçu (un simple clic l'agrandit toujours) — elle
   reste à sa place d'une session à l'autre.
 - Si l'appareil est réglé en RAW+JPEG ou JPEG, un bandeau jaune indique
-  **Camera not set to RAW only: its JPEG stays on the card, not in the
-  campaign. Set image quality to RAW in the camera menu.** Le RAW est
-  ingéré comme d'habitude ; le JPEG reste sur la carte, jamais dans le
-  dossier surveillé.
+  **Appareil non réglé sur RAW seul : son JPEG reste sur la carte, pas dans
+  la campagne. Réglez la qualité d'image sur RAW dans le menu de
+  l'appareil.** Le RAW est ingéré comme d'habitude ; le JPEG reste sur la
+  carte, jamais dans le dossier surveillé.
 - Si l'appareil est tenu par le gestionnaire de fichiers (gvfs),
-  l'application démonte le volume et réessaie seule. Après une coupure
-  USB, le D750 se reconnecte sans redémarrer l'application.
+  l'application le libère et réessaie seule. Un appareil éteint, débranché
+  ou qui ne répond plus est repéré en quelques secondes et reconnecté sans
+  redémarrer l'application ; le live view revient s'il était ouvert. Aucune
+  prise n'est redéclenchée.
 - Le réglage de fréquence est un plafond, pas une garantie : le live view
   en USB 2.0 plafonne en général autour de 10-20 fps quel que soit le
   réglage choisi ; la vignette affiche la fréquence réellement atteinte à
@@ -484,27 +543,26 @@ exports que de l'image concernée ; les images déjà finalisées restent
 inchangées (pour celles-ci, passez plutôt par la vérification de
 complétude et sa régénération).
 
-## Calibrage positif
+## Réglage des positifs
 
 Pas d'aperçu positif pendant la capture — le jugement de tonalité se fait
-entièrement après coup, dans **Project > Positive calibration** (aussi
+entièrement après coup, dans **Campagne > Réglage des positifs…** (aussi
 accessible en dehors de la capture), un écran dédié qui prend toute la
-fenêtre principale, comme le mode capture plutôt qu'une fenêtre flottante
-à part. La capture elle-même se juge sur le négatif brut et son
-histogramme.
+fenêtre principale, comme le mode capture plutôt qu'une fenêtre flottante à
+part. La capture elle-même se juge sur le négatif brut et son histogramme.
 
 Un moteur en domaine de densité reconstruit le procédé de tirage argentique
-lui-même plutôt que d'étirer une courbe déjà inversée : une base du film
-par canal (Dmin, échantillonnée par défaut sur la bordure non exposée du
-négatif lui-même — c'est ce qui absorbe un support jauni ou taché dans un
-résultat neutre, et peut aussi se régler à la main, voir *Prélever la base
-du film* plus bas), une courbe de réponse du film fixe, et une réponse
-papier (exposition, contraste, point noir, compression douce des hautes
-lumières). Un décodage RAW dédié et un rendu réel (de quelques secondes à
-plusieurs dizaines de secondes par image selon la machine) — pendant la
-capture, il tourne sur un bassin d'ouvriers séparé, dimensionné par
-**Préférences > Traitement > Ouvriers de finalisation du positif**, pour ne
-jamais ralentir l'export TIFF/JPEG maître.
+lui-même plutôt que d'étirer une courbe déjà inversée : une base du film par
+canal (Dmin, échantillonnée par défaut sur la bordure non exposée du négatif
+lui-même — c'est ce qui absorbe un support jauni ou taché dans un résultat
+neutre, et peut aussi se régler à la main, voir *Prélever la base du film*
+plus bas), une courbe de réponse du film fixe, et une réponse papier
+(exposition, contraste, point noir, compression douce des hautes lumières).
+Un décodage RAW dédié et un rendu réel (de quelques secondes à plusieurs
+dizaines de secondes par image selon la machine) — pendant la capture, il
+tourne sur un bassin d'ouvriers séparé, dimensionné par **Préférences >
+Traitement > Calculs simultanés (positifs)**, pour ne jamais ralentir
+l'export TIFF/JPEG maître.
 
 Le positif de lecture exclut aussi automatiquement la bordure non exposée
 du négatif de son cadrage, dès qu'il peut distinguer les deux avec
@@ -514,82 +572,80 @@ n'est plus faussée par cette bordure, que ce rognage supplémentaire
 réussisse ou non. Une image dont le moteur n'est pas confiant — cadrage ou
 tonalité — reste signalée pour vérification plutôt qu'acceptée en silence.
 
-### L'écran de calibrage
+### L'écran de réglage
 
 Une grille de vignettes (réutilisant les JPEG déjà exportés, sans nouveau
-décodage) à gauche, filtrable par catégorie à cocher — à vérifier par
-défaut, mais aussi déjà appliquées avec confiance ou déjà confirmées
-manuellement, si vous voulez les revérifier — avec sélection multiple
-(clic, Ctrl/Maj+clic, ou `Ctrl+A` pour tout le filtre courant). Le panneau
-de droite montre un rectangle de recadrage déplaçable sur l'aperçu complet
-(non recadré), avec un bouton **Redetect frame** pour le cas rare où vous
+décodage) à gauche, filtrable par catégorie à cocher — **À revoir** par
+défaut, mais aussi **Appliqué automatiquement** ou **Déjà confirmé à la
+main**, si vous voulez les revérifier — avec sélection multiple (clic,
+Ctrl/Maj+clic, ou `Ctrl+A` pour tout le filtre courant). Le panneau de
+droite montre un rectangle de recadrage déplaçable sur l'aperçu complet (non
+recadré), avec un bouton **Redétecter le cadre** pour le cas rare où vous
 voulez une nouvelle détection automatique plutôt que celle déjà calculée
 pendant la capture, et quatre groupes de tonalité — base du film (Dmin),
-exposition du scan, modèle du film (fixe, affiché à titre indicatif
+exposition du scan, modèle de film (fixe, affiché à titre indicatif
 seulement — non réglable ici, c'est une seule et même courbe de réponse
-appliquée à toutes les images quelle que soit la pellicule, pas un choix
-par image ou par campagne), et modèle du papier (contraste, avec point
+appliquée à toutes les images quelle que soit la pellicule, pas un choix par
+image ou par campagne), et modèle de papier (contraste, avec point
 noir/compression douce sous un bouton **Avancé** dont l'état ouvert/fermé
 persiste d'une image à l'autre). Chaque groupe démarre en **Auto** — son
-propre interrupteur (étiqueté *Auto*, activé par défaut) bascule en
-**Manual** quand on le désactive, sans toucher aux autres, et revient à
+propre interrupteur (étiqueté *Auto*, activé par défaut) passe en réglage
+manuel quand on le désactive, sans toucher aux autres, et revient à
 l'estimation automatique quand on le réactive.
 
 #### Prélever la base du film
 
 Décider la base du film (Dmin) à l'œil sur trois curseurs RVB est difficile
-à faire correctement. Le bouton **Pick from image** à côté du groupe Dmin
-arme un viseur en croix : cliquez n'importe où sur le négatif — idéalement
-sur sa propre bordure non exposée — et les trois curseurs se règlent sur la
-couleur réellement échantillonnée à cet endroit, le groupe passant en
-Manuel. Affinez ensuite avec les curseurs si besoin.
+à faire correctement. Le bouton **Prélever sur l'image** à côté du groupe
+Dmin arme un viseur en croix : cliquez n'importe où sur le négatif —
+idéalement sur sa propre bordure non exposée — et les trois curseurs se
+règlent sur la couleur réellement échantillonnée à cet endroit, le groupe
+passant en réglage manuel. Affinez ensuite avec les curseurs si besoin.
 
 Le rendu étant coûteux, l'aperçu ne se met à jour qu'une fois un changement
 validé (curseur relâché ou poignée de recadrage relâchée, interrupteur
-basculé, Entrée dans un champ, ou un prélèvement), jamais en continu
-pendant le glissement — l'écran se verrouille avec un message de statut le
-temps de ce rendu, mais la fenêtre elle-même reste réactive plutôt que de
-geler. Seul le tout premier décodage RAW d'une image donnée est réellement
-long, et il ne bloque jamais la navigation : passez à une autre image tout
-de suite, le décodage continue discrètement en arrière-plan et n'atterrit
-sur cette image que si vous la regardez encore une fois terminé. Revisiter
-une image déjà ouverte plus tôt dans cette session d'écran, ou lui valider
-un nouveau changement, réutilise ce décodage et ne relance que le calcul de
-tonalité, bien moins coûteux — et une campagne déjà entièrement traitée n'a
-généralement plus rien à décoder, ni même à détecter comme cadrage, du
-tout : la capture elle-même a déjà fait les deux en arrière-plan, sur le
-même bassin d'ouvriers qui rend le positif, si bien qu'ouvrir l'écran de
-calibrage pour elle affiche directement un aperçu prêt au lieu de
-redétecter le cadrage depuis zéro. L'image suivante du filtre actif est
-aussi décodée discrètement en arrière-plan pendant que vous regardez encore
-l'image courante, si bien qu'elle est souvent déjà prête au moment de
-passer à la suite.
+basculé, Entrée dans un champ, ou un prélèvement), jamais en continu pendant
+le glissement — l'écran se verrouille avec un message de statut le temps de
+ce rendu, mais la fenêtre elle-même reste réactive plutôt que de geler. Seul
+le tout premier décodage RAW d'une image donnée est réellement long, et il
+ne bloque jamais la navigation : passez à une autre image tout de suite, le
+décodage continue discrètement en arrière-plan et n'atterrit sur cette image
+que si vous la regardez encore une fois terminé. Revisiter une image déjà
+ouverte plus tôt dans cette session d'écran, ou lui valider un nouveau
+changement, réutilise ce décodage et ne relance que le calcul de tonalité,
+bien moins coûteux — et une campagne déjà entièrement traitée n'a
+généralement plus rien à décoder, ni même à détecter comme cadrage, du tout
+: la capture elle-même a déjà fait les deux en arrière-plan, sur le même
+bassin d'ouvriers qui rend le positif, si bien qu'ouvrir l'écran de réglage
+pour elle affiche directement un aperçu prêt au lieu de redétecter le
+cadrage depuis zéro. L'image suivante du filtre actif est aussi décodée
+discrètement en arrière-plan pendant que vous regardez encore l'image
+courante, si bien qu'elle est souvent déjà prête au moment de passer à la
+suite.
 
 Il n'y a pas d'étape « Confirmer » séparée : une image que vous avez
-regardée compte comme revue dès que vous la quittez — en passant à une
-autre image, ou en fermant l'écran — que vous ayez modifié quelque chose
-ou non. Tout réglage réellement modifié (recadrage glissé, réglage de
-tonalité changé) est appliqué et régénéré en arrière-plan à ce moment-là,
-le même comportement que l'ajustement du cadre pendant la capture, et ne
-vous bloque jamais pour passer à l'image suivante même si le rendu
-lui-même prend un temps réel. Quitter une image que vous n'avez pas
-touchée est instantané — rien n'est régénéré, seul le statut « revue » est
-enregistré, donc parcourir une campagne déjà bonne pour la vérifier ne
-coûte rien par image. `Enter` applique toujours les réglages de l'image
-courante et passe directement à la suivante du filtre actif, sans
-attendre que vous la quittiez vous-même — pratique pour avancer vite sur
-un lot de vraies modifications. **Apply to selection** (bouton, ou
-`Ctrl+Enter`) copie les
-réglages de tonalité de l'image courante vers toutes les autres images
-sélectionnées d'un coup — utile pour toute une pellicule prise dans les
-mêmes conditions. Le Dmin est exclu de cette propagation par défaut
-(cochez **Include Dmin** pour l'inclure) : c'est une mesure physique
-propre à la bordure de ce négatif précis, pas un choix esthétique à
-copier sans discernement sur toute une sélection. Le cadrage n'est lui
-non plus jamais propagé — il est propre au cadrage physique de chaque
-négatif, pas quelque chose à copier d'une image à l'autre. Une
-confirmation indique combien d'images sont concernées avant toute
-régénération.
+regardée compte comme revue dès que vous la quittez — en passant à une autre
+image, ou en fermant l'écran — que vous ayez modifié quelque chose ou non.
+Tout réglage réellement modifié (recadrage glissé, réglage de tonalité
+changé) est appliqué et régénéré en arrière-plan à ce moment-là, le même
+comportement que l'ajustement du cadre pendant la capture, et ne vous bloque
+jamais pour passer à l'image suivante même si le rendu lui-même prend un
+temps réel. Quitter une image que vous n'avez pas touchée est instantané —
+rien n'est régénéré, seul le statut « revue » est enregistré, donc parcourir
+une campagne déjà bonne pour la vérifier ne coûte rien par image. `Entrée`
+applique toujours les réglages de l'image courante et passe directement à la
+suivante du filtre actif, sans attendre que vous la quittiez vous-même —
+pratique pour avancer vite sur un lot de vraies modifications. **Appliquer à
+la sélection** (bouton, ou `Ctrl+Entrée`) copie les réglages de tonalité de
+l'image courante vers toutes les autres images sélectionnées d'un coup —
+utile pour toute une pellicule prise dans les mêmes conditions. Le Dmin est
+exclu de cette propagation par défaut (cochez **Inclure Dmin** pour
+l'inclure) : c'est une mesure physique propre à la bordure de ce négatif
+précis, pas un choix esthétique à copier sans discernement sur toute une
+sélection. Le cadrage n'est lui non plus jamais propagé — il est propre au
+cadrage physique de chaque négatif, pas quelque chose à copier d'une image à
+l'autre. Une confirmation indique combien d'images sont concernées avant
+toute régénération.
 
 `Ctrl+Z` / `Ctrl+Y` annulent et rétablissent le dernier réglage confirmé
 ou la dernière propagation — jamais un glissement en cours — pour la
@@ -601,23 +657,39 @@ nouvelle tentative).
 Le TIFF et le JPEG maîtres ne sont jamais affectés par tout cela — seul le
 positif de lecture change.
 
+## Exporter les résultats
+
+**Campagne > Exporter les résultats…** copie des fichiers de la campagne
+ouverte vers un disque ou un dossier, puis relit chaque fichier et le
+compare à l'original. Cocher ce que l'on veut : **Résultats** (JPEG, TIFF,
+vues assemblées ; cochés au départ) ou **Sauvegarde** (RAW, journaux...).
+Pour sauvegarder toute une campagne, cocher aussi **RAW** et **Journaux et
+fichiers de campagne**. Choisir **Destination (disque ou dossier)** et
+cliquer sur **Exporter et vérifier**. Les fichiers manquants, différents ou
+vides sont listés dans un rapport laissé à côté de la copie. Si le disque
+est débranché, le rebrancher et cliquer de nouveau sur **Exporter et
+vérifier** : la copie reprend et vérifie ce qui est déjà là. La campagne
+n'est jamais modifiée. Arrêter la capture avant. En ligne de commande :
+`python -m scanassistant copy --project <campagne> --dest <dossier>` (tout
+sauf **Rejetées** et **Sauvegardes**, RAW compris ; `--only` pour choisir).
+
 ## Conflits de noms
 
-Si le nom que l'application s'apprête à attribuer existe déjà sur disque,
-la capture se met en pause sur ce fichier (les prises suivantes
-s'accumulent en attente) et un panneau apparaît. Le même panneau s'ouvre
-aussi si vous renommez manuellement l'image courante (**Rename current
-image…**/`N`) vers un nom déjà utilisé :
+Si le nom que l'application s'apprête à attribuer existe déjà sur disque, la
+capture se met en pause sur ce fichier (les prises suivantes s'accumulent en
+attente) et un panneau apparaît. Le même panneau s'ouvre aussi si vous
+renommez manuellement l'image courante (**Renommer l'image en cours…**/`N`)
+vers un nom déjà utilisé :
 
-- **Rename current image** — donner un autre nom au fichier entrant (ou en
-  cours de renommage) (`<NAME>_BIS` par défaut) ; la ligne d'inventaire
-  d'origine reste en attente.
-- **Replace existing** — déplacer tous les fichiers existants sous ce nom
-  (RAW et exports, JPEG positif compris) vers `BACKUP/`, puis ingérer (ou renommer) le nouveau
+- **1 - Renommer l'image en cours** : donner un autre nom au fichier entrant
+  (ou en cours de renommage) (`<NAME>_BIS` par défaut) ; la ligne
+  d'inventaire d'origine reste en attente.
+- **2 - Remplacer l'existante** : déplacer tous les fichiers existants sous
+  ce nom (RAW et exports, JPEG positif compris) vers `BACKUP/`, puis ingérer
+  (ou renommer) le nouveau sous le nom d'origine.
+- **3 - Renommer le fichier existant** : renommer les fichiers existants à
+  la place (`<NAME>_OLD` par défaut) et ingérer (ou renommer) le nouveau
   sous le nom d'origine.
-- **Rename existing file** — renommer les fichiers existants à la place
-  (`<NAME>_OLD` par défaut) et ingérer (ou renommer) le nouveau sous le nom
-  d'origine.
 
 Rien n'est jamais écrasé silencieusement.
 
@@ -636,14 +708,14 @@ Trois niveaux, jamais bloquants :
 - **Critique** — bandeau rouge, le pipeline se met en pause (par exemple :
   disque presque plein, dossier devenu inaccessible). Les détections
   continuent de s'accumuler ; rien n'est perdu. Une fois la cause résolue,
-  cliquez sur **Resume processing**. Si un autre programme a modifié le CSV
-  d'inventaire, **Overwrite CSV with current state** copie d'abord ce
-  fichier dans `BACKUP/`, puis le remplace par l'état de l'application ;
+  cliquez sur **Reprendre le traitement**. Si un autre programme a modifié
+  le CSV d'inventaire, **Écraser le CSV avec l'état actuel** copie d'abord
+  ce fichier dans `BACKUP/`, puis le remplace par l'état de l'application ;
   rien n'est écrasé si la copie échoue.
 
 Une campagne ouverte sur un autre ordinateur affiche sur l'écran projet
-**This campaign was open on {host}. Check that it is closed there before
-capturing.**
+**Campagne restée ouverte sur <poste>. Vérifiez qu'elle y est fermée avant la
+prise de vue.**
 
 Si l'application a été fermée brutalement (crash, coupure), la réouverture
 de la campagne affiche un court rapport de reprise : l'image en cours est
@@ -655,20 +727,20 @@ Si l'application se ferme brutalement, un rapport de plantage,
 à côté de `debug.log`.
 
 Une fermeture normale pendant que des exports sont encore en cours affiche
-un petit panneau « Finalizing: N export(s) pending » plutôt que de geler la
-fenêtre — patientez, ou cliquez sur **Quit without waiting** pour fermer
+un petit panneau « Fermeture : N export(s) en cours… » plutôt que de geler
+la fenêtre — patientez, ou cliquez sur **Quitter sans attendre** pour fermer
 immédiatement (ces exports reprennent automatiquement à la prochaine
 ouverture de la campagne, comme après un crash). Ce comportement se règle
-dans File > Preferences > Processing.
+dans **Fichier > Préférences… > Traitement**.
 
 ## Statistiques et complétude
 
-**Project > Statistics** (aussi disponible hors capture, dès qu'une
+**Campagne > Statistiques…** (aussi disponible hors capture, dès qu'une
 campagne a des entrées) affiche les totaux, le nombre d'images faites, en
-attente, rejetées ou en erreur, et une **vérification de complétude** :
-pour chaque ligne marquée faite, elle confirme que le RAW renommé et
-chaque export attendu existent bien sur disque, liste ce qui manque, et
-peut régénérer la sélection en une action.
+attente, rejetées ou en erreur, et une vérification (bouton **Vérifier les
+fichiers**) : pour chaque ligne marquée faite, elle confirme que le RAW
+renommé et chaque export attendu existent bien sur disque, liste ce qui
+manque, et peut régénérer la sélection en une action.
 
 ## Configuration
 
@@ -676,32 +748,36 @@ Les réglages de campagne sont stockés dans `campaign.json`, à l'intérieur
 du dossier de campagne, et se modifient depuis l'écran projet — aucune
 édition manuelle n'est nécessaire.
 
-Les préférences propres à la machine se règlent depuis **File >
-Preferences** (désactivé pendant la capture, comme la plupart des menus),
+Les préférences propres à la machine se règlent depuis **Fichier >
+Préférences…** (désactivé pendant la capture, comme la plupart des menus),
 appliquées et enregistrées dès le changement :
 
-- **General** — rouvrir la dernière campagne au démarrage.
-- **Processing** — le chemin d'exiftool (avec un bouton parcourir/tester),
-  si la fermeture attend les exports en cours, la longueur maximale d'un
-  nom de négatif acceptée à l'import d'un nouveau CSV, et le nombre
-  d'ouvriers dédiés au moteur positif en domaine de densité pendant la
-  capture (voir [Calibrage positif](#calibrage-positif)).
-- **Thresholds** — les seuils d'espace disque (avertissement/critique) et
-  le seuil d'alerte précoce de la file d'export.
-- **Updates** — la vérification automatique au démarrage, volontaire (voir
-  [Mise à jour](README.md#mise-à-jour) dans le README), et un bouton de
-  vérification manuelle.
-- **Camera** — active la capture tethered (voir [Capture
+- **Général** : rouvrir la dernière campagne au démarrage, et **Langue**
+  (**Français**, par défaut, ou **English**), appliquée au redémarrage.
+- **Traitement** : le chemin d'exiftool (avec un bouton parcourir/tester),
+  si la fermeture attend les exports en cours, la longueur maximale d'un nom
+  de négatif acceptée à l'import d'un nouveau CSV, et le nombre d'ouvriers
+  dédiés au moteur positif en domaine de densité pendant la capture (voir
+  [Réglage des positifs](#réglage-des-positifs)).
+- **Seuils** : les seuils d'espace disque (avertissement/critique) et le
+  seuil d'alerte précoce de la file d'export.
+- **Mises à jour** : la vérification automatique au démarrage, volontaire
+  (voir [Mise à jour](README.md#mise-à-jour) dans le README), et un bouton
+  de vérification manuelle.
+- **Appareil** : active la capture tethered (voir [Capture
   tethered](#capture-tethered-live-view-et-déclenchement-à-distance)
-  ci-dessus) et règle le symbole de centrage du live view. Désactivé par
-  défaut ; la capture tethered prend effet au prochain démarrage.
-- **Shortcuts** — tous les raccourcis reconfigurables (voir plus haut),
+  ci-dessus) et règle le symbole de centrage et les rotations du live view.
+  Désactivé par défaut ; la capture tethered prend effet au prochain
+  démarrage.
+- **Raccourcis** : tous les raccourcis reconfigurables (voir plus haut),
   avec réinitialisation individuelle ou globale.
 
-**Export settings…**/**Import settings…**, en bas de cette fenêtre,
-sauvegardent ou rechargent l'ensemble du fichier (raccourcis reconfigurés
-compris) en JSON — pratique pour reporter ses réglages sur une autre
-machine ou garder une sauvegarde avant d'expérimenter. Tout ceci vit aussi
-dans un simple fichier JSON géré par l'OS (`platformdirs` — par exemple
-`~/.config/scanassistant/config.json` sous Linux), pour qui préfère
-l'éditer directement.
+**Exporter les réglages…**/**Importer des réglages…**, en bas de cette
+fenêtre, sauvegardent ou rechargent l'ensemble du fichier (raccourcis
+reconfigurés compris) en JSON — pratique pour reporter ses réglages sur une
+autre machine ou garder une sauvegarde avant d'expérimenter. Une valeur
+invalide du fichier revient à son défaut, et l'original est gardé sous
+`config.json.invalid.bak`. Tout ceci vit aussi dans un simple fichier JSON
+géré par l'OS (`platformdirs` — par exemple
+`~/.config/scanassistant/config.json` sous Linux), pour qui préfère l'éditer
+directement.

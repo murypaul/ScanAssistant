@@ -19,7 +19,6 @@ from PySide6.QtCore import QTimer, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
-    QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
     QGroupBox,
@@ -38,8 +37,9 @@ from PySide6.QtWidgets import (
 
 from scanassistant.gui.errors import format_business_error
 from scanassistant.gui.widgets.csv_table import CsvTableWidget
+from scanassistant.gui.widgets.decimal_input import DecimalSpinBox
 from scanassistant.gui.widgets.naming_settings import NamingSettingsWidget
-from scanassistant.i18n import t
+from scanassistant.i18n import localized, t
 from scanassistant.imaging import framing as framing_module
 from scanassistant.project.campaign import (
     DEFAULT_CHART_TEMPLATE,
@@ -131,7 +131,9 @@ class IdentityPage(QWizardPage):
             template = load_campaign(CampaignPaths(Path(path)).campaign_json)
         except (ScanAssistantError, OSError) as exc:
             message = (
-                format_business_error(exc) if isinstance(exc, ScanAssistantError) else str(exc)
+                format_business_error(exc)
+                if isinstance(exc, ScanAssistantError)
+                else localized(exc)
             )
             QMessageBox.warning(self, t("wizard.step1.clone_failed_title"), message)
             return
@@ -327,7 +329,7 @@ class NamingPage(QWizardPage):
             problems = exc.details.get("problems", [])
             assert isinstance(problems, list)
             lines = [t("wizard.step3.validation_errors", count=len(problems))]
-            lines += [f"• {p}" for p in problems]
+            lines += [f"• {localized(p)}" for p in problems]
             self.report_label.setText("\n".join(lines))
             _set_role(self.report_label, "critical")
             self.completeChanged.emit()
@@ -425,9 +427,9 @@ class FramingPage(QWizardPage):
         self.height_spin.setRange(512, 20000)
         self.height_spin.setValue(4016)
 
-        self.margin_spin = QDoubleSpinBox()
+        self.margin_spin = DecimalSpinBox()
         self.margin_spin.setRange(0, 20)
-        self.margin_spin.setSuffix(" %")
+        self.margin_spin.setSuffix(t("units.percent_suffix"))
         self.margin_spin.setValue(2.0)
 
         self.detection_budget_combo = QComboBox()
@@ -478,16 +480,22 @@ class MasterFramingPage(QWizardPage):
         super().__init__()
         self.setTitle(t("wizard.master.title"))
         self.setSubTitle(t("wizard.master.subtitle"))
-        self.square_side_spin = QDoubleSpinBox()
+        self.square_side_spin = DecimalSpinBox()
         self.square_side_spin.setRange(20, 100)
         self.square_side_spin.setDecimals(1)
-        self.square_side_spin.setSuffix(" %")
+        self.square_side_spin.setSuffix(t("units.percent_suffix"))
         self.square_side_spin.setValue(MasterConfig().square_side_pct)
         self.assembly_check = QCheckBox(t("wizard.master.assembly"))
         self.assembly_check.setToolTip(t("wizard.master.assembly_tooltip"))
+        self.blend_seam_check = QCheckBox(t("wizard.master.blend_seam"))
+        self.blend_seam_check.setToolTip(t("wizard.master.blend_seam_tooltip"))
+        self.blend_seam_check.setChecked(True)
+        self.blend_seam_check.setEnabled(False)
+        self.assembly_check.toggled.connect(self.blend_seam_check.setEnabled)
         form = QFormLayout(self)
         form.addRow(t("wizard.master.square_side"), self.square_side_spin)
         form.addRow("", self.assembly_check)
+        form.addRow("", self.blend_seam_check)
 
     def initializePage(self) -> None:
         # The view is named from an idno: not offered with a CSV (the wizard comes from Qt,
@@ -502,6 +510,7 @@ class MasterFramingPage(QWizardPage):
         if template.mode == MODE_MASTER:
             self.square_side_spin.setValue(template.master.square_side_pct)
             self.assembly_check.setChecked(template.master.assembly.enabled)
+            self.blend_seam_check.setChecked(template.master.assembly.blend_seam)
 
 
 class ExportsPage(QWizardPage):
@@ -789,7 +798,12 @@ class NewCampaignWizard(QWizard):
             )
             return False
         except OSError as exc:
-            QMessageBox.critical(self, t("wizard.creation_failed_title"), str(exc))
+            message = (
+                format_business_error(exc)
+                if isinstance(exc, ScanAssistantError)
+                else localized(exc)
+            )
+            QMessageBox.critical(self, t("wizard.creation_failed_title"), message)
             return False
         return True
 
@@ -859,6 +873,7 @@ class NewCampaignWizard(QWizard):
                 self.master_page.assembly_check.isEnabled()
                 and self.master_page.assembly_check.isChecked()
             )
+            campaign.master.assembly.blend_seam = self.master_page.blend_seam_check.isChecked()
             # `{idno}-000` is the assembled view's name: the chart takes another one.
             if (
                 campaign.master.assembly.enabled

@@ -40,7 +40,7 @@ from scanassistant.gui.postprocessing.stitching_image_step import (
 )
 from scanassistant.gui.theme import ACCENT_OK, ACCENT_WARNING, BORDER, PREVIEW_BACKGROUND
 from scanassistant.gui.widgets.tiled_image_view import tile_to_image
-from scanassistant.i18n import t
+from scanassistant.i18n import display_key, format_number, t
 from scanassistant.journal.techlog import get_logger
 from scanassistant.stitching import sources
 from scanassistant.stitching.job import OutputInsideViews, default_locations
@@ -68,7 +68,7 @@ class StitchRequest:
 
 def format_exposure(seconds: float) -> str:
     if seconds >= 1:
-        return f"{seconds:g} s"
+        return f"{format_number(float(seconds), 'g')} s"
     return f"1/{round(1 / seconds)} s"
 
 
@@ -85,8 +85,8 @@ def summary_line(views: list[ViewSource]) -> str:
     iso = common([x.iso for x in s])
     parts = [
         camera,
-        None if focal is None else f"{focal:g} mm",
-        None if f_number is None else f"f/{f_number:g}",
+        None if focal is None else f"{format_number(float(focal), 'g')} mm",
+        None if f_number is None else f"f/{format_number(float(f_number), 'g')}",
         None if exposure is None else format_exposure(exposure),
         None if iso is None else f"ISO {iso}",
     ]
@@ -316,7 +316,7 @@ class StitchingViewsStep(QWidget):
         self.problem_label.setWordWrap(True)
         self.problem_label.hide()
         outer.addWidget(self.problem_label)
-        self.stitch_button = QPushButton(f"{t('views.stitch')}  Enter")
+        self.stitch_button = QPushButton(f"{t('views.stitch')}  {display_key('Enter')}")
         self.stitch_button.setProperty("role", "primary-action")
         self.stitch_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.stitch_button.clicked.connect(self.request_stitch)
@@ -561,7 +561,9 @@ class StitchingViewsStep(QWidget):
         ready = self._folder is not None and len(self._items) >= 2 and not problem
         self.stitch_button.setEnabled(ready)
         self.stitch_button.setText(
-            f"{t('views.running')}" if self._busy else f"{t('views.stitch')}  Enter"
+            f"{t('views.running')}"
+            if self._busy
+            else f"{t('views.stitch')}  {display_key('Enter')}"
         )
 
     def request_stitch(self) -> None:

@@ -6,6 +6,8 @@ import re
 import unicodedata
 from collections.abc import Iterable, Sequence
 
+from scanassistant.i18n import msg
+
 from .context import NamingContext
 from .engine import NamingEngine, render
 from .errors import NameValidationError, NamingError
@@ -98,7 +100,7 @@ def first_free_name(
         if any(problem.code != "duplicate" for problem in check.problems):
             raise NameValidationError(check.name, check.problems)
     raise NamingError(
-        f"No free number within {ceiling} tries for {name_base(idno, transforms)!r}",
+        msg("msg.naming.no_free_number", ceiling=ceiling, base=name_base(idno, transforms)),
         code="no_free_number",
     )
 
@@ -123,9 +125,9 @@ def series_names(template: NamingTemplate, base: str, names: Iterable[str]) -> l
 def idno_text_problem(idno: str) -> str | None:
     """Raison du refus d'un idno déjà rogné et normalisé NFC, ou `None`."""
     if any(unicodedata.category(c) == "Cc" for c in idno):
-        return "the idno contains control characters"
+        return msg("msg.naming.idno_control_characters")
     if len(idno) > MAX_IDNO_LENGTH:
-        return f"the idno is longer than {MAX_IDNO_LENGTH} characters"
+        return msg("msg.naming.idno_too_long", max=MAX_IDNO_LENGTH)
     return None
 
 

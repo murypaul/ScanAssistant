@@ -10,7 +10,7 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
-from scanassistant.i18n import t
+from scanassistant.i18n import msg, t
 from scanassistant.stitching.align_model import AlignmentResult, Seam
 from scanassistant.stitching.quality import tilted_corner
 from scanassistant.stitching.render_model import RenderResult
@@ -87,10 +87,10 @@ def open_stitched(path: Path) -> StitchedImage:
         work = path
         render = _read(work / RENDER_FILE, RenderResult, from_plain)
         if render is None:
-            raise ValueError(f"no {RENDER_FILE} in {path.name}")
+            raise ValueError(msg("msg.stitch.no_render", file=RENDER_FILE, name=path.name))
         master = _locate(Path(render.out_path), work)
         if master is None:
-            raise ValueError(f"master image not found: {Path(render.out_path).name}")
+            raise ValueError(msg("msg.stitch.no_master", name=Path(render.out_path).name))
     elif path.suffix.lower() in TIFF_SUFFIXES and path.is_file():
         master = path
         work = path.parent
@@ -98,7 +98,7 @@ def open_stitched(path: Path) -> StitchedImage:
         if render is not None and Path(render.out_path).name != master.name:
             render = None
     else:
-        raise ValueError(f"not a TIFF image or a work folder: {path.name}")
+        raise ValueError(msg("msg.stitch.not_openable", name=path.name))
     alignment = _read(work / ALIGN_FILE, AlignmentResult, from_plain)
     return StitchedImage(
         master=master,

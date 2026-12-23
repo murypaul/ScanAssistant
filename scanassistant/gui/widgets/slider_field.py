@@ -14,10 +14,12 @@ on `editingFinished` too.
 from __future__ import annotations
 
 from PySide6.QtCore import QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QDoubleValidator, QMouseEvent, QPainter, QPaintEvent
+from PySide6.QtGui import QColor, QMouseEvent, QPainter, QPaintEvent
 from PySide6.QtWidgets import QHBoxLayout, QLineEdit, QWidget
 
 from scanassistant.gui.theme import ACCENT, BORDER, BORDER_STRONG, TEXT_SECONDARY
+from scanassistant.gui.widgets.decimal_input import DecimalValidator
+from scanassistant.i18n import format_number
 
 _TRACK_HEIGHT = 4
 _HANDLE_DIAMETER = 10
@@ -160,8 +162,8 @@ class SliderField(QWidget):
         self._field = QLineEdit()
         self._field.setFixedWidth(56)
         self._field.setAlignment(Qt.AlignmentFlag.AlignRight)
-        validator = QDoubleValidator(minimum, maximum, decimals, self._field)
-        validator.setNotation(QDoubleValidator.Notation.StandardNotation)
+        validator = DecimalValidator(minimum, maximum, decimals, self._field)
+        validator.setNotation(DecimalValidator.Notation.StandardNotation)
         self._field.setValidator(validator)
         self._field.editingFinished.connect(self._on_field_edited)
 
@@ -189,7 +191,7 @@ class SliderField(QWidget):
         value = round(value, self._decimals) if self._decimals else float(round(value))
         self._value = value
         self._track.set_value(value)
-        text = f"{value:.{self._decimals}f}" if self._decimals else str(int(value))
+        text = format_number(value, f".{self._decimals}f") if self._decimals else str(int(value))
         if self._field.text() != text:
             self._field.setText(text)
         if notify == "live":

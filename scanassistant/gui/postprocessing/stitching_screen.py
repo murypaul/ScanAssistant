@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (
 from scanassistant.gui.postprocessing.stitching_image_step import StepSettings, StitchingImageStep
 from scanassistant.gui.postprocessing.stitching_progress_step import StitchingProgressStep
 from scanassistant.gui.postprocessing.stitching_views_step import StitchingViewsStep, StitchRequest
-from scanassistant.i18n import t
+from scanassistant.i18n import localized, t
 from scanassistant.stitching.job import JobOutcome
 from scanassistant.stitching.opening import open_stitched
 
@@ -183,7 +183,11 @@ class StitchingScreen(QWidget):
         except Exception as exc:  # noqa: BLE001 - frontière de slot
             log.exception("cannot open the stitched image")
             self.status_message.emit(
-                t("stitching.open_failed", name=Path(outcome.render.out_path).name, error=exc)
+                t(
+                    "stitching.open_failed",
+                    name=Path(outcome.render.out_path).name,
+                    error=localized(exc),
+                )
             )
 
     # --- ouverture d'un assemblage déjà rendu -------------------------------------------------
@@ -195,7 +199,9 @@ class StitchingScreen(QWidget):
         try:
             self.image_step.open_image(open_stitched(path))
         except (OSError, ValueError) as exc:
-            self.status_message.emit(t("stitching.open_failed", name=path.name, error=exc))
+            self.status_message.emit(
+                t("stitching.open_failed", name=path.name, error=localized(exc))
+            )
             return False
         self.set_step_available(IMAGE, True)
         self.show_step(IMAGE)

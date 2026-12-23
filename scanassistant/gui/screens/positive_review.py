@@ -55,6 +55,7 @@ cached_linear`'s freshness check, `_print_engine_loaded_for`).
 
 from __future__ import annotations
 
+import time
 from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -72,7 +73,6 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QLabel,
     QLineEdit,
-    QListWidget,
     QListWidgetItem,
     QMessageBox,
     QPushButton,
@@ -88,12 +88,14 @@ from scanassistant.core.session import CaptureSession
 from scanassistant.gui.widgets.histogram_widget import HistogramWidget
 from scanassistant.gui.widgets.preview_area import PreviewArea
 from scanassistant.gui.widgets.print_calibration_panel import AutoValues, PrintCalibrationPanel
+from scanassistant.gui.widgets.thumbnail_grid import make_thumbnail_grid
 from scanassistant.i18n import t
 from scanassistant.imaging import print_engine
 from scanassistant.imaging.decoders import default_decoder
 from scanassistant.imaging.framing import RELIABLE, ConfidenceComponents, FrameResult
 from scanassistant.imaging.geometry import FrameGeometry, apply_geometry
 from scanassistant.imaging.raw import RawDecoder
+from scanassistant.journal.techlog import get_logger
 from scanassistant.project import positive_linear_cache
 from scanassistant.project.layout import CampaignPaths
 from scanassistant.project.positive_overrides import (
@@ -364,14 +366,9 @@ class PositiveReviewScreen(QWidget):
         # Ctrl+click/Shift+click; Ctrl+A ("select all of the current
         # filter") is wired explicitly in `keyPressEvent`, since Qt's
         # built-in Ctrl+A only fires when the view itself has focus.
-        self.list_widget = QListWidget()
-        self.list_widget.setViewMode(QListWidget.ViewMode.IconMode)
-        self.list_widget.setIconSize(QSize(_THUMBNAIL_SIZE, _THUMBNAIL_SIZE))
-        self.list_widget.setGridSize(_GRID_CELL)
-        self.list_widget.setResizeMode(QListWidget.ResizeMode.Adjust)
-        self.list_widget.setMovement(QListWidget.Movement.Static)
-        self.list_widget.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-        self.list_widget.setWordWrap(True)
+        self.list_widget = make_thumbnail_grid(
+            _THUMBNAIL_SIZE, _GRID_CELL, QAbstractItemView.SelectionMode.ExtendedSelection
+        )
         self.list_widget.currentItemChanged.connect(self._on_current_item_changed)
         # `QAbstractItemView`'s own key handling grabs arrow keys for grid
         # navigation whenever the list has focus (the normal state after a
@@ -574,7 +571,35 @@ class PositiveReviewScreen(QWidget):
         for worker in list(self._workers):
             worker.wait()
 
+    def save_pending_before_quit(self) -> None:
+        """Enregistre le réglage qui attend encore son délai, avant que l'application
+        ne libère la session. Sans réglage en attente, rien n'est écrit.
+
+        Dans le fil appelant : la demande d'export doit être dans la file avant que
+        la fermeture ne compte ce qui reste à faire."""
+        if not self._confirm_pending:
+            return
+        self._confirm_debounce_timer.stop()
+        self._confirm_pending = False
+        session, name = self._session, self._current_name
+        if session is None or name is None or self._print_engine_loaded_for != name:
+            return
+        try:
+            self._persist_print_overrides_for_current(name)
+            session.regenerate_positive(name)
+        except Exception:  # noqa: BLE001 - a failed save must not hold the application open
+            get_logger().exception("positive review: last setting of %s not saved at exit", name)
+
+    def wait_for_workers_before_exit(self, timeout_ms: int) -> None:
+        """Attend les fils encore actifs, `timeout_ms` au plus en tout : détruire un
+        fil actif fait abandonner Qt."""
+        deadline = time.monotonic() + timeout_ms / 1000
+        for worker in list(self._workers):
+            worker.wait(max(0, int((deadline - time.monotonic()) * 1000)))
+
     def closeEvent(self, event: QCloseEvent) -> None:
+        # Otherwise a tick after this point starts a worker nothing waits for.
+        self._export_poll_timer.stop()
         self._save_pending_edits()  # flush a pending debounced auto-confirm first
         self._wait_for_workers()
         super().closeEvent(event)
@@ -602,6 +627,7 @@ class PositiveReviewScreen(QWidget):
         self._pending_decode_names.clear()
         self._pending_thumbnail_refresh.clear()
         self._print_engine_loaded_for = None
+        self._export_poll_timer.start()
         self.refresh_list()
 
     def _checked_categories(self) -> frozenset[str]:

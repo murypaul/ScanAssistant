@@ -40,10 +40,11 @@ from scanassistant.config import (
     LIVE_VIEW_GUIDE_COLORS,
     LIVE_VIEW_GUIDE_SYMBOLS,
     dumps_config,
-    load_config,
+    read_config_file,
     save_config,
 )
 from scanassistant.gui.shortcuts import (
+    ACTION_LABEL_KEYS,
     CONTEXTS,
     DEFAULT_SHORTCUTS,
     conflicting_action,
@@ -51,46 +52,9 @@ from scanassistant.gui.shortcuts import (
     merge_with_defaults,
 )
 from scanassistant.gui.update_worker import CameraDependencyInstallWorker
-from scanassistant.i18n import t
+from scanassistant.i18n import LANGUAGES, display_key, localized, t
 from scanassistant.metadata.writer import is_available as is_exiftool_available
 from scanassistant.updater import UpdateApplyResult
-
-_ACTION_LABEL_KEYS: dict[str, dict[str, str]] = {
-    "capture": {
-        "finalize": "preferences.shortcut_finalize",
-        "reject": "preferences.shortcut_reject",
-        "rotate": "preferences.shortcut_rotate",
-        "recompute_frame": "preferences.shortcut_recompute_frame",
-        "toggle_guides": "preferences.shortcut_toggle_guides",
-        "master_preview": "preferences.shortcut_master_preview",
-        "cycle_preview": "preferences.shortcut_cycle_preview",
-        "go_to_name": "preferences.shortcut_go_to_name",
-        "rename_current": "preferences.shortcut_rename_current",
-        "trigger_capture": "preferences.shortcut_trigger_capture",
-        "pause_resume": "preferences.shortcut_pause_resume",
-        "toggle_live_view": "preferences.shortcut_toggle_live_view",
-        "toggle_live_view_panel": "preferences.shortcut_toggle_live_view_panel",
-        "pick_white_balance": "preferences.shortcut_pick_white_balance",
-        "stop_capture": "preferences.shortcut_stop_capture",
-        "focus_idno": "preferences.shortcut_focus_idno",
-        "mark_chart": "preferences.shortcut_mark_chart",
-        "toggle_center_cross": "preferences.shortcut_toggle_center_cross",
-    },
-    "name_conflict": {
-        "option_1": "preferences.shortcut_option_1",
-        "option_2": "preferences.shortcut_option_2",
-        "option_3": "preferences.shortcut_option_3",
-    },
-    "global": {
-        "new_campaign": "preferences.shortcut_new_campaign",
-        "open_campaign": "preferences.shortcut_open_campaign",
-        "quit": "preferences.shortcut_quit",
-        "search_csv": "preferences.shortcut_search_csv",
-        "start_capture": "preferences.shortcut_start_capture",
-        "shortcuts_help": "preferences.shortcut_shortcuts_help",
-        "fullscreen": "preferences.shortcut_fullscreen",
-    },
-}
 
 _CONTEXT_LABEL_KEYS = {
     "capture": "preferences.shortcuts_context_capture",
@@ -109,14 +73,14 @@ class _KeyCaptureButton(QPushButton):
     key_captured = Signal(str)
 
     def __init__(self, key_string: str, parent: QWidget | None = None) -> None:
-        super().__init__(key_string, parent)
+        super().__init__(display_key(key_string), parent)
         self._capturing = False
-        self._display_text = key_string
+        self._display_text = display_key(key_string)
         self.clicked.connect(self._begin_capture)
 
     def set_key_string(self, key_string: str) -> None:
-        self._display_text = key_string
-        self.setText(key_string)
+        self._display_text = display_key(key_string)
+        self.setText(self._display_text)
 
     def _begin_capture(self) -> None:
         self._capturing = True
@@ -155,7 +119,7 @@ class PreferencesDialog(QDialog):
         self._camera_install_worker: CameraDependencyInstallWorker | None = None
         self._shortcuts = merge_with_defaults(context.config.shortcuts)
         self.setWindowTitle(t("preferences.title"))
-        self.setMinimumSize(560, 560)
+        self.setMinimumSize(740, 560)  # every tab title visible, in French too
 
         tabs = QTabWidget()
         self._add_scrollable_tab(tabs, self._build_general_tab(), t("preferences.tab_general"))
@@ -207,12 +171,29 @@ class PreferencesDialog(QDialog):
         self.reopen_last_check = QCheckBox(t("preferences.reopen_last"))
         self.reopen_last_check.toggled.connect(self._on_reopen_last_changed)
 
+        self.language_combo = QComboBox()
+        for code in LANGUAGES:
+            self.language_combo.addItem(t(f"preferences.language_{code}"), code)
+        self.language_combo.activated.connect(self._on_language_chosen)
+        language_note = QLabel(t("preferences.language_restart_note"))
+        language_note.setProperty("role", "secondary")
+        language_row = QHBoxLayout()
+        language_row.addWidget(self.language_combo)
+        language_row.addWidget(language_note, 1)
+        form = QFormLayout()
+        form.addRow(t("preferences.language"), language_row)
+
         layout = QVBoxLayout()
         layout.addWidget(self.reopen_last_check)
+        layout.addLayout(form)
         layout.addStretch(1)
         widget = QWidget()
         widget.setLayout(layout)
         return widget
+
+    def _on_language_chosen(self, index: int) -> None:
+        self.context.config.ui.language = self.language_combo.itemData(index)
+        self._save()
 
     def _on_reopen_last_changed(self, checked: bool) -> None:
         self.context.config.general.reopen_last = bool(checked)
@@ -297,13 +278,13 @@ class PreferencesDialog(QDialog):
     def _build_thresholds_tab(self) -> QWidget:
         self.disk_warn_spin = QSpinBox()
         self.disk_warn_spin.setRange(1, 500)
-        self.disk_warn_spin.setSuffix(" GB")
+        self.disk_warn_spin.setSuffix(t("units.gb_suffix"))
         self.disk_warn_spin.setToolTip(t("preferences.disk_warn_tooltip"))
         self.disk_warn_spin.editingFinished.connect(self._on_disk_thresholds_changed)
 
         self.disk_critical_spin = QSpinBox()
         self.disk_critical_spin.setRange(1, 100)
-        self.disk_critical_spin.setSuffix(" GB")
+        self.disk_critical_spin.setSuffix(t("units.gb_suffix"))
         self.disk_critical_spin.setToolTip(t("preferences.disk_critical_tooltip"))
         self.disk_critical_spin.editingFinished.connect(self._on_disk_thresholds_changed)
 
@@ -379,6 +360,13 @@ class PreferencesDialog(QDialog):
         self.camera_rotate_180_check.toggled.connect(self._on_camera_rotate_180_changed)
 
         camera = self.context.config.camera
+        self.camera_rotate_photos_check = QCheckBox(t("preferences.camera_rotate_photos_180"))
+        self.camera_rotate_photos_check.setToolTip(
+            t("preferences.camera_rotate_photos_180_tooltip")
+        )
+        self.camera_rotate_photos_check.setChecked(camera.rotate_photos_180)
+        self.camera_rotate_photos_check.toggled.connect(self._on_camera_rotate_photos_changed)
+
         self.camera_guide_check = QCheckBox(t("preferences.camera_guide_visible"))
         self.camera_guide_check.setToolTip(t("preferences.camera_guide_visible_tooltip"))
         self.camera_guide_check.setChecked(camera.live_view_guide_visible)
@@ -416,6 +404,7 @@ class PreferencesDialog(QDialog):
         layout.addWidget(self.camera_enabled_check)
         layout.addWidget(restart_note)
         layout.addWidget(self.camera_rotate_180_check)
+        layout.addWidget(self.camera_rotate_photos_check)
         layout.addWidget(self.camera_guide_check)
         layout.addLayout(guide_form)
         layout.addStretch(1)
@@ -441,6 +430,10 @@ class PreferencesDialog(QDialog):
 
     def _on_camera_rotate_180_changed(self, checked: bool) -> None:
         self.context.config.camera.live_view_rotate_180 = bool(checked)
+        self._save()
+
+    def _on_camera_rotate_photos_changed(self, checked: bool) -> None:
+        self.context.config.camera.rotate_photos_180 = bool(checked)
         self._save()
 
     def _on_camera_enabled_changed(self, checked: bool) -> None:
@@ -505,6 +498,13 @@ class PreferencesDialog(QDialog):
         self._shortcuts_status.setWordWrap(True)
 
         layout = QVBoxLayout()
+        # One width for the three sections' labels: the key column stays in line.
+        metrics = self.fontMetrics()
+        label_width = max(
+            metrics.horizontalAdvance(t(key))
+            for labels in ACTION_LABEL_KEYS.values()
+            for key in labels.values()
+        )
         for context in CONTEXTS:
             section = QLabel(f"<b>{t(_CONTEXT_LABEL_KEYS[context])}</b>")
             layout.addWidget(section)
@@ -523,7 +523,9 @@ class PreferencesDialog(QDialog):
                 )
                 row.addWidget(button, 1)
                 row.addWidget(reset_button)
-                form.addRow(t(_ACTION_LABEL_KEYS[context][action]), row)
+                label = QLabel(t(ACTION_LABEL_KEYS[context][action]))
+                label.setMinimumWidth(label_width + 16)
+                form.addRow(label, row)
                 self._shortcut_buttons[(context, action)] = button
             layout.addLayout(form)
 
@@ -541,7 +543,7 @@ class PreferencesDialog(QDialog):
     def _on_shortcut_captured(self, context: str, action: str, key_string: str) -> None:
         if not is_allowed_key(key_string, context=context):
             self._shortcuts_status.setText(
-                t("preferences.shortcuts_invalid_key", shortcut=key_string)
+                t("preferences.shortcuts_invalid_key", shortcut=display_key(key_string))
             )
             return
         conflict = conflicting_action(self._shortcuts[context], key_string, exclude_action=action)
@@ -549,8 +551,8 @@ class PreferencesDialog(QDialog):
             self._shortcuts_status.setText(
                 t(
                     "preferences.shortcuts_conflict",
-                    shortcut=key_string,
-                    action=t(_ACTION_LABEL_KEYS[context][conflict]),
+                    shortcut=display_key(key_string),
+                    action=t(ACTION_LABEL_KEYS[context][conflict]),
                 )
             )
             return
@@ -593,9 +595,9 @@ class PreferencesDialog(QDialog):
         if not path:
             return
         try:
-            imported = load_config(Path(path))
+            imported = read_config_file(Path(path))
         except (OSError, ValueError) as exc:
-            QMessageBox.warning(self, t("preferences.import_settings"), str(exc))
+            QMessageBox.warning(self, t("preferences.import_settings"), localized(exc))
             return
         self.context.config = imported
         save_config(self.context.config)
@@ -610,13 +612,14 @@ class PreferencesDialog(QDialog):
         try:
             save_config(self.context.config)
         except ValueError as exc:
-            QMessageBox.warning(self, t("preferences.title"), str(exc))
+            QMessageBox.warning(self, t("preferences.title"), localized(exc))
             return False
         return True
 
     def _refresh_all(self) -> None:
         c = self.context.config
         self.reopen_last_check.setChecked(c.general.reopen_last)
+        self.language_combo.setCurrentIndex(max(0, self.language_combo.findData(c.ui.language)))
         self.exiftool_edit.setText(c.paths.exiftool)
         self.drain_on_exit_check.setChecked(c.processing.drain_on_exit)
         self.max_name_length_spin.setValue(c.csv.max_name_length)

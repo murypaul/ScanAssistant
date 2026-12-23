@@ -16,6 +16,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+from scanassistant.i18n import msg
+
 from .errors import NamingError, TemplateSyntaxError
 
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
@@ -46,9 +48,9 @@ class CounterConfig:
 
     def __post_init__(self) -> None:
         if self.start < 0:
-            raise NamingError("Counter start must not be negative", code="counter")
+            raise NamingError(msg("msg.naming.counter_start_negative"), code="counter")
         if self.step == 0:
-            raise NamingError("Counter step must not be zero", code="counter")
+            raise NamingError(msg("msg.naming.counter_step_zero"), code="counter")
         if self.reset_on is not None:
             parse_reference(self.reset_on)
 
@@ -88,7 +90,7 @@ def parse_reference(ref: str) -> tuple[str, str | None]:
         return "col", ref[4:].strip()
     if ref == "date" or _IDENTIFIER.match(ref):
         return ref, None
-    raise NamingError(f"Invalid field reference {ref!r}", code="reference")
+    raise NamingError(msg("msg.naming.invalid_reference", ref=ref), code="reference")
 
 
 def date_to_strftime(fmt: str, *, position: int | None = None, template: str | None = None) -> str:
@@ -99,7 +101,7 @@ def date_to_strftime(fmt: str, *, position: int | None = None, template: str | N
             out.append(_DATE_LETTERS[char])
         elif char.isalpha():
             raise TemplateSyntaxError(
-                f"Unknown date letter {char!r} (use Y y m d H M S)",
+                msg("msg.naming.date_letter", char=char),
                 position=position,
                 template=template,
                 code="date_format",
@@ -127,7 +129,7 @@ def _check_format(name: str, fmt: str, position: int, template: str) -> None:
         date_to_strftime(fmt, position=position, template=template)
     elif not (fmt in TEXT_FORMATS or set(fmt) == {"#"}):
         raise TemplateSyntaxError(
-            f"Unknown format {fmt!r} (use ###, upper or lower)",
+            msg("msg.naming.unknown_format", format=fmt),
             position=position,
             template=template,
             code="format",
@@ -138,29 +140,31 @@ def _parse_field(pattern: str, start: int, body: list[tuple[str, bool]]) -> Fiel
     parts = _split_body(body)
     name = parts[0].strip()
     if not name:
-        raise TemplateSyntaxError("Empty field name", position=start, template=pattern)
-    if not _IDENTIFIER.match(name):
-        detail = (
-            ": attribute access, indexing and conversions are not allowed"
-            if any(c in name for c in ".[!")
-            else ""
-        )
         raise TemplateSyntaxError(
-            f"Invalid field name {name!r}{detail}", position=start, template=pattern
+            msg("msg.naming.empty_field_name"), position=start, template=pattern
         )
+    if not _IDENTIFIER.match(name):
+        key = (
+            "msg.naming.invalid_field_name_access"
+            if any(c in name for c in ".[!")
+            else "msg.naming.invalid_field_name"
+        )
+        raise TemplateSyntaxError(msg(key, name=name), position=start, template=pattern)
     column: str | None = None
     fmt_parts = parts[1:]
     if name == "col":
         if not fmt_parts or not fmt_parts[0].strip():
             raise TemplateSyntaxError(
-                "{col:...} needs a column name", position=start, template=pattern
+                msg("msg.naming.col_needs_name"), position=start, template=pattern
             )
         column = fmt_parts[0].strip()
         fmt_parts = fmt_parts[1:]
     fmt = ":".join(fmt_parts) if fmt_parts else None
     if fmt is not None:
         if not fmt:
-            raise TemplateSyntaxError("Empty format after ':'", position=start, template=pattern)
+            raise TemplateSyntaxError(
+                msg("msg.naming.empty_format"), position=start, template=pattern
+            )
         _check_format(name, fmt, start, pattern)
     return FieldToken(name, column, fmt, start)
 
@@ -188,11 +192,13 @@ def parse(pattern: str) -> tuple[Token, ...]:
         c = pattern[i]
         if c == "\\":
             if i + 1 >= n:
-                raise TemplateSyntaxError("Dangling backslash", position=i, template=pattern)
+                raise TemplateSyntaxError(
+                    msg("msg.naming.dangling_backslash"), position=i, template=pattern
+                )
             nxt = pattern[i + 1]
             if nxt not in "{}#\\":
                 raise TemplateSyntaxError(
-                    f"Unknown escape \\{nxt} (use \\{{ \\}} \\# or \\\\)",
+                    msg("msg.naming.unknown_escape", char=nxt),
                     position=i,
                     template=pattern,
                 )
@@ -206,7 +212,7 @@ def parse(pattern: str) -> tuple[Token, ...]:
             i += 2
         elif c == "}":
             raise TemplateSyntaxError(
-                "Unmatched '}' (write \\} or }} for a literal brace)",
+                msg("msg.naming.unmatched_brace"),
                 position=i,
                 template=pattern,
             )
@@ -217,18 +223,20 @@ def parse(pattern: str) -> tuple[Token, ...]:
             body: list[tuple[str, bool]] = []
             while True:
                 if i >= n:
-                    raise TemplateSyntaxError("Unclosed '{'", position=start, template=pattern)
+                    raise TemplateSyntaxError(
+                        msg("msg.naming.unclosed_brace"), position=start, template=pattern
+                    )
                 ch = pattern[i]
                 if ch == "\\":
                     if i + 1 >= n:
                         raise TemplateSyntaxError(
-                            "Dangling backslash", position=i, template=pattern
+                            msg("msg.naming.dangling_backslash"), position=i, template=pattern
                         )
                     body.append((pattern[i + 1], True))
                     i += 2
                 elif ch == "{":
                     raise TemplateSyntaxError(
-                        "Nested '{' (write \\{ for a literal brace)",
+                        msg("msg.naming.nested_brace"),
                         position=i,
                         template=pattern,
                     )
@@ -271,7 +279,7 @@ class NamingTemplate:
         count = sum(isinstance(t, CounterToken) for t in tokens)
         if len(self.counters) > count:
             raise NamingError(
-                f"{len(self.counters)} counter settings for {count} counters in the template",
+                msg("msg.naming.counter_settings", count=len(self.counters), counters=count),
                 code="counter",
             )
 

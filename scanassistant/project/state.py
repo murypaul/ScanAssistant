@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from scanassistant.i18n import msg
 from scanassistant.project.errors import InvalidCampaignError
 from scanassistant.utils.atomic import atomic_write_text
 from scanassistant.utils.persistence import Persisted, Reader, SchemaMigrations, to_plain
@@ -253,11 +254,11 @@ def _last_frame(value: Any, reader: Reader) -> LastFrameState | None:
 def _typed(data: dict[str, Any], key: str, kind: type, default: Any) -> Any:
     value = data.get(key, default)
     if not isinstance(value, kind):
-        raise InvalidCampaignError(f"state.json {key}", f"must be of type {kind.__name__}")
+        raise InvalidCampaignError(f"state.json {key}", msg("msg.value.type", kind=kind.__name__))
     return value
 
 
 def _file_marks(value: Any) -> dict[str, dict[str, Any]]:
     if not isinstance(value, dict) or not all(isinstance(m, dict) for m in value.values()):
-        raise InvalidCampaignError("state.json file_marks", "must map file names to objects")
+        raise InvalidCampaignError("state.json file_marks", msg("msg.value.map_objects"))
     return {str(name): dict(mark) for name, mark in value.items()}

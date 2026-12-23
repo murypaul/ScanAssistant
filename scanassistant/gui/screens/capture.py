@@ -37,10 +37,12 @@ from scanassistant.camera.backend import CameraBackend, LiveViewFrame
 from scanassistant.camera.backend import is_available as _is_camera_available
 from scanassistant.camera.controller import CameraController
 from scanassistant.camera.errors import CODE_CAPTURE_TIMEOUT as _CODE_CAPTURE_TIMEOUT
+from scanassistant.camera.errors import CODE_LIVE_VIEW_FAILED as _CODE_LIVE_VIEW_FAILED
 from scanassistant.camera.errors import CODE_NOT_DETECTED as _CODE_NOT_DETECTED
 from scanassistant.camera.errors import CODE_NOT_RAW_ONLY as _CODE_NOT_RAW_ONLY
 from scanassistant.camera.errors import CODE_USB_BUSY as _CODE_USB_BUSY
 from scanassistant.camera.errors import CameraError
+from scanassistant.camera.trace import CameraTrace
 from scanassistant.config import CameraConfig, ThresholdsConfig
 from scanassistant.core.crash_recovery import RecoveryReport, perform_crash_recovery
 from scanassistant.core.errors import IllegalTransitionError, NameConflictError
@@ -89,7 +91,8 @@ from scanassistant.gui.shortcuts import (
 from scanassistant.gui.widgets.histogram_widget import HistogramWidget
 from scanassistant.gui.widgets.live_view_widget import LiveViewWidget
 from scanassistant.gui.widgets.preview_area import PreviewArea
-from scanassistant.i18n import t
+from scanassistant.i18n import display_key, format_number, localized, t
+from scanassistant.imaging.coin_detect import CoinDetection
 from scanassistant.imaging.decoders import default_decoder
 from scanassistant.imaging.framing import (
     IMPOSSIBLE,
@@ -148,11 +151,10 @@ _CAMERA_RECONNECT_POLL_MS = 5000
 # session should never get anywhere near the limit. Reset to the base
 # interval the moment a connection actually succeeds.
 _CAMERA_RECONNECT_MAX_POLL_MS = 60000
-# Camera-side zoom level requested as soon as the live view vignette is
-# expanded (see `GphotoCameraBackend.set_live_view_zoom_level`) — a fixed
+# Camera-side zoom level requested by the "100%" button of the enlarged live
+# view (see `GphotoCameraBackend.set_live_view_zoom_level`) — a fixed
 # "tight enough to actually judge focus by" step, not something the
-# operator picks: expanding is already the deliberate "let me check this"
-# gesture. Both 100% and 200% were confirmed off-center on the reference
+# operator picks. Both 100% and 200% were confirmed off-center on the reference
 # D750 (operator report); kept at level 3, the camera's 100% step (the
 # original behavior), since level 4 (200%) didn't fix it and only
 # tightened the crop further.
@@ -184,10 +186,10 @@ def _set_role(widget: QWidget, role: str) -> None:
 def _format_share(percent: float) -> str:
     """Pourcentage lisible : deux décimales sous 1 %, une sous 10 %, entier au-delà."""
     if percent < 1:
-        return f"{percent:.2f}"
+        return format_number(percent, ".2f")
     if percent < 10:
-        return f"{percent:.1f}"
-    return f"{percent:.0f}"
+        return format_number(percent, ".1f")
+    return format_number(percent, ".0f")
 
 
 def _reference_size(preview: Preview) -> tuple[int, int]:
@@ -324,7 +326,10 @@ class _CameraBridge(QObject):
     frameReady = Signal(object)  # LiveViewFrame
     captureTriggered = Signal()
     captureDownloaded = Signal(object)  # list[Path]
+    fileRenamed = Signal(str, str)
     errorOccurred = Signal(object)  # CameraError
+    liveViewRecovery = Signal(int, int, str)  # attempt, total, reason
+    liveViewStopped = Signal(str)  # reason
 
 
 class _IdnoEdit(QLineEdit):
@@ -388,10 +393,13 @@ class CaptureScreen(QWidget):
         camera_config: CameraConfig | None = None,
         camera_backend: CameraBackend | None = None,
         persist_camera_config: Callable[[], None] | None = None,
+        camera_trace: CameraTrace | None = None,
+        camera_active: bool = True,
         positive_finalize_workers: int = 3,
         highlight_clip_pct: float | None = None,
     ) -> None:
         super().__init__(parent)
+        self._camera_trace = camera_trace if camera_trace is not None else CameraTrace()
         self._highlight_clip_pct = (
             ThresholdsConfig().highlight_clip_pct
             if highlight_clip_pct is None
@@ -431,6 +439,10 @@ class CaptureScreen(QWidget):
         self._current_preview_pixels: np.ndarray | None = None
         self._current_preview_scale_factor: float = 1.0
         self._current_reference_size: tuple[int, int] = (0, 0)  # width, height
+        self._reference_coin_key: tuple | None = None
+        # `master`: coin found on the current image (reference pixels), or why not.
+        self._current_coin: CoinDetection | None = None
+        self._current_coin_error = ""
         self._master_preview_active = False
         self._pending_conflict: NameConflictDetected | None = None
         # Same conflict panel, reused for a `rename_current` conflict (an
@@ -483,6 +495,9 @@ class CaptureScreen(QWidget):
         self._camera_config = camera_config
         self._persist_camera_config = persist_camera_config
         self._camera_controller: CameraController | None = None
+        # Set when capture mode is left: the next one gets a new camera session.
+        self._renew_camera_session = False
+        self._camera_active = camera_active
         self._release_gvfs_claim: Callable[[], None] | None = None
         self.live_view_widget: LiveViewWidget | None = None
         # Set by `_build_camera` if `camera.enabled` is true but `gphoto2`
@@ -701,7 +716,7 @@ class CaptureScreen(QWidget):
                 release_gvfs_claim,
             )
 
-            camera_backend = GphotoCameraBackend()
+            camera_backend = GphotoCameraBackend(self._camera_trace)
             self._release_gvfs_claim = release_gvfs_claim
 
         bridge = _CameraBridge(self)
@@ -710,7 +725,10 @@ class CaptureScreen(QWidget):
         bridge.frameReady.connect(self._on_camera_frame)
         bridge.captureTriggered.connect(self._on_camera_capture_triggered)
         bridge.captureDownloaded.connect(self._on_camera_capture_downloaded)
+        bridge.fileRenamed.connect(self._on_camera_file_renamed)
         bridge.errorOccurred.connect(self._on_camera_error)
+        bridge.liveViewRecovery.connect(self._on_camera_live_view_recovery)
+        bridge.liveViewStopped.connect(self._on_camera_live_view_stopped)
         self._camera_controller = CameraController(
             camera_backend,
             capture_target=camera_config.capture_target,
@@ -720,16 +738,36 @@ class CaptureScreen(QWidget):
             on_capture_triggered=bridge.captureTriggered.emit,
             on_capture_downloaded=bridge.captureDownloaded.emit,
             on_error=bridge.errorOccurred.emit,
+            on_live_view_recovery=bridge.liveViewRecovery.emit,
+            on_live_view_stopped=bridge.liveViewStopped.emit,
+            on_file_renamed=bridge.fileRenamed.emit,
+            trace=self._camera_trace,
         )
         self._camera_controller.set_live_view_fps(camera_config.live_view_fps)
 
-        self.live_view_widget = LiveViewWidget(camera_config, parent=self)
+        self.live_view_widget = LiveViewWidget(
+            camera_config, parent=self, is_master=lambda: self._is_master
+        )
         self.live_view_widget.toggleRequested.connect(self.toggle_live_view)
         self.live_view_widget.fpsChanged.connect(self._on_live_view_fps_changed)
         self.live_view_widget.opacityChanged.connect(self._on_live_view_opacity_changed)
         self.live_view_widget.expandedChanged.connect(self._on_live_view_expanded_changed)
         self.live_view_widget.closeRequested.connect(self.toggle_live_view_panel_visibility)
         self.live_view_widget.positionChanged.connect(self._on_live_view_position_changed)
+        self.live_view_widget.guideToggled.connect(self._on_live_view_position_changed)
+        self.live_view_widget.guideToggled.connect(
+            lambda shown: self._camera_trace.action(
+                f"centering symbol {'shown' if shown else 'hidden'}"
+            )
+        )
+        self.live_view_widget.gainChanged.connect(
+            lambda gain: self._camera_trace.action(f"live view gain x{gain}")
+        )
+        self.live_view_widget.stretched.connect(
+            lambda: self._camera_trace.action("live view stretched")
+        )
+        self.live_view_widget.focusZoomToggled.connect(self._on_live_view_focus_zoom_toggled)
+        self.live_view_widget.set_zoom_key(self._shortcuts[CAPTURE]["toggle_live_view_zoom"])
         self.live_view_widget.show()
 
         # Automatic: a tethered camera that's on and plugged in connects
@@ -739,16 +777,34 @@ class CaptureScreen(QWidget):
         # booting, plugged in a few seconds later...). `connect()` is a
         # no-op once already connected, so this never fights `start()`'s
         # own call on every capture-session entry.
-        self._camera_controller.connect()
         self._camera_reconnect_timer = QTimer(self)
         self._camera_reconnect_timer.setInterval(_CAMERA_RECONNECT_POLL_MS)
         self._camera_reconnect_timer.timeout.connect(self._camera_controller.connect)
-        self._camera_reconnect_timer.start()
+        if self._camera_active:
+            self._camera_controller.connect()
+            self._camera_reconnect_timer.start()
+
+    def set_camera_active(self, active: bool) -> None:
+        """Only one capture screen at a time holds the camera: a second session
+        could not claim it, and could take it over after a replug."""
+        if self._camera_controller is None or active == self._camera_active:
+            return
+        self._camera_active = active
+        if active:
+            self._camera_controller.connect()
+            self._camera_reconnect_timer.start()
+        else:
+            self._camera_reconnect_timer.stop()
+            self._camera_controller.disconnect()
+            # Closed now: the next activation opens a new session by itself.
+            self._renew_camera_session = False
 
     def set_shortcuts(self, shortcuts: dict[str, dict[str, str]]) -> None:
         """Applies a new shortcut map (Preferences ▸ Shortcuts) without restarting capture."""
         self._shortcuts = merge_with_defaults(shortcuts)
         self._refresh_idno_tooltip()
+        if self.live_view_widget is not None:
+            self.live_view_widget.set_zoom_key(self._shortcuts[CAPTURE]["toggle_live_view_zoom"])
 
     # --- lifecycle ---------------------------------------------------------
 
@@ -835,6 +891,9 @@ class CaptureScreen(QWidget):
             export_queue_warn_threshold=export_queue_warn_threshold,
             session_history=self._session_history_by_root.get(paths.root),
         )
+        self.session.turn_new_photos_180 = lambda: bool(
+            self._camera_config is not None and self._camera_config.rotate_photos_180
+        )
         self._configure_idno(campaign.naming.source == "idno")
         if was_stale:
             report = perform_crash_recovery(self.session)
@@ -852,7 +911,11 @@ class CaptureScreen(QWidget):
         self._refresh_banner()
         self._refresh_preview_state()
         if self._camera_controller is not None:
-            self._camera_controller.connect()
+            if self._renew_camera_session:
+                self._renew_camera_session = False
+                self._camera_controller.reconnect()
+            else:
+                self._camera_controller.connect()
 
         interval_ms = max(
             _MIN_PUMP_INTERVAL_MS,
@@ -892,6 +955,7 @@ class CaptureScreen(QWidget):
             # (back to the project screen, then capture again), unlike
             # `finish_shutdown()`.
             self._camera_controller.stop_live_view()
+            self._renew_camera_session = True
             if self.live_view_widget is not None:
                 self.live_view_widget.set_live(False)
 
@@ -968,8 +1032,44 @@ class CaptureScreen(QWidget):
         self._dispatch(events)
         self._refresh_banner()
         self._refresh_preview_state()
+        self._refresh_reference_coin()
         self._check_capture_trigger_timeout()
         self.queue_changed.emit()
+
+    def _refresh_reference_coin(self) -> None:
+        """Circle of the first face on the live view while the second one is to be shot.
+        Read from the journal when the image at hand changes, never per frame."""
+        widget = self.live_view_widget
+        if widget is None:
+            return
+        session = self.session
+        key = None
+        if session is not None and self._is_master:
+            current = session.state.current_image
+            key = (
+                id(session),
+                session.state.current_idno,
+                session.state.chart_armed,
+                current.assigned_name if current is not None else None,
+                self._current_coin is not None,
+                len(session.inventory.rows),
+            )
+        if key == self._reference_coin_key:
+            return
+        self._reference_coin_key = key
+        reference = None
+        if session is not None and key is not None:
+            try:
+                found = session.first_face_coin()
+            except Exception:
+                get_logger().exception("reading the first face's coin failed")
+                found = None
+            if found is not None:
+                coin, size = found
+                width, height = size or self._current_reference_size
+                if width > 0 and height > 0:
+                    reference = (coin.cx / width, coin.cy / height, coin.diameter / 2 / height)
+        widget.set_reference_coin(reference)
 
     def _handle_pump_crash(self) -> None:
         """`session.pump()` drives every automatic step (detection, ingestion,
@@ -1129,7 +1229,9 @@ class CaptureScreen(QWidget):
         if report.is_empty:
             return
         QMessageBox.information(
-            self, t("capture.recovery_report_title"), "\n".join(report.summary_lines())
+            self,
+            t("capture.recovery_report_title"),
+            "\n".join(localized(line) for line in report.summary_lines()),
         )
 
     # --- banner + preview ------------------------------------------------------
@@ -1167,7 +1269,7 @@ class CaptureScreen(QWidget):
             _set_role(self.confidence_label, "ok")
             return
         key, role = _LEVEL_LABELS[frame.level]
-        self.confidence_label.setText(t(key, score=f"{frame.confidence:.2f}"))
+        self.confidence_label.setText(t(key, score=format_number(frame.confidence, ".2f")))
         _set_role(self.confidence_label, role)
 
     @property
@@ -1208,6 +1310,8 @@ class CaptureScreen(QWidget):
         self._master_preview_active = False
         self._loaded_preview_for = name
         self._current_frame_result = None
+        self._current_coin = None
+        self._current_coin_error = ""
         self._update_confidence_label()
         self._reset_highlights()
         self.preview_area.show_processing(name)
@@ -1221,10 +1325,11 @@ class CaptureScreen(QWidget):
             raw_path,
             self._decoder,
             self.session.campaign.framing,
-            # `master`: the frame comes from the previous image, nothing to detect.
+            # `master`: no negative frame to detect, the coin is found instead.
             skip_detection=self._is_master,
             user_wb=self.session.campaign.imaging.white_balance,
             measure_highlights=True,
+            find_coin=self._is_master and self.session.campaign.master.auto_center,
         )
         worker.highlights_measured.connect(
             lambda stats, n=name: self._on_highlights_measured(stats, n)
@@ -1267,7 +1372,9 @@ class CaptureScreen(QWidget):
         self._current_preview_scale_factor = result.preview.scale_factor
         self._current_reference_size = _reference_size(result.preview)
         if self._is_master:
-            self._apply_master_frame(name, "reused")
+            self._current_coin = result.coin
+            self._current_coin_error = result.coin_error
+            self._apply_master_frame(name, coin=result.coin, failure=result.coin_error)
             return
         self._display_current_preview()
         self._update_confidence_label()
@@ -1302,7 +1409,10 @@ class CaptureScreen(QWidget):
         clipped = stats.over(self._highlight_clip_pct)
         self.histogram_widget.set_highlights_clipped(bool(clipped))
         if clipped:
-            channels = ", ".join(f"{c} {_format_share(v)} %" for c, v in clipped.items())
+            channels = ", ".join(
+                t("capture.highlights_channel", channel=c, share=_format_share(v))
+                for c, v in clipped.items()
+            )
             self.highlights_label.setText(t("capture.highlights_clipped", channels=channels))
             _set_role(self.highlights_label, "warning")
         else:
@@ -1490,31 +1600,83 @@ class CaptureScreen(QWidget):
             )
         self._dispatch(events)
 
-    def _apply_master_frame(self, name: str, journal_action: str, *, initial: bool = False) -> None:
-        """`master`: the frame proposed by the session (previous frame, or the initial
-        square when `initial`), applied and shown."""
+    def _apply_master_frame(
+        self,
+        name: str,
+        *,
+        coin: CoinDetection | None = None,
+        failure: str = "",
+        trigger: str = "",
+        initial: bool = False,
+    ) -> None:
+        """`master`: the frame centered on `coin` (side of the number), else the previous
+        frame; with `initial`, the campaign's initial square. Applied and shown."""
         session = self.session
         if session is None or self._current_preview_pixels is None:
             return
         size = self._current_reference_size
-        x, y, side = session.master_square(size, initial=initial)
+        proposal = None
         events: list[SessionEvent] = []
         with contextlib.suppress(IllegalTransitionError):
-            events = session.apply_frame(
-                name,
-                x=x,
-                y=y,
-                width=side,
-                height=side,
-                angle_deg=0.0,
-                confidence=1.0,
-                source="reused",
-                journal_action=journal_action,
-                level="reused",
-                image_size=size,
-            )
+            if initial:
+                x, y, side = session.master_square(size, initial=True)
+                events = session.apply_frame(
+                    name,
+                    x=x,
+                    y=y,
+                    width=side,
+                    height=side,
+                    angle_deg=0.0,
+                    confidence=1.0,
+                    source="reused",
+                    journal_action="recomputed",
+                    level="reused",
+                    image_size=size,
+                )
+            else:
+                try:
+                    proposal, events = session.apply_master_detection(
+                        name, size, coin, failure=failure, trigger=trigger
+                    )
+                except IllegalTransitionError:
+                    raise
+                except Exception as exc:
+                    # Qt swallows an exception at the slot boundary: keep the previous frame,
+                    # journal it and say so, rather than leave the image without a frame.
+                    get_logger().exception("centering on the coin failed on %s", name)
+                    message = f"{type(exc).__name__}: {exc}"
+                    try:
+                        proposal, events = session.apply_master_detection(
+                            name, size, None, failure=message, trigger=trigger
+                        )
+                    except IllegalTransitionError:
+                        raise
+                    except Exception as fallback_exc:
+                        # Not even the previous frame could be applied: the shot goes on
+                        # with the frame in place, and the operator is told.
+                        get_logger().exception("keeping the previous frame failed on %s", name)
+                        self._journal_frame_failure(name, message, fallback_exc)
+                        self._set_status(t("capture.status_frame_failed", error=message))
         self._dispatch(events)
-        self._show_session_frame(name, level="reused")
+        self._show_session_frame(name, level="reused" if proposal is None else proposal.action)
+        if proposal is not None and not proposal.centered and session.campaign.master.auto_center:
+            self._set_status(t("capture.status_coin_not_found", reason=proposal.reason))
+
+    def _journal_frame_failure(self, name: str, first: str, second: Exception) -> None:
+        """JSONL trace of a frame that could not be applied (the technical log has the trace)."""
+        if self.session is None:
+            return
+        try:
+            self.session.journal.log(
+                "FRAMING",
+                "center_failed",
+                image=name,
+                level="error",
+                details={"first": first, "then": f"{type(second).__name__}: {second}"},
+                result="error",
+            )
+        except Exception:
+            get_logger().exception("journaling the frame failure of %s failed", name)
 
     def _show_session_frame(self, name: str, *, level: str) -> None:
         """Shows the frame the session holds for `name` (it may have squared or bounded it)."""
@@ -1537,14 +1699,19 @@ class CaptureScreen(QWidget):
         self._update_confidence_label()
 
     def recompute_frame(self) -> None:
-        """C key: reruns automatic frame detection (`master`: back to the initial square)."""
+        """C key: reruns automatic frame detection (`master`: recenters on the coin, or back
+        to the initial square when none was found)."""
         session = self.session
         current = session.state.current_image if session is not None else None
         if session is None or current is None:
             return
         if self._is_master:
             self._flush_pending_edits()
-            self._apply_master_frame(current.assigned_name, "recomputed", initial=True)
+            coin = self._current_coin
+            if coin is not None and coin.confident and session.campaign.master.auto_center:
+                self._apply_master_frame(current.assigned_name, coin=coin, trigger="recompute")
+            else:
+                self._apply_master_frame(current.assigned_name, initial=True)
             return
         self._load_preview(current.assigned_name, current.extension, journal_action="recomputed")
 
@@ -1690,6 +1857,10 @@ class CaptureScreen(QWidget):
                 self.toggle_chart()
             elif matches(event, actions["toggle_center_cross"]):
                 self.toggle_live_view_guide()
+            elif matches(event, actions["cycle_live_view_gain"]):
+                self.cycle_live_view_gain()
+            elif matches(event, actions["toggle_live_view_zoom"]):
+                self.toggle_live_view_zoom()
             elif matches(event, actions["go_to_name"]):
                 self.open_go_to_name()
             elif matches(event, actions["trigger_capture"]):
@@ -1789,9 +1960,17 @@ class CaptureScreen(QWidget):
         widget = self.live_view_widget
         if widget is None:
             return
-        widget.toggle_guide()
-        if self._persist_camera_config is not None:
-            self._persist_camera_config()
+        widget.toggle_guide()  # stored through `guideToggled`
+
+    def cycle_live_view_gain(self) -> None:
+        """B key: next display-only brightening step of the live view."""
+        if self.live_view_widget is not None:
+            self.live_view_widget.cycle_gain()
+
+    def toggle_live_view_zoom(self) -> None:
+        """Z key: camera zoom 100 % on the live view, and back."""
+        if self.live_view_widget is not None:
+            self.live_view_widget.toggle_focus_zoom()
 
     def toggle_white_balance_picker(self) -> None:
         """W key: arms/disarms picking a neutral point on the current
@@ -1984,7 +2163,7 @@ class CaptureScreen(QWidget):
             # Defense in depth (no unhandled system error during
             # capture) — shouldn't happen once the CSV row is reset
             # to `todo` before the cursor move inside `reject_current()`.
-            self._set_status(str(exc))
+            self._set_status(localized(exc))
             return
         self._dispatch(events)
         self._refresh_banner()
@@ -2058,12 +2237,14 @@ class CaptureScreen(QWidget):
         """Capture ▸ Release camera from file manager. The file manager's
         own auto-mount (Nemo/gvfs) claims a PTP-mode camera the instant
         it's plugged in, which is what usually makes the camera read as
-        "not detected" here — this releases that claim and retries
-        connecting. A no-op if tethered capture isn't enabled."""
-        if self._camera_controller is None or self._release_gvfs_claim is None:
+        "not detected" here — this releases that claim and opens a
+        new camera session. A no-op if tethered capture isn't enabled."""
+        if self._camera_controller is None:
             return
-        self._release_gvfs_claim()
-        self._camera_controller.connect()
+        self._camera_trace.action("release camera")
+        if self._release_gvfs_claim is not None:
+            self._release_gvfs_claim()
+        self._camera_controller.reconnect()
         self._set_status(t("capture.camera_release_status"))
 
     def toggle_live_view_panel_visibility(self) -> None:
@@ -2076,8 +2257,12 @@ class CaptureScreen(QWidget):
         "manual only" rule as `toggle_live_view` itself."""
         if self.live_view_widget is None:
             return
-        if self.live_view_widget.isVisible():
-            if self._camera_controller is not None and self.live_view_widget.is_live():
+        hiding = self.live_view_widget.isVisible()
+        self._camera_trace.action(f"live view panel {'hidden' if hiding else 'shown'}")
+        if hiding:
+            # Also with no image shown: a live view waiting for a lost camera
+            # to come back must not reopen behind a hidden panel.
+            if self._camera_controller is not None:
                 self._camera_controller.stop_live_view()
                 self.live_view_widget.set_live(False)
             self.live_view_widget.setVisible(False)
@@ -2093,6 +2278,7 @@ class CaptureScreen(QWidget):
         naming, preview, and exports all follow the usual path."""
         if self._camera_controller is None:
             return
+        self._camera_trace.action("shutter requested")
         self._camera_controller.trigger_capture()
 
     def toggle_live_view(self) -> None:
@@ -2102,9 +2288,11 @@ class CaptureScreen(QWidget):
         if self._camera_controller is None or self.live_view_widget is None:
             return
         if self.live_view_widget.is_live():
+            self._camera_trace.action("live view close")
             self._camera_controller.stop_live_view()
             self.live_view_widget.set_live(False)
         else:
+            self._camera_trace.action("live view open")
             self._camera_controller.start_live_view()
 
     def _on_camera_connected(self) -> None:
@@ -2118,11 +2306,34 @@ class CaptureScreen(QWidget):
             _CODE_NOT_DETECTED,
             _CODE_USB_BUSY,
             _CODE_NOT_RAW_ONLY,
+            _CODE_LIVE_VIEW_FAILED,
         ):
             self._hide_warning_banner()
         self._camera_reconnect_timer.setInterval(_CAMERA_RECONNECT_POLL_MS)
 
     def _on_camera_disconnected(self) -> None:
+        if self.live_view_widget is not None:
+            self.live_view_widget.set_live(False)
+
+    def _on_camera_live_view_recovery(self, attempt: int, total: int, reason: str) -> None:
+        """Automatic live view restart: a discreet status line, no banner."""
+        if self.session is not None:
+            self.session.journal.log(
+                "SYSTEM",
+                "live_view_recovery",
+                level="warn",
+                details={"attempt": attempt, "total": total, "reason": reason},
+            )
+        self._set_status(t("live_view.recovering", attempt=attempt, total=total))
+
+    def _on_camera_live_view_stopped(self, reason: str) -> None:
+        if self.session is not None:
+            self.session.journal.log(
+                "SYSTEM",
+                "live_view_stopped",
+                level="error",
+                details={"reason": reason},
+            )
         if self.live_view_widget is not None:
             self.live_view_widget.set_live(False)
 
@@ -2137,6 +2348,16 @@ class CaptureScreen(QWidget):
         self._capture_trigger_deadline = time.monotonic() + _CAPTURE_TRIGGER_TIMEOUT_S
         if self.live_view_widget is not None:
             self.live_view_widget.show_capturing()
+
+    def _on_camera_file_renamed(self, original: str, saved: str) -> None:
+        """A file of that name was still in the watched folder: both are kept."""
+        if self.session is not None:
+            self.session.journal.log(
+                "SYSTEM",
+                "camera_file_renamed",
+                level="warn",
+                details={"camera_name": original, "saved_as": saved},
+            )
 
     def _on_camera_capture_downloaded(self, paths: list[Path]) -> None:
         # No status/banner update here: the folder monitor picks up these
@@ -2183,13 +2404,19 @@ class CaptureScreen(QWidget):
             self._persist_camera_config()
 
     def _on_live_view_expanded_changed(self, expanded: bool) -> None:
+        self._camera_trace.action(f"live view {'enlarged' if expanded else 'reduced'}")
+        # Enlarging shows the whole image: the camera-side zoom is only
+        # requested by the "100%" button of the enlarged live view.
         self._reposition_live_view()
+
+    def _on_live_view_focus_zoom_toggled(self, zoomed: bool) -> None:
+        self._camera_trace.action(f"live view 100% {'on' if zoomed else 'off'}")
         if self._camera_controller is not None:
             # Camera-side zoom (real detail, not this app's own digital
             # zoom/pan re-scaling the same pixels) while checking focus —
             # see `GphotoCameraBackend.set_live_view_zoom_level`.
             self._camera_controller.set_live_view_zoom_level(
-                _FOCUS_CHECK_ZOOM_LEVEL if expanded else 0
+                _FOCUS_CHECK_ZOOM_LEVEL if zoomed else 0
             )
 
     def _reposition_live_view(self) -> None:
@@ -2246,7 +2473,7 @@ class CaptureScreen(QWidget):
             self._set_status(t("capture.status_reopen_busy"))
             return
         except ValueError as exc:
-            self._set_status(str(exc))
+            self._set_status(localized(exc))
             return
         self._dispatch(events)
         current = session.state.current_image
@@ -2339,7 +2566,7 @@ class CaptureScreen(QWidget):
             try:
                 events = self.session.resolve_exhaustion(new_name)
             except ValueError as exc:
-                self._set_status(str(exc))
+                self._set_status(localized(exc))
                 return
             self._dispatch(events)
             self._refresh_banner()
@@ -2360,7 +2587,7 @@ class CaptureScreen(QWidget):
             )
             return
         except ValueError as exc:
-            self._set_status(str(exc))
+            self._set_status(localized(exc))
             return
         self._refresh_banner()
         self._load_preview_known_frame(
@@ -2466,8 +2693,8 @@ class CaptureScreen(QWidget):
 
     def _refresh_idno_tooltip(self) -> None:
         key = self._shortcuts[CAPTURE]["focus_idno"]
-        self.idno_edit.setToolTip(t("capture.idno_tooltip", shortcut=key))
-        self.idno_edit.setPlaceholderText(t("capture.idno_placeholder", shortcut=key))
+        self.idno_edit.setToolTip(t("capture.idno_tooltip", shortcut=display_key(key)))
+        self.idno_edit.setPlaceholderText(t("capture.idno_placeholder", shortcut=display_key(key)))
 
     def _idno_field_focused(self) -> bool:
         return self._by_idno and self.idno_edit.hasFocus()
@@ -2810,7 +3037,7 @@ class CaptureScreen(QWidget):
             else:
                 events = self.session.resolve_conflict(option, new_name=new_name or None)
         except ValueError as exc:
-            self._set_status(str(exc))
+            self._set_status(localized(exc))
             return
         resolved_rename = self._conflict_is_rename
         self._hide_conflict_panel()

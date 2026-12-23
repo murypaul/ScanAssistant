@@ -9,20 +9,29 @@ Only imported when `config.json:camera.enabled` is true (wired in
 from __future__ import annotations
 
 import contextlib
-import io
-import re
-import subprocess
-import sys
+import gc
+import os
 import time
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import NoReturn
 
 import gphoto2
-from PIL import Image
 
 from scanassistant.camera.backend import LiveViewFrame
-from scanassistant.camera.errors import CameraBusyError, CameraIOError, CameraNotFoundError
+from scanassistant.camera.errors import (
+    CameraBackendError,
+    CameraBusyError,
+    CameraIOError,
+    CameraLinkError,
+    CameraNotFoundError,
+)
+from scanassistant.camera.gvfs import camera_on_usb_bus, camera_usb_devices, release_gvfs_claim
+from scanassistant.camera.preview import decode_preview_jpeg
+from scanassistant.camera.trace import CameraTrace
 from scanassistant.journal.techlog import get_logger
+
+__all__ = ["GphotoCameraBackend", "release_gvfs_claim"]
 
 # `python-gphoto2` folds the PTP response code into the exception's own
 # message text (e.g. "-53: Could not claim the USB device", "0x2019: PTP
@@ -58,94 +67,22 @@ _CAPTURE_TARGET_CHOICE_INDEX = {"sdram": 0, "card": 1}  # Internal RAM, Memory c
 _LIVE_VIEW_ZOOM_CHOICE_INDEX = (0, 2, 4, 6, 7)
 
 
+# libgphoto2 codes meaning "this way of accessing a setting is not accepted"
+# (bad parameters, not supported), as opposed to a lost link or a busy body.
+_SINGLE_REFUSAL_CODES = frozenset({-2, -6})
+
+# libgphoto2 codes for a failed USB link. The first set means the device of
+# the session is gone (not found, claim lost); the second an I/O error or
+# timeout, after which the camera may or may not still answer.
+_LINK_DEAD_CODES = frozenset({-52, -53})
+_LINK_IO_CODES = frozenset({-7, -10, -34, -35, -51})
+
+
 def _find_choice_index(widget: gphoto2.CameraWidget, value: str) -> int | None:
     for i in range(widget.count_choices()):
         if widget.get_choice(i) == value:
             return i
     return None
-
-
-# GNOME/Nemo auto-mounts any PTP-mode camera the instant it's plugged in
-# (Nemo ▸ Devices, desktop notifications...); the resulting exclusive USB
-# claim is what `_NOT_FOUND_MARKERS` above actually catches most of the
-# time — `libgphoto2` reports it identically to the camera being genuinely
-# absent. Killing the daemons alone is not enough: gvfs mounts are
-# D-Bus-activatable, so anything that enumerates volumes right after
-# (a file-open dialog, the desktop's own background poll...) respawns the
-# monitor and can reclaim the camera again before `camera.init()` gets to
-# it — confirmed live on a real D750 (`gio mount -l` still showing the
-# volume mounted moments after the daemons were killed). Explicitly
-# unmounting the matching `gphoto2://` volume and re-checking closes that
-# race: a handful of short retries, not a one-shot attempt.
-_GVFS_GPHOTO2_PROCESSES = ("gvfs-gphoto2-volume-monitor", "gvfsd-gphoto2")
-_RELEASE_TIMEOUT_S = 5
-_GPHOTO2_URI_PATTERN = re.compile(r"gphoto2://\S+")
-_GVFS_RELEASE_ATTEMPTS = 3
-_GVFS_RELEASE_RETRY_DELAY_S = 0.3
-
-
-def _list_gphoto2_mount_uris() -> list[str]:
-    """`gphoto2://...` URIs gvfs currently has mounted, read from `gio
-    mount -l`'s human-readable text (no machine-readable form exists).
-    Returns an empty list on anything short of a clean run — `gio`
-    missing, no desktop session, nothing mounted — which the caller
-    treats the same as "nothing left to release"."""
-    try:
-        result = subprocess.run(
-            ["gio", "mount", "-l"],
-            capture_output=True,
-            text=True,
-            timeout=_RELEASE_TIMEOUT_S,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return []
-    if result.returncode != 0:
-        return []
-    return sorted({match.rstrip(")]") for match in _GPHOTO2_URI_PATTERN.findall(result.stdout)})
-
-
-def _unmount_gphoto2_volumes(uris: list[str]) -> None:
-    for uri in uris:
-        with contextlib.suppress(OSError, subprocess.SubprocessError):
-            subprocess.run(
-                ["gio", "mount", "-u", uri],
-                capture_output=True,
-                timeout=_RELEASE_TIMEOUT_S,
-            )
-
-
-def release_gvfs_claim() -> None:
-    """Menu action (Capture ▸ Release camera from file manager) and the
-    first step of every `connect()` attempt. Linux-only (gvfs has no
-    equivalent on Windows, where tethering isn't supported yet anyway).
-    Never raises on its own: a failure to release is not fatal here, it
-    just means the `camera.init()` right after this call is the one that
-    will fail and go through the normal E-17/E-21 error path — but a
-    release that never succeeds after several tries is still worth a
-    technical log line, so it doesn't look like an unexplained camera
-    fault."""
-    if sys.platform != "linux":
-        return
-    with contextlib.suppress(OSError, subprocess.SubprocessError):
-        subprocess.run(
-            ["killall", *_GVFS_GPHOTO2_PROCESSES],
-            capture_output=True,
-            timeout=_RELEASE_TIMEOUT_S,
-        )
-    for attempt in range(1, _GVFS_RELEASE_ATTEMPTS + 1):
-        uris = _list_gphoto2_mount_uris()
-        if not uris:
-            return
-        _unmount_gphoto2_volumes(uris)
-        if attempt < _GVFS_RELEASE_ATTEMPTS:
-            time.sleep(_GVFS_RELEASE_RETRY_DELAY_S)
-    remaining = _list_gphoto2_mount_uris()
-    if remaining:
-        get_logger().warning(
-            "gvfs re-claimed the camera volume after %d release attempt(s): %s",
-            _GVFS_RELEASE_ATTEMPTS,
-            remaining,
-        )
 
 
 # How long `download_captured_files` waits, in total, for the RAW produced
@@ -154,6 +91,10 @@ def release_gvfs_claim() -> None:
 # still gets to fire on genuine silence instead of this wait swallowing it.
 _DOWNLOAD_WAIT_TIMEOUT_S = 10.0
 _DOWNLOAD_POLL_MS = 500
+# Retries of a transfer refused by a busy camera: the first ones are always
+# made, the last pause then repeats until the download deadline.
+_BUSY_RETRY_DELAYS_S = (0.3, 0.6, 1.2)
+_NIKON_IDENTITY_PREFIX = "04b0:"
 
 # After `CAPTURE_COMPLETE`, a body set to RAW+JPEG may still announce its
 # second file: keep draining events for a short while (a `GP_EVENT_TIMEOUT`
@@ -166,25 +107,136 @@ _DRAIN_MAX_S = 1.5
 _NON_RAW_SUFFIXES = frozenset({".jpg", ".jpeg", ".jpe", ".tif", ".tiff"})
 
 
-def _raise_for_gphoto_error(exc: gphoto2.GPhoto2Error) -> NoReturn:
+def _is_busy(exc: gphoto2.GPhoto2Error) -> bool:
     message = str(exc).lower()
+    return getattr(exc, "code", None) == -110 or any(m in message for m in _DEVICE_BUSY_MARKERS)
+
+
+def _free_path(path: Path) -> Path:
+    """`path`, or a numbered neighbour when a file already has that name: a RAW
+    still waiting in the watched folder is never overwritten."""
+    candidate, number = path, 1
+    while candidate.exists():
+        number += 1
+        candidate = path.with_name(f"{path.stem}_{number}{path.suffix}")
+    return candidate
+
+
+def _save_whole(camera_file: gphoto2.CameraFile, path: Path) -> None:
+    """Writes under a temporary name, ignored by the folder monitor, then
+    renames: a cut transfer never leaves part of a file to be ingested."""
+    part = path.with_name(f"{path.name}.part")
+    try:
+        camera_file.save(str(part))
+        os.replace(part, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            part.unlink(missing_ok=True)
+        raise
+
+
+def _is_single_refusal(exc: Exception) -> bool:
+    """Whether the binding or the body does not take this kind of access: a
+    lost link or a busy camera is not that, and keeps its usual handling."""
+    return isinstance(exc, AttributeError) or getattr(exc, "code", None) in _SINGLE_REFUSAL_CODES
+
+
+def _set_value(value: int) -> Callable[[gphoto2.CameraWidget], bool]:
+    def change(widget: gphoto2.CameraWidget) -> bool:
+        widget.set_value(value)
+        return True
+
+    return change
+
+
+def _backend_error_for(exc: gphoto2.GPhoto2Error) -> CameraBackendError:
+    message = str(exc).lower()
+    error: CameraBackendError
     if any(marker in message for marker in _NOT_FOUND_MARKERS):
-        raise CameraNotFoundError(str(exc)) from exc
-    if any(marker in message for marker in _DEVICE_BUSY_MARKERS):
-        raise CameraBusyError(str(exc)) from exc
-    raise CameraIOError(str(exc)) from exc
+        error = CameraNotFoundError(str(exc))
+    elif any(marker in message for marker in _DEVICE_BUSY_MARKERS):
+        error = CameraBusyError(str(exc))
+    elif getattr(exc, "code", None) in _LINK_DEAD_CODES | _LINK_IO_CODES:
+        error = CameraLinkError(str(exc), dead=exc.code in _LINK_DEAD_CODES)
+    else:
+        error = CameraIOError(str(exc))
+    error.__cause__ = exc
+    return error
+
+
+def _raise_for_gphoto_error(exc: gphoto2.GPhoto2Error) -> NoReturn:
+    raise _backend_error_for(exc)
 
 
 class GphotoCameraBackend:
     """One instance = one camera handle, used from exactly one thread
     (`CameraController`'s background thread) — never shared."""
 
-    def __init__(self) -> None:
+    def __init__(self, trace: CameraTrace | None = None) -> None:
         self._camera: gphoto2.Camera | None = None
         self._context = gphoto2.Context()
         self._skipped: list[str] = []
+        self.trace = trace if trace is not None else CameraTrace()
+        # Settings this connection refuses to access one at a time.
+        self._single_refused: set[str] = set()
+        self._link_error: CameraLinkError | None = None
+        self._renamed: list[tuple[str, str]] = []
+
+    @contextlib.contextmanager
+    def _command(self, name: str) -> Iterator[None]:
+        """One command sent to the camera: logged, and its link failure kept
+        even when the caller swallows the exception."""
+        with self.trace.command(name):
+            try:
+                yield
+            except gphoto2.GPhoto2Error as exc:
+                self._note_link_error(exc)
+                raise
+
+    def _note_link_error(self, exc: gphoto2.GPhoto2Error) -> None:
+        code = getattr(exc, "code", None)
+        if code not in _LINK_DEAD_CODES | _LINK_IO_CODES:
+            return
+        dead = code in _LINK_DEAD_CODES
+        if self._link_error is None or dead:
+            self._link_error = CameraLinkError(str(exc), dead=dead)
+
+    def take_link_error(self) -> CameraLinkError | None:
+        error, self._link_error = self._link_error, None
+        return error
+
+    def camera_devices(self) -> dict[str, str] | None:
+        return camera_usb_devices()
+
+    def session_address(self) -> str | None:
+        if self._camera is None:
+            return None
+        devices = camera_usb_devices()
+        if not devices:
+            return None
+        try:  # "usb:001,007": the port libgphoto2 opened
+            path = self._camera.get_port_info().get_path()
+            bus, number = path.removeprefix("usb:").split(",")
+            address = f"{int(bus)}.{int(number)}"
+        except (AttributeError, ValueError, gphoto2.GPhoto2Error):
+            address = ""
+        if address in devices:
+            return address
+        # Port unknown: only an unambiguous camera is watched.
+        nikons = [a for a, i in devices.items() if i.startswith(_NIKON_IDENTITY_PREFIX)]
+        candidates = nikons or list(devices)
+        return candidates[0] if len(candidates) == 1 else None
+
+    def take_renamed_files(self) -> list[tuple[str, str]]:
+        renamed, self._renamed = self._renamed, []
+        return renamed
 
     def connect(self) -> None:
+        # No attempt while the kernel does not list the camera: each attempt
+        # would only claim and release the USB device for nothing (and, with
+        # the camera off, make gvfs and libgphoto2 fight over nothing).
+        if not camera_on_usb_bus():
+            raise CameraNotFoundError("no camera on the USB bus")
         # Cheap and harmless if gvfs's gphoto2 monitor isn't running (the
         # normal case — see `release_gvfs_claim`): every connect attempt
         # gets this for free rather than only the operator's manual
@@ -193,8 +245,10 @@ class GphotoCameraBackend:
         # connect at session start.
         release_gvfs_claim()
         camera = gphoto2.Camera()
+        failure: CameraBackendError | None = None
         try:
-            camera.init(self._context)
+            with self._command("init"):
+                camera.init(self._context)
         except gphoto2.GPhoto2Error as exc:
             # `init()` failing partway (e.g. right after claiming the USB
             # interface but before the PTP handshake completes) can leave
@@ -202,17 +256,30 @@ class GphotoCameraBackend:
             # going out of scope here does *not* release it (observed:
             # the process keeps the USB device open, blocking every
             # subsequent attempt, including a fresh external one). Explicit
-            # best-effort `exit()` before re-raising, so a failed connect
-            # never leaks a claim into the next retry.
+            # best-effort `exit()` first, so a failed connect never leaks a
+            # claim into the next retry.
             with contextlib.suppress(gphoto2.GPhoto2Error):
                 camera.exit(self._context)
-            _raise_for_gphoto_error(exc)
+            failure = _backend_error_for(exc)
+            # The frames of the failed call hold `camera` through their locals.
+            exc.__traceback__ = None
+        if failure is not None:
+            # Raised outside the `except` block, after dropping the handle: a
+            # traceback kept alive by the exception would otherwise hold the
+            # `Camera` (and the USB descriptor libgphoto2 left open on a
+            # failed claim) until the next garbage collection.
+            del camera
+            gc.collect()
+            raise failure
         self._camera = camera
+        self._single_refused.clear()
+        self._link_error = None
 
     def disconnect(self) -> None:
         if self._camera is not None:
             try:
-                self._camera.exit(self._context)
+                with self._command("exit"):
+                    self._camera.exit(self._context)
             except gphoto2.GPhoto2Error:
                 pass  # best-effort, same reasoning as `stop_live_view`: the
                 # device may already be gone (unplugged, re-enumerated) —
@@ -224,17 +291,21 @@ class GphotoCameraBackend:
                 self._camera = None
 
     def set_capture_target(self, target: str) -> str:
-        camera = self._require_camera()
+        index = _CAPTURE_TARGET_CHOICE_INDEX.get(target)
+
+        def change(widget: gphoto2.CameraWidget) -> bool:
+            if index is None or index >= widget.count_choices():
+                return False
+            if _find_choice_index(widget, str(widget.get_value())) == index:
+                return False  # already right: nothing to write
+            widget.set_value(widget.get_choice(index))
+            return True
+
         try:
-            config = camera.get_config(self._context)
-            widget = config.get_child_by_name("capturetarget")
-            index = _CAPTURE_TARGET_CHOICE_INDEX.get(target)
-            if index is not None and index < widget.count_choices():
-                widget.set_value(widget.get_choice(index))
-            camera.set_config(config, self._context)
-            # Re-read: some bodies silently ignore an unsupported value.
-            config = camera.get_config(self._context)
-            widget = config.get_child_by_name("capturetarget")
+            widget, written = self._update_setting("capturetarget", change)
+            if written:
+                # Re-read: some bodies silently ignore an unsupported value.
+                widget = self._read_setting("capturetarget")
             effective_label = str(widget.get_value())
             effective_index = _find_choice_index(widget, effective_label)
             for name, i in _CAPTURE_TARGET_CHOICE_INDEX.items():
@@ -244,36 +315,61 @@ class GphotoCameraBackend:
         except gphoto2.GPhoto2Error as exc:
             _raise_for_gphoto_error(exc)
 
+    def release_control(self) -> bool:
+        """Takes a Nikon body out of computer control mode, so that its dials
+        and menus answer. The next trigger or preview read takes it back.
+        Returns False when the body has no such setting.
+
+        A failure here says nothing about the USB link, so it is traced but not
+        kept as a link error. The setting always reads "0": it is written
+        without looking at its value."""
+        camera = self._require_camera()
+        try:
+            write = camera.set_single_config
+            with self.trace.command("get controlmode"):
+                widget = camera.get_single_config("controlmode", self._context)
+            widget.set_value("0")
+            with self.trace.command("set controlmode=0"):
+                write("controlmode", widget, self._context)
+        except AttributeError:
+            return False
+        except gphoto2.GPhoto2Error as exc:
+            if _is_single_refusal(exc):
+                return False
+            if _is_busy(exc):
+                raise CameraBusyError(str(exc)) from exc
+            raise CameraIOError(str(exc)) from exc
+        return True
+
     def read_image_quality(self) -> str | None:
         try:
-            camera = self._require_camera()
-            config = camera.get_config(self._context)
-            value = str(config.get_child_by_name("imagequality").get_value())
+            value = str(self._read_setting("imagequality").get_value())
         except (gphoto2.GPhoto2Error, CameraNotFoundError):
             return None  # no such widget (other bodies) or unreadable: stay silent
         return value or None
 
-    def start_live_view(self) -> None:
-        camera = self._require_camera()
+    def read_battery_level(self) -> str | None:
         try:
-            config = camera.get_config(self._context)
-            widget = config.get_child_by_name("viewfinder")
-            widget.set_value(1)
-            camera.set_config(config, self._context)
+            value = str(self._read_setting("batterylevel").get_value())
+        except (gphoto2.GPhoto2Error, CameraNotFoundError):
+            return None  # no such widget or unreadable: stay silent
+        return value or None
+
+    def start_live_view(self) -> None:
+        try:
+            self._update_setting("viewfinder", _set_value(1))
         except gphoto2.GPhoto2Error as exc:
             _raise_for_gphoto_error(exc)
 
-    def stop_live_view(self) -> None:
-        camera = self._require_camera()
+    def stop_live_view(self) -> bool:
+        self._require_camera()
         try:
-            config = camera.get_config(self._context)
-            widget = config.get_child_by_name("viewfinder")
-            widget.set_value(0)
-            camera.set_config(config, self._context)
+            self._update_setting("viewfinder", _set_value(0))
         except gphoto2.GPhoto2Error:
-            pass  # best-effort: about to disconnect or already torn down
+            return False  # best-effort: about to disconnect or already torn down
+        return True
 
-    def set_live_view_zoom_level(self, level: int) -> None:
+    def set_live_view_zoom_level(self, level: int) -> bool:
         # `liveviewimagezoomratio` — the same property the body's own
         # rear-screen zoom button drives — genuinely crops/zooms at the
         # sensor/ISP level rather than this app blowing up the same
@@ -281,18 +377,80 @@ class GphotoCameraBackend:
         # this widget, an out-of-range level, or not currently in live
         # view, just keeps showing whatever it last had, not worth its
         # own error banner for a focus-check convenience.
+        if not 0 <= level < len(_LIVE_VIEW_ZOOM_CHOICE_INDEX):
+            return False
+        index = _LIVE_VIEW_ZOOM_CHOICE_INDEX[level]
+
+        def change(widget: gphoto2.CameraWidget) -> bool:
+            if index >= widget.count_choices():
+                return False
+            widget.set_value(widget.get_choice(index))
+            return True
+
         try:
-            camera = self._require_camera()
-            config = camera.get_config(self._context)
-            widget = config.get_child_by_name("liveviewimagezoomratio")
-            if not 0 <= level < len(_LIVE_VIEW_ZOOM_CHOICE_INDEX):
-                return
-            index = _LIVE_VIEW_ZOOM_CHOICE_INDEX[level]
-            if index < widget.count_choices():
-                widget.set_value(widget.get_choice(index))
-                camera.set_config(config, self._context)
+            _widget, written = self._update_setting("liveviewimagezoomratio", change)
         except (gphoto2.GPhoto2Error, CameraNotFoundError):
-            pass
+            return False
+        return written
+
+    # --- one setting at a time -------------------------------------------------
+
+    def _read_setting(self, name: str) -> gphoto2.CameraWidget:
+        """Reads `name` alone, or through the whole configuration tree when the
+        binding or the body does not accept that."""
+        camera = self._require_camera()
+        if name not in self._single_refused:
+            try:
+                with self._command(f"get {name}"):
+                    return camera.get_single_config(name, self._context)
+            except (AttributeError, gphoto2.GPhoto2Error) as exc:
+                if not _is_single_refusal(exc):
+                    raise
+                self._refuse_single(name, exc)
+        with self._command(f"get all settings ({name})"):
+            return camera.get_config(self._context).get_child_by_name(name)
+
+    def _update_setting(
+        self, name: str, change: Callable[[gphoto2.CameraWidget], bool]
+    ) -> tuple[gphoto2.CameraWidget, bool]:
+        """Reads `name`, applies `change` to it and writes it back when `change`
+        says so. Same fallback as `_read_setting`. Returns the widget and
+        whether something was written."""
+        camera = self._require_camera()
+        if name not in self._single_refused:
+            try:
+                write_single = camera.set_single_config  # checked before any read
+                with self._command(f"get {name}"):
+                    widget = camera.get_single_config(name, self._context)
+                if not change(widget):
+                    return widget, False
+                with self._command(f"set {name}={widget.get_value()}"):
+                    write_single(name, widget, self._context)
+                return widget, True
+            except (AttributeError, gphoto2.GPhoto2Error) as exc:
+                if not _is_single_refusal(exc):
+                    raise
+                self._refuse_single(name, exc)
+        with self._command(f"get all settings ({name})"):
+            config = camera.get_config(self._context)
+            widget = config.get_child_by_name(name)
+        if not change(widget):
+            return widget, False
+        with self._command(f"set all settings ({name}={widget.get_value()})"):
+            camera.set_config(config, self._context)
+        return widget, True
+
+    def _refuse_single(self, name: str, exc: Exception) -> None:
+        self._single_refused.add(name)
+        get_logger().warning(
+            "camera setting %s cannot be accessed alone (%s): "
+            "whole configuration used until the next connection",
+            name,
+            exc,
+        )
+
+    def camera_present(self) -> bool:
+        return camera_on_usb_bus()
 
     def read_preview_frame(self) -> LiveViewFrame:
         camera = self._require_camera()
@@ -301,14 +459,15 @@ class GphotoCameraBackend:
             camera.capture_preview(camera_file, self._context)
             jpeg_bytes = camera_file.get_data_and_size()
         except gphoto2.GPhoto2Error as exc:
+            self._note_link_error(exc)
             _raise_for_gphoto_error(exc)
-        image = Image.open(io.BytesIO(bytes(jpeg_bytes))).convert("RGB")
-        return LiveViewFrame(width=image.width, height=image.height, rgb_bytes=image.tobytes())
+        return decode_preview_jpeg(bytes(jpeg_bytes))
 
     def trigger_capture(self) -> None:
         camera = self._require_camera()
         try:
-            camera.trigger_capture(self._context)
+            with self._command("trigger_capture"):
+                camera.trigger_capture(self._context)
         except gphoto2.GPhoto2Error as exc:
             _raise_for_gphoto_error(exc)
 
@@ -319,52 +478,87 @@ class GphotoCameraBackend:
         camera = self._require_camera()
         written: list[Path] = []
         self._skipped = []
-        deadline = time.monotonic() + _DOWNLOAD_WAIT_TIMEOUT_S
-        draining_until: float | None = None
         try:
-            while True:
-                now = time.monotonic()
-                limit = deadline if draining_until is None else min(deadline, draining_until)
-                remaining_s = limit - now
-                if remaining_s <= 0:
-                    if draining_until is not None:
-                        get_logger().warning(
-                            "camera still sending events %.1f s after capture complete: "
-                            "anything later is not downloaded",
-                            _DRAIN_MAX_S,
-                        )
-                    break
-                poll_ms = _DOWNLOAD_POLL_MS if draining_until is None else _DRAIN_POLL_MS
-                wait_ms = min(poll_ms, max(1, int(remaining_s * 1000)))
-                event_type, event_data = camera.wait_for_event(wait_ms, self._context)
-                if event_type == gphoto2.GP_EVENT_FILE_ADDED:
-                    if Path(event_data.name).suffix.lower() in _NON_RAW_SUFFIXES:
-                        self._skipped.append(event_data.name)
-                        get_logger().warning(
-                            "camera file %s is not a RAW: left on the card", event_data.name
-                        )
-                        continue
-                    camera_file = gphoto2.CameraFile()
-                    camera.file_get(
-                        event_data.folder,
-                        event_data.name,
-                        gphoto2.GP_FILE_TYPE_NORMAL,
-                        camera_file,
-                        self._context,
-                    )
-                    local_path = destination_dir / event_data.name
-                    camera_file.save(str(local_path))
-                    written.append(local_path)
-                elif event_type == gphoto2.GP_EVENT_CAPTURE_COMPLETE and (written or self._skipped):
-                    # The D750 reports FILE_ADDED before CAPTURE_COMPLETE, but a
-                    # RAW+JPEG body may announce its second file after it: drain
-                    # the events for a short window instead of stopping here.
-                    draining_until = time.monotonic() + _DRAIN_MAX_S
-                elif event_type == gphoto2.GP_EVENT_TIMEOUT and draining_until is not None:
-                    break
+            with self._command("wait for captured files"):
+                self._download(camera, destination_dir, written)
         except gphoto2.GPhoto2Error as exc:
             _raise_for_gphoto_error(exc)
+        except OSError as exc:
+            raise CameraIOError(f"could not write the captured file: {exc}") from exc
         return written
+
+    def _download(self, camera: gphoto2.Camera, destination_dir: Path, written: list[Path]) -> None:
+        deadline = time.monotonic() + _DOWNLOAD_WAIT_TIMEOUT_S
+        draining_until: float | None = None
+        while True:
+            now = time.monotonic()
+            limit = deadline if draining_until is None else min(deadline, draining_until)
+            remaining_s = limit - now
+            if remaining_s <= 0:
+                if draining_until is not None:
+                    get_logger().warning(
+                        "camera still sending events %.1f s after capture complete: "
+                        "anything later is not downloaded",
+                        _DRAIN_MAX_S,
+                    )
+                break
+            poll_ms = _DOWNLOAD_POLL_MS if draining_until is None else _DRAIN_POLL_MS
+            wait_ms = min(poll_ms, max(1, int(remaining_s * 1000)))
+            try:
+                event_type, event_data = camera.wait_for_event(wait_ms, self._context)
+            except gphoto2.GPhoto2Error as exc:
+                if not _is_busy(exc):
+                    raise
+                time.sleep(_BUSY_RETRY_DELAYS_S[0])
+                continue
+            if event_type == gphoto2.GP_EVENT_FILE_ADDED:
+                if Path(event_data.name).suffix.lower() in _NON_RAW_SUFFIXES:
+                    self._skipped.append(event_data.name)
+                    get_logger().warning(
+                        "camera file %s is not a RAW: left on the card", event_data.name
+                    )
+                    continue
+                camera_file = self._fetch(camera, event_data.folder, event_data.name, deadline)
+                local_path = _free_path(destination_dir / event_data.name)
+                if local_path.name != event_data.name:
+                    get_logger().warning(
+                        "%s is already in the watched folder: the new file is saved as %s",
+                        event_data.name,
+                        local_path.name,
+                    )
+                    self._renamed.append((event_data.name, local_path.name))
+                _save_whole(camera_file, local_path)
+                written.append(local_path)
+            elif event_type == gphoto2.GP_EVENT_CAPTURE_COMPLETE and (written or self._skipped):
+                # The D750 reports FILE_ADDED before CAPTURE_COMPLETE, but a
+                # RAW+JPEG body may announce its second file after it: drain
+                # the events for a short window instead of stopping here.
+                draining_until = time.monotonic() + _DRAIN_MAX_S
+            elif event_type == gphoto2.GP_EVENT_TIMEOUT and draining_until is not None:
+                break
+
+    def _fetch(
+        self, camera: gphoto2.Camera, folder: str, name: str, deadline: float
+    ) -> gphoto2.CameraFile:
+        """One file off the card into memory. A busy camera is asked again for
+        this same file: its announcement is not repeated."""
+        attempt = 0
+        while True:
+            camera_file = gphoto2.CameraFile()
+            try:
+                with self._command(f"file_get {name}"):
+                    camera.file_get(
+                        folder, name, gphoto2.GP_FILE_TYPE_NORMAL, camera_file, self._context
+                    )
+                return camera_file
+            except gphoto2.GPhoto2Error as exc:
+                if not _is_busy(exc):
+                    raise
+                delay = _BUSY_RETRY_DELAYS_S[min(attempt, len(_BUSY_RETRY_DELAYS_S) - 1)]
+                attempt += 1
+                if attempt > len(_BUSY_RETRY_DELAYS_S) and time.monotonic() + delay > deadline:
+                    raise
+                time.sleep(delay)
 
     def _require_camera(self) -> gphoto2.Camera:
         if self._camera is None:

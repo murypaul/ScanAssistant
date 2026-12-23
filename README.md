@@ -36,9 +36,11 @@ flat objects) run by a single operator over long, interruptible sessions.
   isn't or that need a manual touch — the archival master files always keep
   the full framed negative.
 - **Master mode for objects** — for coins and other flat objects: 16-bit
-  TIFF and full-size JPEG master with no inversion, a square frame carried
-  over from one image to the next, and an optional obverse + reverse view
+  TIFF and full-size JPEG master with no inversion, a square frame centred
+  on the coin, a Check frames screen, and an optional obverse + reverse view
   per idno.
+- **Verified copy** — copy a campaign to a disk, with every file read back
+  and compared.
 - **Metadata** — EXIF preserved, IPTC/XMP written from campaign settings,
   ICC profiles embedded.
 - **Keyboard-first capture mode** — every action during capture (accept,
@@ -48,12 +50,15 @@ flat objects) run by a single operator over long, interruptible sessions.
   full disks and inaccessible folders without losing a file, resolves name
   conflicts interactively instead of overwriting anything.
 - **Tethered capture** (optional, off by default) — remote shutter trigger
-  and a live view vignette (with an optional centering symbol) for cameras
+  and a live view vignette (with optional framing marks) for cameras
   whose own screen turns off over USB (Nikon D750 first); each shot downloads straight into the watched
   folder over the same connection, then follows the same path as any
   other file.
 - **Full audit trail** — every significant action is logged (JSON Lines),
   independent of the CSV inventory itself.
+
+The interface is in French by default. For English: **Fichier >
+Préférences… > Général > Langue**, then restart.
 
 See [`USER_GUIDE.md`](USER_GUIDE.md) for the full workflow, screens, and
 keyboard shortcuts.
@@ -194,16 +199,18 @@ et interruptibles.
   argentique lui-même (base du film par canal, échantillonnée directement
   sur le négatif ou prélevée à la main, courbe de réponse du film, réponse
   du papier) pour une inversion fidèle au fonctionnement physique du
-  négatif. Il exclut aussi automatiquement la bordure non exposée du
-  négatif de son cadrage quand la confiance est suffisante, avec un écran
-  de calibrage dédié — grille de vignettes, réglage par image ou par lot,
+  négatif. Il exclut aussi automatiquement la bordure non exposée du négatif
+  de son cadrage quand la confiance est suffisante, avec un écran de réglage
+  des positifs dédié — grille de vignettes, réglage par image ou par lot,
   annulation/rétablissement — pour les cas où elle ne l'est pas ou qui
   demandent une retouche manuelle — les fichiers maîtres archivistiques
   gardent toujours le négatif entier.
 - **Mode master pour les objets** — pour les monnaies et autres objets à
   plat : TIFF 16 bits et JPEG maître pleine taille sans inversion, cadre
-  carré repris d'une image à l'autre, et vue avers + revers facultative
-  par idno.
+  carré centré sur la monnaie, écran Vérifier les cadres, et vue avers +
+  revers facultative par idno.
+- **Copie vérifiée** — copie d'une campagne vers un disque, chaque fichier
+  étant relu et comparé.
 - **Métadonnées** — EXIF conservé, IPTC/XMP écrits à partir des réglages
   de campagne, profils ICC intégrés.
 - **Mode capture tout au clavier** — chaque action pendant la capture
@@ -213,12 +220,15 @@ et interruptibles.
   dossier devenu inaccessible sans perte de fichier, conflits de noms
   résolus au cas par cas plutôt qu'un écrasement silencieux.
 - **Capture tethered** (optionnel, désactivé par défaut) — déclenchement à
-  distance et vignette de live view (symbole de centrage facultatif) pour les appareils qui éteignent leur
+  distance et vignette de live view (repères de cadrage facultatifs) pour les appareils qui éteignent leur
   propre écran en USB (Nikon D750 en premier lieu) ; chaque prise est
   téléchargée directement dans le dossier surveillé sur cette même
   connexion, puis suit le même chemin que tout autre fichier.
 - **Traçabilité complète** — chaque action significative est journalisée
   (JSON Lines), indépendamment de l'inventaire CSV lui-même.
+
+L'interface est en français par défaut ; l'anglais se choisit dans
+**Fichier > Préférences… > Général > Langue** (au redémarrage).
 
 Voir [`USER_GUIDE.fr.md`](USER_GUIDE.fr.md) pour le flux complet, les
 écrans, et les raccourcis clavier.
@@ -301,15 +311,15 @@ l'exécution, avec une seule exception explicite et ciblée pour les mises à
 jour. Deux façons de la déclencher, toutes deux volontaires, jamais
 automatiques en tâche de fond :
 
-- **Help ▸ Check for updates…**, à tout moment. Indique si vous êtes à
-  jour et, sinon, propose de mettre à jour sur place : la même commande
+- **Aide > Chercher les mises à jour…**, à tout moment. Indique si vous êtes
+  à jour et, sinon, propose de mettre à jour sur place : la même commande
   `git pull` que les scripts d'installation, puis une réinstallation des
   dépendances, exactement là où l'app se trouve déjà — pas de nouveau
   téléchargement, pas de nouveau dossier. Redémarrez ensuite pour utiliser
   la nouvelle version.
-- Une vérification automatique unique au démarrage, désactivée par défaut.
-  À activer dans **File ▸ Preferences ▸ Updates**. Si une mise à jour est
-  trouvée, une note discrète apparaît sur l'écran d'accueil — jamais de
+- Une vérification automatique unique au démarrage, désactivée par défaut. À
+  activer dans **Fichier > Préférences… > Mises à jour**. Si une mise à jour
+  est trouvée, une note discrète apparaît sur l'écran d'accueil — jamais de
   popup.
 
 Les deux nécessitent `git` et une copie du dépôt avec un remote configuré

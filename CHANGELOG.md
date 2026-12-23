@@ -1,5 +1,99 @@
 # Changelog
 
+## 1.27.0 — 2026-12-23
+
+### New / Changed
+**Interface**
+- The interface is now in French by default. English can be chosen in
+  **Fichier > Préférences… > Général > Langue** and applies at the next
+  start.
+- Logs, including the values in the **Journal** tab, the standard headings
+  of the command-line help and some system error details remain in English.
+  "Live view" keeps its English name.
+- Decimal fields accept both the point and the comma.
+- The Preferences window is wider, so that every tab is visible.
+
+**Installation & Updates**
+- An existing installation switches to French once when updated. English
+  chosen afterwards is kept. Going back to an earlier version still works,
+  and that version shows in English.
+
+### Documentation
+- The French user guide now quotes the labels shown on screen.
+
+## 1.26.1 — 2026-12-22
+
+### New / Changed
+**Project & Campaign**
+- **Project > Copy campaign to…** is now **Project > Export results…**. The
+  window separates **Results** (JPEG, TIFF, assemblies), ticked at first,
+  from **Backup** (logs and campaign files, RAW, rejected, backups). Choices
+  made earlier are kept. When RAW files are left out, the summary says so.
+  The `copy` command is unchanged and still includes RAW files by default.
+
+## 1.26.0 — 2026-12-22
+
+### New / Changed
+**Framing (coins, master mode)**
+- The square frame is now placed and centred on the coin at each shot,
+  with a margin of 10 % by default. All faces of a number get the same
+  size. Near the edge of the photo the frame is tightened, down to a 5 %
+  margin. If the coin is not found, the previous frame is kept and the
+  status bar says so; `C` centres the frame on the coin.
+- **Project > Statistics > Recenter all frames** applies this to a campaign
+  already shot (**Margin around the coin (%)**, **Also frames corrected by
+  hand**), also as `python -m scanassistant recenter` (`--force`,
+  `--include-corrected`). Existing frames and obverse + reverse views only
+  change after a recentering. RAW files are never touched.
+- New **Project > Check frames** screen: every coin with its frame,
+  doubtful images first, correction with the mouse or keyboard, and
+  **Frame is right (O)**.
+- The obverse + reverse view blends the background at the seam
+  (**Blend the seam**, on by default); the coins are not touched.
+
+**Project & Campaign**
+- New **Project > Copy campaign to…** (also `python -m scanassistant
+  copy`): copies the campaign to a disk, reads every file back, compares it
+  and writes a report. If the disk is unplugged, plug it back in and run the
+  copy again: it resumes. The campaign itself is not modified.
+
+**Capture (tethered camera)**
+- Live view: `X` or the **+** button shows the centering symbol (new full
+  cross, the default in master mode), with margin lines and the outline of
+  the first face in master mode; `B` brightens the display only; `Z` or
+  **100%** zooms the camera; the small view can be stretched. Enlarging it
+  no longer zooms the camera, and the zoom is kept after a shot.
+- The camera's dials and menus can be used as soon as live view is closed
+  (`L`), without unplugging.
+- New setting **Rotate photos 180° like the live view** (off by default).
+- A downloaded photo never overwrites one still waiting in the watched
+  folder.
+
+**Interface**
+- Menus show the keys; unavailable entries are greyed out. `F1` lists the
+  shortcuts in a table.
+- Operations that cannot run together (capture, recentering, Check frames,
+  copy...) are refused with a message.
+
+### Bug Fixes
+- An unreadable live view image no longer freezes or stops the live view.
+- A camera switched off, unplugged or no longer answering is noticed within
+  seconds and reconnected without restarting the app; the live view comes
+  back if it was open.
+- An unexpected camera error is shown and retried instead of stopping camera
+  handling.
+- A damaged value in `config.json` no longer prevents startup: it returns to
+  its default and the original is kept as `config.json.invalid.bak`.
+  `config.json` stays readable by 1.25.0.
+
+### Performance
+- Far fewer commands are sent to the camera, and the technical log records
+  them, with the last operations when the camera is lost.
+
+### Documentation
+- The user guides cover the coin campaign, changing the exposure during a
+  session, and a slower first photo when the memory card is full.
+
 ## 1.25.0 — 2026-12-19
 
 ### New / Changed

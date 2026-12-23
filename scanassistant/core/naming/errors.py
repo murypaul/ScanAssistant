@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from scanassistant.i18n import msg
+
 
 class NamingError(ValueError):
     """Formule ou valeur inexploitable.
@@ -24,8 +26,11 @@ class NamingError(ValueError):
         self.position = position
         self.template = template
         self.code = code
-        where = f" (position {position} of {template!r})" if position is not None else ""
-        super().__init__(f"{reason}{where}")
+        super().__init__(
+            reason
+            if position is None
+            else msg("msg.naming.at_position", reason=reason, position=position, template=template)
+        )
 
 
 class TemplateSyntaxError(NamingError):
@@ -50,5 +55,7 @@ class NameValidationError(NamingError):
     def __init__(self, name: str, problems: tuple[NameProblem, ...]) -> None:
         self.name = name
         self.problems = problems
-        reasons = "; ".join(p.message for p in problems)
-        super().__init__(f"Invalid name {name!r}: {reasons}", code=problems[0].code)
+        reasons = tuple(p.message for p in problems)
+        super().__init__(
+            msg("msg.naming.invalid_name", name=name, reasons=reasons), code=problems[0].code
+        )

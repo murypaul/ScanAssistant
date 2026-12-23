@@ -12,12 +12,11 @@ import logging
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QLocale, QObject, QRectF, QRunnable, Qt, QThreadPool, Signal
+from PySide6.QtCore import QEvent, QObject, QRectF, QRunnable, Qt, QThreadPool, Signal
 from PySide6.QtGui import QColor, QKeySequence, QPen, QResizeEvent, QShortcut
 from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
-    QDoubleSpinBox,
     QGraphicsRectItem,
     QHBoxLayout,
     QLabel,
@@ -38,10 +37,11 @@ from scanassistant.gui.theme import (
     BORDER,
     PREVIEW_BACKGROUND,
 )
+from scanassistant.gui.widgets.decimal_input import DecimalSpinBox
 from scanassistant.gui.widgets.framing import FramingController, FramingStyle
 from scanassistant.gui.widgets.tiled_image_view import TiledImageView, ViewerStyle
 from scanassistant.gui.widgets.toggle_switch import ToggleSwitch
-from scanassistant.i18n import t
+from scanassistant.i18n import display_key, format_number, t
 from scanassistant.imaging.geometry import FrameGeometry
 from scanassistant.imaging.tiled_tiff import TiledTiffReader
 from scanassistant.journal.journal import Journal
@@ -71,9 +71,13 @@ def _grouped(value: int) -> str:
     return f"{value:,}".replace(",", _THIN)
 
 
-def _megapixels(width: int, height: int) -> str:
+def _mpx_value(width: int, height: int) -> str:
     mpx = width * height / 1e6
-    return t("image.megapixels", value=f"{mpx:.0f}" if mpx >= 10 else f"{mpx:.1f}")
+    return format_number(mpx, ".0f" if mpx >= 10 else ".1f")
+
+
+def _megapixels(width: int, height: int) -> str:
+    return t("image.megapixels", value=_mpx_value(width, height))
 
 
 def _set_role(widget: QWidget, role: str, **props: str) -> None:
@@ -267,7 +271,7 @@ class StitchingImageStep(QWidget):
         row.setContentsMargins(24, 10, 16, 10)
         self.report_title = QLabel()
         self.report_title.setProperty("role", "secondary")
-        self.report_back = QPushButton(f"{t('image.report_back')}  Esc")
+        self.report_back = QPushButton(f"{t('image.report_back')}  {display_key('Esc')}")
         self.report_back.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.report_back.clicked.connect(self.hide_report)
         row.addWidget(self.report_title, stretch=1)
@@ -309,8 +313,8 @@ class StitchingImageStep(QWidget):
         rotate_row = QHBoxLayout()
         rotate_row.setSpacing(8)
         key = self._settings.rotate_key
-        self.rotate_left = QPushButton(f"{t('image.rotate_left')}  Shift+{key}")
-        self.rotate_right = QPushButton(f"{t('image.rotate_right')}  {key}")
+        self.rotate_left = QPushButton(f"{t('image.rotate_left')}  {display_key(f'Shift+{key}')}")
+        self.rotate_right = QPushButton(f"{t('image.rotate_right')}  {display_key(key)}")
         for button, direction in ((self.rotate_left, -1), (self.rotate_right, 1)):
             button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             button.setProperty("role", "compact")
@@ -321,8 +325,7 @@ class StitchingImageStep(QWidget):
         straighten_row = QHBoxLayout()
         straighten_row.setSpacing(8)
         straighten_row.addWidget(self._caption(t("image.straighten")))
-        self.angle_spin = QDoubleSpinBox()
-        self.angle_spin.setLocale(QLocale.c())  # point décimal, comme le reste de l'écran
+        self.angle_spin = DecimalSpinBox()
         self.angle_spin.setRange(-45.0, 45.0)
         self.angle_spin.setDecimals(2)
         self.angle_spin.setSingleStep(FINE_STEP_DEG)
@@ -388,6 +391,7 @@ class StitchingImageStep(QWidget):
         self.save_status = QLabel()
         self.save_status.setWordWrap(True)
         self.progress = QProgressBar()
+        self.progress.setProperty("role", "step-progress")
         self.progress.setRange(0, 100)
         self.progress.setTextVisible(False)
         self.confirm_row = QWidget()
@@ -401,7 +405,7 @@ class StitchingImageStep(QWidget):
         self.replace_button.clicked.connect(self._confirm_replace)
         confirm.addWidget(self.save_as_button, stretch=1)
         confirm.addWidget(self.replace_button)
-        self.cancel_button = QPushButton(t("image.cancel") + "  Esc")
+        self.cancel_button = QPushButton(f"{t('image.cancel')}  {display_key('Esc')}")
         self.cancel_button.clicked.connect(self.cancel)
         for widget in (self.save_status, self.progress, self.confirm_row, self.cancel_button):
             save_layout.addWidget(widget)
@@ -411,7 +415,7 @@ class StitchingImageStep(QWidget):
         buttons.setSpacing(10)
         self.report_button = QPushButton(t("image.report"))
         self.report_button.clicked.connect(self.toggle_report)
-        self.save_button = QPushButton(f"{t('image.save')}  Ctrl+S")
+        self.save_button = QPushButton(f"{t('image.save')}  {display_key('Ctrl+S')}")
         self.save_button.setProperty("role", "primary-action")
         self.save_button.clicked.connect(self.request_save)
         for button in (self.report_button, self.save_button):
@@ -628,7 +632,7 @@ class StitchingImageStep(QWidget):
 
     def _line_label(self, angle: float, axis: str) -> str:
         key = "image.line_horizontal" if axis == "horizontal" else "image.line_vertical"
-        return t(key, angle=f"{angle:+.2f}°")
+        return t(key, angle=f"{format_number(angle, '+.2f')}°")
 
     # --- informations ------------------------------------------------------------------------
 
@@ -645,7 +649,11 @@ class StitchingImageStep(QWidget):
         if ppm:
             wmm, hmm = w / ppm, h / ppm
             if min(wmm, hmm) >= 100:
-                text = t("image.real_size_cm", width=f"{wmm / 10:.1f}", height=f"{hmm / 10:.1f}")
+                text = t(
+                    "image.real_size_cm",
+                    width=format_number(wmm / 10, ".1f"),
+                    height=format_number(hmm / 10, ".1f"),
+                )
             else:
                 text = t("image.real_size_mm", width=f"{wmm:.0f}", height=f"{hmm:.0f}")
             self.size_real.setText(text)
@@ -675,7 +683,7 @@ class StitchingImageStep(QWidget):
         else:
             px = round(margin)
             self.margin_label.setText(
-                t("image.margin_px_mm", px=_grouped(px), mm=f"{px / ppm:.1f}")
+                t("image.margin_px_mm", px=_grouped(px), mm=format_number(px / ppm, ".1f"))
                 if ppm
                 else t("image.margin_px", px=_grouped(px))
             )

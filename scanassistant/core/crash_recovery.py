@@ -15,6 +15,7 @@ from scanassistant.core.completeness import missing_export_kinds
 from scanassistant.core.ingest import INGEST_TEMP_PREFIX
 from scanassistant.core.recovery import read_journal_entries, rebuild_export_context
 from scanassistant.core.session import CaptureSession
+from scanassistant.i18n import msg
 from scanassistant.project.inventory import STATUS_COLUMN
 from scanassistant.project.state import IgnoredFile
 
@@ -41,16 +42,14 @@ class RecoveryReport:
         """Short summary lines, e.g. "1 image to finalize, 2 exports to regen"."""
         lines: list[str] = []
         if self.finalized_image:
-            lines.append(f"1 image to finalize: {self.finalized_image}")
+            lines.append(msg("msg.recovery.finalized", name=self.finalized_image))
         if self.requeued_for_regeneration:
-            lines.append(f"{len(self.requeued_for_regeneration)} export(s) to regenerate")
+            lines.append(msg("msg.recovery.regenerate", count=len(self.requeued_for_regeneration)))
         if self.duplicate_leftovers:
-            lines.append(
-                f"{len(self.duplicate_leftovers)} duplicate source file(s) marked as processed"
-            )
+            lines.append(msg("msg.recovery.duplicates", count=len(self.duplicate_leftovers)))
         if self.orphaned_temp_files:
-            lines.append(f"{len(self.orphaned_temp_files)} orphaned temp file(s) removed")
-        return lines or ["Nothing to recover."]
+            lines.append(msg("msg.recovery.temp_files", count=len(self.orphaned_temp_files)))
+        return lines or [msg("msg.recovery.nothing")]
 
 
 def perform_crash_recovery(session: CaptureSession) -> RecoveryReport:

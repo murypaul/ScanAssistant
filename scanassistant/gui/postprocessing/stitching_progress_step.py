@@ -34,7 +34,7 @@ from scanassistant.core.longtask import (
 from scanassistant.gui.postprocessing.stitching_image_step import (
     PANEL_WIDTH,
     StepSettings,
-    _megapixels,
+    _mpx_value,
     _set_role,
     _short_id,
 )
@@ -49,7 +49,7 @@ from scanassistant.gui.theme import (
 )
 from scanassistant.gui.widgets.mosaic_view import MosaicStyle, MosaicView
 from scanassistant.gui.widgets.tiled_image_view import tile_to_image
-from scanassistant.i18n import t
+from scanassistant.i18n import display_key, format_number, t
 from scanassistant.journal.journal import Journal
 from scanassistant.journal.techlog import get_logger
 from scanassistant.stitching import live
@@ -216,7 +216,7 @@ class StitchingProgressStep(QWidget):
         row.setContentsMargins(16, 6, 8, 6)
         self.banner_label = QLabel()
         self.banner_label.setWordWrap(True)
-        self.banner_button = QPushButton(f"{t('stitch.resume')}  Enter")
+        self.banner_button = QPushButton(f"{t('stitch.resume')}  {display_key('Enter')}")
         self.banner_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.banner_button.setProperty("role", "warning-banner-action")
         self.banner_button.clicked.connect(self.primary_action)
@@ -259,13 +259,14 @@ class StitchingProgressStep(QWidget):
         self.bar_label = QLabel()
         self.bar_label.setMinimumWidth(190)
         self.bar = QProgressBar()
+        self.bar.setProperty("role", "step-progress")
         self.bar.setRange(0, 1000)
         self.bar.setTextVisible(False)
         self.eta_label = QLabel()
         self.eta_label.setProperty("role", "secondary")
         self.eta_label.setMinimumWidth(150)
         self.eta_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        self.cancel_button = QPushButton(f"{t('stitch.cancel')}  Esc")
+        self.cancel_button = QPushButton(f"{t('stitch.cancel')}  {display_key('Esc')}")
         self.cancel_button.clicked.connect(self.cancel)
         self.primary_button = QPushButton()
         self.primary_button.setProperty("role", "primary-action")
@@ -739,9 +740,9 @@ class StitchingProgressStep(QWidget):
         self.cancel_button.setVisible(running or placing)
         self.primary_button.setVisible(placing)
         if placing:
-            self.primary_button.setText(f"{t('stitch.place')}  Enter")
+            self.primary_button.setText(f"{t('stitch.place')}  {display_key('Enter')}")
         else:
-            self.primary_button.setText(f"{t('stitch.resume')}  Enter")
+            self.primary_button.setText(f"{t('stitch.resume')}  {display_key('Enter')}")
         self.cancel_button.setEnabled(mode != STOPPING)
         self.bar_row.setVisible(running or placing)
         if mode == STOPPING:
@@ -892,7 +893,7 @@ class StitchingProgressStep(QWidget):
                     t("stitch.fact_model"),
                     f"{t(f'stitch.model_{alignment.model}')} · {word}",
                     "",
-                    t("stitch.fit_px", rms=f"{alignment.rms_px:.2f}"),
+                    t("stitch.fit_px", rms=format_number(alignment.rms_px, ".2f")),
                 )
             )
         size = self._size_text()
@@ -926,7 +927,7 @@ class StitchingProgressStep(QWidget):
         if alignment is not None and alignment.extent is not None:
             return t(
                 "stitch.size_value",
-                mpx=_megapixels(alignment.extent.width, alignment.extent.height).split(" ")[0],
+                mpx=_mpx_value(alignment.extent.width, alignment.extent.height),
             )
         return ""
 

@@ -24,6 +24,20 @@ from datetime import datetime
 from pathlib import Path
 
 from scanassistant.core.assembly import AssemblyCoordinator, AssemblyTask
+from scanassistant.core.coin_centering import (
+    ACTION_CENTERED,
+    GROWTH_TOLERANCE,
+    SHRINK_TOLERANCE,
+    CenteringProposal,
+    coin_square,
+    holding_square,
+    measured_side,
+    propose_square,
+    resized_square,
+    side_holding,
+    tightened_side,
+    vertical_offsets,
+)
 from scanassistant.core.errors import (
     IllegalTransitionError,
     IntegrityCheckFailedError,
@@ -55,6 +69,7 @@ from scanassistant.core.events import (
 from scanassistant.core.events import (
     Warning as WarningEvent,
 )
+from scanassistant.core.frame_marks import CORRECTED, FrameMarks, coin_of, marks_of
 from scanassistant.core.fs import FileSystem
 from scanassistant.core.ingest import ImageFile, find_conflicting_path, image_files, ingest_file
 from scanassistant.core.naming import (
@@ -85,13 +100,19 @@ from scanassistant.core.queue import (
     InlineExportExecutor,
     PooledExportExecutor,
 )
-from scanassistant.core.recovery import read_journal_entries, rebuild_export_context
+from scanassistant.core.recovery import (
+    entries_of_image,
+    read_journal_entries,
+    rebuild_export_context,
+)
 from scanassistant.core.square_frame import (
     clamp_square,
     initial_square,
     to_fractions,
 )
 from scanassistant.core.square_frame import from_fractions as square_from_fractions
+from scanassistant.i18n import msg
+from scanassistant.imaging.coin_detect import CoinDetection
 from scanassistant.journal.journal import Journal
 from scanassistant.journal.techlog import get_logger
 from scanassistant.metadata.xmp_sidecar import render_raw_sidecar
@@ -204,6 +225,24 @@ class SessionHistoryEntry:
     framing: FramingState
 
 
+# Journal actions that set the side of a number's frames: not `reused`, which only
+# carries the previous one over.
+_SIDE_SETTING_ACTIONS = frozenset(
+    {"centered", "recentered", "resized", "manual", "recomputed", CORRECTED}
+)
+
+
+@dataclass(frozen=True)
+class _FaceFrame:
+    """An earlier face of a number: its frame on record and the coin journaled for it."""
+
+    name: str
+    context: ExportContext
+    marks: FrameMarks
+    coin: CoinDetection | None
+    square: tuple[int, int, int] | None = None  # the frame it is to get
+
+
 class CaptureSession:
     """State machine driving capture for an open campaign."""
 
@@ -307,6 +346,11 @@ class CaptureSession:
         # Naming by idno (`naming.source == "idno"`); every attribute below is
         # unused for a CSV campaign, whose naming path is left untouched.
         self._by_idno = campaign.naming.source == "idno"
+        # Set by the interface: whether new photos start turned (`master`).
+        self.turn_new_photos_180: Callable[[], bool] = lambda: False
+        # `master`: side in pixels of the square frame of each inventory number, shared by
+        # its faces; read from the journal on first use (see `_idno_side`).
+        self._idno_sides: dict[str, int] | None = None
         self._waiting_notified: set[str] = set()  # files already flagged E-27 or E-28
         self._reset_request: _SeriesResetRequest | None = None
         self._pump_failures_notified: set[str] = set()
@@ -660,6 +704,7 @@ class CaptureSession:
             # image's own rotation freely (0/90/180/270), independently.
             rotation_deg=90 if self.campaign.framing.default_orientation == "vertical" else 0,
         )
+        self._turn_new_photo(name)
         events.append(ImageStateChanged(name=name, previous="INGESTED", new="IN_REVIEW"))
 
         # Persisted *before* exports are queued/processed (which can take
@@ -1455,9 +1500,9 @@ class CaptureSession:
             raise IllegalTransitionError("ACTIVE", "redo_image")
         row = self.inventory.row(name)
         if row is None:
-            raise ValueError(f"{name!r} is not a row in this inventory")
+            raise ValueError(msg("msg.session.not_a_row", name=name))
         if row[STATUS_COLUMN] != "done":
-            raise ValueError(f"{name!r} is not done — nothing to redo")
+            raise ValueError(msg("msg.session.not_done", name=name))
 
         self._assembly.drop_of(name, "redo")
         self.inventory.set_status(name, "todo")
@@ -1609,7 +1654,7 @@ class CaptureSession:
 
         old_name = current.assigned_name
         if new_name == old_name:
-            raise ValueError("new name is identical to the current name")
+            raise ValueError(msg("msg.session.same_name"))
         validate_name(new_name, max_name_length=self._max_name_length)
         conflict_path = self._find_conflicting_path(new_name)
         if conflict_path is not None:
@@ -1618,7 +1663,7 @@ class CaptureSession:
             elif backup_existing_as is not None:
                 validate_name(backup_existing_as, max_name_length=self._max_name_length)
                 if self._find_conflicting_path(backup_existing_as) is not None:
-                    raise ValueError(f"Name already in use: {backup_existing_as!r}")
+                    raise ValueError(msg("msg.session.name_in_use", name=backup_existing_as))
                 backup_files = self._backup_matching_files(
                     new_name, destination_name=backup_existing_as
                 )
@@ -1641,7 +1686,7 @@ class CaptureSession:
             )
 
         if self._by_idno and self.inventory.row(new_name) is not None:
-            raise ValueError(f"Name already in use: {new_name!r}")
+            raise ValueError(msg("msg.session.name_in_use", name=new_name))
 
         events: list[SessionEvent] = []
 
@@ -1805,6 +1850,52 @@ class CaptureSession:
             raise IllegalTransitionError(current.state if current else "NONE", "rotation")
         return self.set_rotation((current.rotation_deg + 90 * direction) % 360)
 
+    def _turn_new_photo(self, name: str) -> None:
+        """`master`, when asked: the new photo starts turned by 180 degrees. Journaled like a
+        V press: that is where later exports read the rotation from."""
+        current = self.state.current_image
+        if current is None or self.campaign.mode != MODE_MASTER:
+            return
+        try:
+            turn = self.turn_new_photos_180()
+        except Exception:  # an unreadable setting never holds an ingestion
+            get_logger().warning("rotation setting unreadable", exc_info=True)
+            return
+        if not turn:
+            return
+        before = current.rotation_deg
+        current.rotation_deg = (before + 180) % 360
+        self.journal.log(
+            "FRAMING",
+            "rotation",
+            image=name,
+            details={"rotation_deg": {"before": before, "after": current.rotation_deg}},
+        )
+
+    def first_face_coin(self) -> tuple[CoinDetection, tuple[int, int] | None] | None:
+        """Coin and image size of the only face the number being shot already has."""
+        idno = self.state.current_idno
+        if not self._by_idno or not idno or self.state.chart_armed:
+            return None
+        current = self.state.current_image
+        names = [
+            row[self.inventory.name_column]
+            for row in self.inventory.rows
+            if row.get(STATUS_COLUMN) == "done"
+        ]
+        if current is not None and current.assigned_name not in names:
+            names.append(current.assigned_name)
+        faces = [name for name in names if self._master_group(name) == idno]
+        if len(faces) != 1:
+            return None
+        entries = entries_of_image(read_journal_entries(self.paths, self.fs), faces[0])
+        coin = coin_of(entries)
+        if coin is None or not coin.confident:
+            return None
+        sizes = ((entry.get("details") or {}).get("image_size") for entry in reversed(entries))
+        size = next((s for s in sizes if isinstance(s, list) and len(s) == 2), None)
+        return coin, None if size is None else (int(size[0]), int(size[1]))
+
     def set_rotation(self, rotation_deg: int) -> list[SessionEvent]:
         """Sets the current image's rotation to an absolute value in one shot
         — journaling exactly once, regardless of how many V/Shift+V presses
@@ -1858,6 +1949,7 @@ class CaptureSession:
         components: dict[str, float] | None = None,
         level: str | None = None,
         image_size: tuple[int, int] | None = None,
+        details_extra: dict[str, object] | None = None,
     ) -> list[SessionEvent]:
         """Records a detected/recomputed/edited frame for the current image.
 
@@ -1887,6 +1979,8 @@ class CaptureSession:
                 self.state.last_frame = to_fractions(x, y, side, image_size)
             width = height = side
             angle_deg = 0.0
+            if journal_action in _SIDE_SETTING_ACTIONS:
+                self._remember_idno_side(name, side)
 
         current.framing = FramingState(
             x=x,
@@ -1914,6 +2008,8 @@ class CaptureSession:
             details["side_px"] = width
         if components:
             details["components"] = components
+        if details_extra:
+            details.update(details_extra)
         self.journal.log("FRAMING", journal_action, image=name, details=details)
 
         events: list[SessionEvent] = [
@@ -1935,6 +2031,298 @@ class CaptureSession:
         if initial or last is None:
             return initial_square(image_size, self.campaign.master.square_side_pct)
         return square_from_fractions(last, image_size)
+
+    # --- master: coin centering -----------------------------------------------
+
+    def _master_group(self, name: str) -> str:
+        """Inventory number whose faces share one square side, `""` for an image alone
+        (no idno naming, or a colour chart)."""
+        idno, chart = self._idno_of(name)
+        return "" if chart else idno
+
+    def _idno_side(self, idno: str) -> int | None:
+        """Side of the number's frames: the latest one set by centering or by the operator."""
+        if self._idno_sides is None:
+            sides: dict[str, int] = {}
+            try:
+                entries = read_journal_entries(self.paths, self.fs)
+            except Exception:
+                get_logger().exception("reading the journal for the square sides failed")
+                entries = []
+            for entry in entries:
+                details = entry.get("details") or {}
+                image = entry.get("image")
+                if (
+                    entry.get("type") == "FRAMING"
+                    and entry.get("action") in _SIDE_SETTING_ACTIONS
+                    and isinstance(image, str)
+                    and isinstance(details.get("side_px"), int)
+                ):
+                    group = self._master_group(image)
+                    if group:
+                        sides[group] = details["side_px"]
+            self._idno_sides = sides
+        return self._idno_sides.get(idno)
+
+    def _remember_idno_side(self, name: str, side: int) -> None:
+        group = self._master_group(name)
+        if group:
+            self._idno_side(group)  # hydrates
+            assert self._idno_sides is not None
+            self._idno_sides[group] = side
+
+    def propose_master_frame(
+        self,
+        name: str,
+        image_size: tuple[int, int],
+        coin: CoinDetection | None,
+        *,
+        failure: str = "",
+    ) -> CenteringProposal:
+        """Frame for `name` in `master` mode: centered on `coin`, else the previous frame.
+
+        The faces of a number share one side: it grows for a larger coin and is
+        tightened for a coin that could not be centered with it. A face placed in the
+        frame check gives its side to the others.
+        """
+        master = self.campaign.master
+        group = self._master_group(name)
+        group_side = self._idno_side(group) if group else None
+        fallback = self.master_square(image_size)
+        if not master.auto_center:
+            coin, failure = None, "auto_center off"
+        if coin is None or not coin.confident:
+            return propose_square(
+                coin,
+                fallback,
+                image_size,
+                margin_pct=master.coin_margin_pct,
+                group_side=group_side,
+                failure=failure,
+            )
+
+        margin = master.coin_margin_pct
+        others = self._number_faces(name)
+        chosen = [face.context.width for face in others if face.marks.corrected]
+        measured = measured_side(coin, margin, image_size)[0]
+        forced = False
+        if chosen:
+            coins = [(coin, image_size)]
+            coins += [
+                (f.coin, image_size)
+                for f in others
+                if not f.marks.corrected and f.coin and f.coin.confident
+            ]
+            side = side_holding(max(chosen), coins)
+            forced = side > max(chosen)
+        else:
+            raised = group_side is None or measured > group_side * (1 + GROWTH_TOLERANCE)
+            side = measured if raised else group_side
+            coins = [(coin, image_size)]
+            coins += [(f.coin, image_size) for f in others if f.coin and f.coin.confident]
+            tight = tightened_side(side, coins, margin)
+            # Not for a few pixels: the earlier faces would be redone for nothing.
+            if tight < side * (1 - SHRINK_TOLERANCE):
+                side = tight
+        offset = self._face_offsets(coin, others, side, image_size)[0]
+        proposal = propose_square(
+            coin,
+            fallback,
+            image_size,
+            margin_pct=margin,
+            group_side=side if group_side is not None or side != measured else None,
+            fixed_side=True,
+            offset_y=offset,
+        )
+        if group_side is not None and side > group_side:
+            proposal = replace(proposal, raises_group_side=True)
+        if forced:
+            proposal = replace(proposal, details={**proposal.details, "coin_fit": True})
+        return proposal
+
+    @staticmethod
+    def _following(others: list[_FaceFrame]) -> list[_FaceFrame]:
+        """The faces whose frame follows their coin: they are placed with the new one."""
+        return [
+            f
+            for f in others
+            if not f.marks.corrected and f.marks.automatic and f.coin and f.coin.confident
+        ]
+
+    def _face_offsets(
+        self,
+        coin: CoinDetection,
+        others: list[_FaceFrame],
+        side: int,
+        image_size: tuple[int, int],
+    ) -> list[float]:
+        """Height of each coin in its frame: the current one, then `_following(others)`."""
+        coins = [(coin, image_size)]
+        coins += [(f.coin, image_size) for f in self._following(others)]
+        return vertical_offsets(coins, side, self.campaign.master.coin_margin_pct)
+
+    def _face_targets(
+        self, name: str, image_size: tuple[int, int], coin: CoinDetection, side: int
+    ) -> list[_FaceFrame]:
+        """What the number's earlier faces become when `name` gets the side `side`: a
+        face moved by hand keeps its centre, one placed in the frame check is left alone
+        unless `side` had to be raised above its own to keep a coin whole."""
+        others = self._number_faces(name)
+        following = self._following(others)
+        offsets = self._face_offsets(coin, others, side, image_size)[1:]
+        placed = dict(zip((f.name for f in following), offsets, strict=True))
+        slack = max(1, round(side * SHRINK_TOLERANCE))
+        targets = []
+        for face in others:
+            current = (face.context.x, face.context.y, face.context.width)
+            if face.marks.corrected:
+                if current[2] < side:
+                    square = holding_square(current, side, face.coin, image_size)
+                    targets.append(replace(face, square=square))
+                continue
+            if face.name in placed:
+                square = coin_square(face.coin, side, image_size, placed[face.name])
+            elif current[2] != side:
+                square = resized_square(current, side, image_size)
+            else:
+                continue
+            if current[2] != side or any(
+                abs(a - b) > slack for a, b in zip(square, current, strict=True)
+            ):
+                targets.append(replace(face, square=square))
+        return targets
+
+    def _number_faces(self, name: str) -> list[_FaceFrame]:
+        """The other finished faces of `name`'s number, with their frame on record."""
+        group = self._master_group(name)
+        if not group:
+            return []
+        faces: list[_FaceFrame] = []
+        entries: list[dict] | None = None
+        for row in self.inventory.rows:
+            face = row[self.inventory.name_column]
+            if (
+                face == name
+                or row.get(STATUS_COLUMN) != "done"
+                or self._master_group(face) != group
+            ):
+                continue
+            try:
+                if entries is None:
+                    entries = read_journal_entries(self.paths, self.fs)
+                context = rebuild_export_context(
+                    face, self.paths, self.fs, self.campaign.capture.extensions, entries=entries
+                )
+                if context is None:
+                    continue
+                own = entries_of_image(entries, face)
+                faces.append(_FaceFrame(face, context, marks_of(own), coin_of(own)))
+            except Exception:
+                get_logger().exception("reading the frame of %s failed", face)
+        return faces
+
+    def apply_master_detection(
+        self,
+        name: str,
+        image_size: tuple[int, int],
+        coin: CoinDetection | None,
+        *,
+        failure: str = "",
+        trigger: str = "",
+    ) -> tuple[CenteringProposal, list[SessionEvent]]:
+        """Centers the current image's frame on `coin` (`master`), or keeps the previous one.
+
+        When this face changes the side of its number (larger coin, or one that could
+        not be centered), the earlier faces follow and their exports are requeued (the
+        view built from them follows).
+        """
+        proposal = self.propose_master_frame(name, image_size, coin, failure=failure)
+        extra: dict[str, object] = dict(proposal.details)
+        if proposal.reason:
+            extra["reason"] = proposal.reason
+        if trigger:
+            extra["trigger"] = trigger
+        centered = proposal.action == ACTION_CENTERED
+        events = self.apply_frame(
+            name,
+            x=proposal.x,
+            y=proposal.y,
+            width=proposal.side,
+            height=proposal.side,
+            angle_deg=0.0,
+            confidence=proposal.confidence,
+            source="auto" if centered else "reused",
+            journal_action=proposal.action,
+            level=proposal.action,
+            image_size=image_size,
+            details_extra=extra,
+        )
+        if centered and coin is not None:
+            events.extend(self._reframe_faces(name, image_size, coin, proposal.side))
+        return proposal, events
+
+    def _reframe_faces(
+        self, name: str, image_size: tuple[int, int], coin: CoinDetection, side: int
+    ) -> list[SessionEvent]:
+        """Gives the earlier faces of `name`'s number their new square and requeues
+        their exports. Never raises: a face that fails is journaled."""
+        events: list[SessionEvent] = []
+        kinds = [kind for kind in EXPORT_TASK_KINDS if self._export_enabled(kind)]
+        try:
+            targets = self._face_targets(name, image_size, coin, side)
+        except Exception as exc:
+            get_logger().exception("placing the other faces of %s failed", name)
+            return [WarningEvent(code="E-06", details={"name": name, "reason": str(exc)})]
+        for face in targets:
+            try:
+                context = face.context
+                x, y, side = face.square
+                raised = side > context.width
+                self.journal.log(
+                    "FRAMING",
+                    "resized",
+                    image=face.name,
+                    details={
+                        "x": x,
+                        "y": y,
+                        "width": side,
+                        "height": side,
+                        "angle_deg": 0.0,
+                        "confidence": 1.0,
+                        "side_px": side,
+                        "before": {"x": context.x, "y": context.y, "side": context.width},
+                        "reason": "number_side_raised" if raised else "number_side_reduced",
+                        "caused_by": name,
+                        # Placed by hand and raised nevertheless: to be looked at.
+                        **({"coin_fit": True} if face.marks.corrected else {}),
+                    },
+                )
+                framed = replace(context, x=x, y=y, width=side, height=side, angle_deg=0.0)
+                self.enqueue_export_context(face.name, kinds, framed)
+            except Exception as exc:
+                get_logger().exception("reframing %s after %s failed", face.name, name)
+                self.journal.log(
+                    "FRAMING",
+                    "resize_failed",
+                    image=face.name,
+                    level="error",
+                    details={"message": str(exc), "caused_by": name},
+                    result="error",
+                )
+                events.append(
+                    WarningEvent(code="E-06", details={"name": face.name, "reason": str(exc)})
+                )
+        return events
+
+    def reset_number_sides(self) -> None:
+        """Forgets the sides read from the journal (after frames were rewritten elsewhere)."""
+        self._idno_sides = None
+
+    def set_last_frame(self, x: int, y: int, side: int, image_size: tuple[int, int]) -> None:
+        """Makes `(x, y, side)` the frame proposed for the next image (`master`)."""
+        x, y, side = clamp_square(x, y, side, image_size)
+        self.state.last_frame = to_fractions(x, y, side, image_size)
+        self._persist_state()
 
     # --- name conflict -----------------------------------------------------
 
@@ -1970,7 +2358,7 @@ class CaptureSession:
         target = new_name or f"{conflict.name}_BIS"
         validate_name(target, max_name_length=self._max_name_length)
         if self._find_conflicting_path(target) is not None:
-            raise ValueError(f"Name already in use: {target!r}")
+            raise ValueError(msg("msg.session.name_in_use", name=target))
 
         self.journal.log(
             "NAMING",
@@ -2007,7 +2395,7 @@ class CaptureSession:
             raise ValueError("no image waiting for a name")
         validate_name(new_name, max_name_length=self._max_name_length)
         if self._find_conflicting_path(new_name) is not None:
-            raise ValueError(f"Name already in use: {new_name!r}")
+            raise ValueError(msg("msg.session.name_in_use", name=new_name))
         source_path = self._pending_ingest.popleft()
         self.journal.log(
             "NAMING", "exhaustion_resolved", image=new_name, details={"name": new_name}
@@ -2044,7 +2432,7 @@ class CaptureSession:
         target = new_name or f"{conflict.name}_OLD"
         validate_name(target, max_name_length=self._max_name_length)
         if self._find_conflicting_path(target) is not None:
-            raise ValueError(f"Name already in use: {target!r}")
+            raise ValueError(msg("msg.session.name_in_use", name=target))
 
         backup_files = self._backup_matching_files(conflict.name, destination_name=target)
         details: dict[str, object] = {
@@ -2125,7 +2513,11 @@ class CaptureSession:
     @staticmethod
     def _refusal_reason(exc: NamingError) -> str:
         if isinstance(exc, NameValidationError):
-            return "; ".join(f"{p.message} ({p.code})" for p in exc.problems)
+            problems = tuple(
+                msg("msg.naming.problem_with_code", message=p.message, code=p.code)
+                for p in exc.problems
+            )
+            return msg("msg.naming.invalid_reasons", reasons=problems)
         return exc.reason
 
     def _name_refused(self, idno: str, exc: NamingError, key: str | None = None) -> WarningEvent:
@@ -2363,7 +2755,7 @@ class CaptureSession:
                 existing = tuple(self._series_names_of(idno, taken))
         except Exception:
             get_logger().exception("idno naming: idno_status raised unexpectedly")
-            problem = "internal error, see LOGS/debug.log"
+            problem = msg("msg.internal_error")
         without = 0 if idno else len(waiting)
         return IdnoStatus(
             idno=idno,
@@ -2413,9 +2805,9 @@ class CaptureSession:
     def _reset_refusal(self, idno: str, names: list[str]) -> str | None:
         """Why the series cannot be restarted now (E-30), or `None`."""
         if not idno:
-            return "no idno is set"
+            return msg("msg.reset.no_idno")
         if not names:
-            return "this idno has no image yet"
+            return msg("msg.reset.no_image")
         folded = {fold_name(n) for n in names}
         current = self.state.current_image
         if (
@@ -2423,18 +2815,18 @@ class CaptureSession:
             and current.state == "IN_REVIEW"
             and fold_name(current.assigned_name) in folded
         ):
-            return "an image of this series is under review"
+            return msg("msg.reset.under_review")
         waiting = [p.name for p in self._pending_ingest] + [
             Path(p).name for p in self.state.pause_queue
         ]
         for file in waiting:
             mark_idno = str((self.state.file_marks.get(file) or {}).get("idno") or "")
             if mark_idno in ("", idno):
-                return "a file is waiting for this idno"
+                return msg("msg.reset.file_waiting")
         busy = {fold_name(e.name) for e in self.export_queue.to_state_entries()}
         busy |= {fold_name(n) for n in self._awaiting_export}
         if folded & busy:
-            return "exports of this series are not finished"
+            return msg("msg.reset.exports_pending")
         return None
 
     def series_reset_blocker(self) -> str | None:
@@ -2818,10 +3210,10 @@ class CaptureSession:
             raise IllegalTransitionError(self.state.current_image.state, "reopen_for_correction")
         entry = next((e for e in self._session_history if e.name == name), None)
         if entry is None:
-            raise ValueError(f"{name!r} is not in this session's history")
+            raise ValueError(msg("msg.session.not_in_history", name=name))
         raw_path = self.paths.raw_dir / f"{entry.name}{entry.extension}"
         if not self.fs.exists(raw_path):
-            raise ValueError(f"RAW file for {name!r} is missing")
+            raise ValueError(msg("msg.session.raw_missing", name=name))
 
         self._assembly.drop_of(name, "reopened")
         if not self.paused:
@@ -2954,6 +3346,11 @@ class CaptureSession:
         self.export_executor.shutdown()
         if self._positive_finalize_executor is not None:
             self._positive_finalize_executor.shutdown()
+
+    @property
+    def exports_suspended(self) -> bool:
+        """A critical fault holds the export queue: nothing moves until resumed."""
+        return self._suspended_code is not None
 
     def collect_export_progress(self) -> list[SessionEvent]:
         """Non-blocking check-in while waiting out a `stop(wait_for_exports=False)`.

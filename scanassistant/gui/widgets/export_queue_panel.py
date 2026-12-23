@@ -11,7 +11,7 @@ from __future__ import annotations
 from PySide6.QtWidgets import QTableWidget, QTableWidgetItem, QWidget
 
 from scanassistant.core.queue import ExportTask
-from scanassistant.i18n import t
+from scanassistant.i18n import export_kind_label, t
 
 _COLUMNS = ("name", "kind")
 
@@ -29,5 +29,5 @@ class ExportQueuePanel(QTableWidget):
         self.setRowCount(len(tasks))
         for row, task in enumerate(tasks):
             self.setItem(row, 0, QTableWidgetItem(task.name))
-            self.setItem(row, 1, QTableWidgetItem(task.kind))
+            self.setItem(row, 1, QTableWidgetItem(export_kind_label(task.kind)))
         self.resizeColumnsToContents()

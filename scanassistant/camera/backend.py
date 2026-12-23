@@ -15,7 +15,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
-from scanassistant.camera.errors import CameraBusyError, CameraIOError, CameraNotFoundError
+from scanassistant.camera.errors import (
+    CameraBusyError,
+    CameraIOError,
+    CameraLinkError,
+    CameraNotFoundError,
+)
 
 
 def is_available() -> bool:
@@ -46,6 +51,10 @@ class LiveViewFrame:
     width: int
     height: int
     rgb_bytes: bytes  # tightly packed RGB888, row-major, no padding
+    # Size and CRC-32 of the JPEG the camera sent (0 when unknown): only
+    # read by the live view statistics, never by the display.
+    source_size: int = 0
+    source_crc: int = 0
 
 
 class CameraBackend(Protocol):
@@ -60,6 +69,13 @@ class CameraBackend(Protocol):
         read back — some bodies silently ignore an unsupported value."""
         ...
 
+    def release_control(self) -> bool:
+        """Gives the body its dials and menus back; the next trigger or preview
+        read takes control again. False when the body has no such setting.
+        Raises `CameraBusyError` or `CameraIOError`, neither of which tells
+        anything about the link."""
+        ...
+
     def read_image_quality(self) -> str | None:
         """The camera's image quality setting ("NEF (Raw)", "NEF+Fine", ...), or
         `None` when the body has no such setting or it cannot be read. Never raises."""
@@ -70,9 +86,12 @@ class CameraBackend(Protocol):
         error — the caller is expected to retry with backoff."""
         ...
 
-    def stop_live_view(self) -> None: ...
+    def stop_live_view(self) -> bool | None:
+        """Never raises for a camera-side failure; `False` when the camera did
+        not take the request."""
+        ...
 
-    def set_live_view_zoom_level(self, level: int) -> None:
+    def set_live_view_zoom_level(self, level: int) -> bool | None:
         """Best-effort camera-side live view zoom/crop step (the same
         feature a Nikon body's own rear-screen zoom button drives) —
         genuinely more detail to judge focus by, not this app's own
@@ -80,11 +99,42 @@ class CameraBackend(Protocol):
         is unzoomed; higher levels ask for progressively tighter crops, up
         to whatever the body actually offers. Never raises: a body that
         doesn't support a given level, or isn't in live view yet, just
-        keeps showing whatever it last had."""
+        keeps showing whatever it last had. `False` when the level was not
+        applied."""
         ...
 
     def read_preview_frame(self) -> LiveViewFrame:
         """Blocking call — throughput is dictated by the camera/USB link."""
+        ...
+
+    def camera_present(self) -> bool:
+        """Whether the camera is still listed on the USB bus. Cheap, no USB
+        traffic, never raises; `True` whenever it cannot tell."""
+        ...
+
+    def camera_devices(self) -> dict[str, str] | None:
+        """Cameras on the USB bus, number to identity; `None` when it cannot tell."""
+        ...
+
+    def session_address(self) -> str | None:
+        """USB number of the camera the open session is on, `None` when unknown.
+        Once gone from the bus, the session is dead."""
+        ...
+
+    def take_renamed_files(self) -> list[tuple[str, str]]:
+        """Downloaded files saved under another name because theirs was taken,
+        as (camera name, saved name), since the last call."""
+        ...
+
+    def take_link_error(self) -> CameraLinkError | None:
+        """The USB link failure met by the commands sent since the last call, if
+        any, including those a method swallowed."""
+        ...
+
+    def read_battery_level(self) -> str | None:
+        """The camera's `batterylevel` reading ("100%", "Low"...), or `None`
+        when the body has no such widget or it cannot be read. Read-only,
+        never raises."""
         ...
 
     def trigger_capture(self) -> None:
@@ -139,9 +189,11 @@ class FakeCameraBackend:
         reads_to_fail_after_trigger: int = 0,
         image_quality: str | None = None,
         skipped_file_names: tuple[str, ...] = (),
+        battery_level: str | None = None,
     ) -> None:
         self.connect_error = connect_error
         self.image_quality = image_quality
+        self.battery_level = battery_level
         self.skipped_file_names = skipped_file_names
         self._skipped: list[str] = []
         self.busy_count = busy_count
@@ -167,7 +219,9 @@ class FakeCameraBackend:
         self.frames_read = 0
         self.downloaded_files: list[Path] = []
         self.zoom_level_requests: list[int] = []
+        self.present = True  # what `camera_present` answers: False simulates an unplugged body
         self.stop_live_view_calls = 0
+        self.release_control_calls = 0
         self._start_live_view_attempts = 0
 
     def connect(self) -> None:
@@ -184,8 +238,15 @@ class FakeCameraBackend:
             raise CameraNotFoundError("not connected")
         return self.reported_capture_target or target
 
+    def release_control(self) -> bool:
+        self.release_control_calls += 1
+        return True
+
     def read_image_quality(self) -> str | None:
         return self.image_quality
+
+    def read_battery_level(self) -> str | None:
+        return self.battery_level
 
     def start_live_view(self) -> None:
         if not self.connected:
@@ -201,6 +262,9 @@ class FakeCameraBackend:
 
     def set_live_view_zoom_level(self, level: int) -> None:
         self.zoom_level_requests.append(level)
+
+    def camera_present(self) -> bool:
+        return self.present
 
     def read_preview_frame(self) -> LiveViewFrame:
         if not self.connected or not self.live_view_active:

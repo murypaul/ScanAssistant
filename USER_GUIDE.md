@@ -6,6 +6,10 @@ This guide covers the full workflow: creating a campaign, running a
 capture session, and everything the interface can do. For installation,
 see [`README.md`](README.md).
 
+The interface is in French by default, and this guide gives the English
+labels. To switch: **Fichier > Préférences… > Général > Langue**, choose
+**English**, then restart the app.
+
 ## Overview
 
 A **campaign** is one digitization run: a folder tree, a settings file, and
@@ -45,9 +49,9 @@ From the home screen, **New campaign** opens a short wizard:
    validation report before anything is imported. **Idno labels**: no
    file is needed, each series is named after the idno read on its label
    — see [Naming by idno](#naming-by-idno).
-4. **Capture & framing** — default orientation, output size mode, margins,
-   whether automatic framing is on. In *Simple* mode (RAW only, files
-   renamed and moved with no crop detection and no TIFF/JPEG/positive
+4. **Shooting and cropping** — default orientation, output size mode,
+   margins, whether automatic framing is on. In *Simple* mode (RAW only,
+   files renamed and moved with no crop detection and no TIFF/JPEG/positive
    exports at all) the Framing and Exports wizard steps are skipped, since
    neither applies. In *Master* mode this step becomes **Square frame**.
 5. **Exports** — settings for TIFF, JPEG master, and JPEG positive. The
@@ -95,6 +99,10 @@ so the RAW folder becomes empty and ready for new captures under the same
 names without losing anything. Campaign settings themselves aren't touched.
 
 ## Capture mode
+
+Menu entries show their key; unavailable ones are greyed out. Operations
+that cannot run together (capture, recentering, Check frames, copy) are
+refused with a message.
 
 Full-screen-capable, one image at a time:
 
@@ -220,7 +228,7 @@ RAW sidecar.
 ## Master mode (objects, coins)
 
 For objects photographed face up, such as coins and medals, not negatives.
-Nothing is inverted and no frame is detected. Each image gives a
+Nothing is inverted; the square frame follows the coin. Each image gives a
 16-bit TIFF (uncompressed), a full-size JPEG master (4:4:4, exact sRGB
 curve) and no positive.
 
@@ -239,17 +247,20 @@ curve) and no positive.
    the reverse. Enter the next idno for the next coin. Optional: press
    **Chart** before the first photo to shoot a colour chart.
 
-**Square frame.** Each image starts with the frame of the previous one;
-nothing is detected. Adjust it only when the coin moved: arrows move it by
-1 preview pixel (Shift: 10), `+` / `-` resize it, and you can drag it or
-its borders. It always stays square. `C` puts back the initial square,
-centred. Frame rotation (Ctrl+arrows)
-is off; `V` still rotates the image.
+**Square frame.** At each shot the frame is centred on the coin, with a
+margin of 10 % by default. All faces of a number get the same size. When a
+coin is close to the edge of the photo, the frame is tightened, down to a
+5 % margin. If the coin is not found, the previous frame is kept and the
+status bar says so. To adjust: arrows move it by 1 preview pixel (Shift:
+10), `+` / `-` resize it, or drag it or its borders. It always stays
+square. `C` centres it on the coin. Frame rotation (Ctrl+arrows) is off;
+`V` still rotates the image.
 
 **Obverse + reverse view.** With the box ticked, once `-001` and `-002` of
 an idno are exported, `ASSEMBLY/{idno}-000.jpg` is written: obverse on the
 left, reverse on the right, at the same scale, with no background added
-and no rotation. It is redone automatically when a face is rejected,
+and no rotation. With **Blend the seam** (on by default), the background
+is evened out where the two faces meet; the coins are not touched. It is redone automatically when a face is rejected,
 renamed, redone or re-exported. The colour chart photo is then named
 `{idno}-C` (not `{idno}-000`). Only `-001` and `-002` are used. The file
 records both faces in its metadata.
@@ -259,6 +270,25 @@ If the two frames have a different size, no view is made and a banner says
 sizes." Give both faces the same frame size, then redo one of them. If the
 file cannot be written, the banner says "The obverse + reverse view of
 <idno> could not be written: <reason>. The two faces are safe."
+
+**End of a coin campaign**
+
+1. Stop the capture, open **Project ▸ Statistics**, check **Margin around
+   the coin (%)** and click **Recenter all frames**. Needed for campaigns
+   shot before 1.26.0: their frames and views only change then. RAW files
+   are never touched; frames corrected by hand are kept unless **Also
+   frames corrected by hand** is ticked.
+2. Open **Project ▸ Check frames**. **To check** lists the doubtful images.
+   Enter or double-click opens one: arrows move the frame (Shift: ×10),
+   `+` / `-` resize it for all faces of the number, `C` centres it on the
+   coin, `Ctrl+Z` undoes, `O` (**Frame is right**) takes it off the list,
+   PgUp / PgDn change image, Esc goes back. The files are redone when you
+   leave the image.
+3. **Project ▸ Export results…** (see [Exporting the results](#exporting-the-results)).
+
+From a terminal: `python -m scanassistant recenter --project <campaign>`
+(`--force` redoes every file, `--include-corrected` also moves the frames
+corrected by hand).
 
 On the project screen, framing and exports are locked in this mode. A
 version older than 1.23.0 refuses to open a master campaign.
@@ -284,13 +314,16 @@ a time.
 | R | Reject the current image |
 | V | Rotate 90° (cycles 0°→90°→180°→270°) — Shift+V rotates the other way |
 | Ctrl+G | Go to an existing pending name (autocompletes as you type) |
-| C | Recompute the frame (rerun automatic detection). In master mode: back to the initial square frame |
+| C | Recompute the frame (rerun automatic detection). In master mode: centre the square frame on the coin |
 | T | Toggle master (applied-crop) preview |
 | K | Cycle preview (negative → master), same toggle as T — Shift+K cycles the other way |
 | Tab | Pause / resume |
 | Space | Trigger a remote capture (tethered camera only, see [Tethered capture](#tethered-capture-live-view--remote-trigger) below) |
 | L | Toggle live view on/off (tethered camera only) |
-| (none) | Show/hide the live view centering symbol (tethered camera only; unassigned by default, set it in Preferences) |
+| H | Show/hide the live view panel |
+| X | Show/hide the live view framing marks (centering symbol) |
+| B | Brighten the live view (display only) |
+| Z | Live view zoom 100 % (camera) |
 | W | Pick white balance from a neutral point in the preview (click after pressing W) — applies to the rest of the session, both the preview and the exports; Esc cancels |
 | F2 | Focus the idno field and select its text (idno campaigns only; Enter validates, Esc puts back the previous idno) |
 | (none) | Mark the next photo as a colour chart (idno campaigns only; unassigned by default, set it in Preferences) |
@@ -318,7 +351,7 @@ or accept/reject the current one. Adjusting a crop several times before
 moving on never produces more than that one final export. If an edit goes
 wrong, drag it back or press `C` to fall back to the automatic detection.
 In [master mode](#master-mode-objects-coins) the frame stays square and
-carries over from one image to the next; Ctrl+← / Ctrl+→ do nothing.
+follows the coin; Ctrl+← / Ctrl+→ do nothing.
 
 ### White balance
 
@@ -369,7 +402,7 @@ Mouse Ctrl+click/Shift+click also multi-selects thumbnails in the grid.
 | Ctrl+Q | Quit |
 | F5 | Start capture |
 | Ctrl+F | Search in the CSV viewer |
-| F1 | This shortcut list |
+| F1 | This shortcut list, as a table (grey: not used in this campaign) |
 | F11 | Full screen |
 | Alt+letter | Open the matching menu |
 
@@ -383,6 +416,15 @@ displays a live view feed on screen instead, and lets you fire the
 shutter from the keyboard. It does not replace loading film and framing
 by hand, and it doesn't remotely control exposure, ISO, aperture, or
 autofocus — only the live feed and the shutter.
+
+**Changing the exposure during a session**
+
+1. Press `L` to close the live view.
+2. Set the camera with its own dials and menus.
+3. Press `L` to reopen the live view.
+
+The first photo after the camera is switched on can be slower when the
+memory card is full.
 
 The **Nikon D750** is the first supported body (USB/PTP). Before
 connecting:
@@ -402,6 +444,8 @@ connecting:
 
 Once enabled and the camera is connected:
 
+- A photo already waiting in the watched folder is never overwritten by a
+  download.
 - **`L`** toggles the live view vignette on/off, in the corner of the
   preview area. It never starts on its own — turning it on keeps the
   camera's mirror raised, so switch it off again once you're done
@@ -414,15 +458,24 @@ Once enabled and the camera is connected:
   a dropped connection or a failed download doesn't lose the shot.
 - Drag the opacity slider on the vignette down to see the last accepted
   preview through it; click the vignette to expand it and use the mouse
-  wheel/drag to zoom and pan for a close look at focus, click again (or
-  the shrink icon) to go back to the small vignette.
+  wheel/drag to zoom and pan, click again (or the shrink icon) to go back
+  to the small vignette. Enlarging does not zoom the camera: press `Z` or
+  **100%** to check focus.
+- Drag an edge or a corner of the small vignette to stretch it.
 - Drag the collapsed vignette itself to reposition it anywhere over the
   preview (a plain click still expands it) — it stays put across restarts.
-- **Live view centering symbol** (**File > Preferences > Camera**) draws
-  a cross, a reticle (empty centre) or a dot at the centre of the live
-  view, in red, yellow, green, cyan or white (**Symbol**, **Colour**).
-  Off by default. The **Show/hide the live view centering symbol**
-  shortcut has no default key: assign one in **Shortcuts**.
+- **`X`** or the **+** button shows the centering symbol. **File ▸
+  Preferences ▸ Camera** sets **Symbol** (**Automatic** is the full cross
+  in master mode, the small cross otherwise) and **Colour**. In master mode,
+  dashed margin lines show how close to the edge a coin may go, and once the
+  first face of a number is shot, its outline helps place the second.
+- **`B`** brightens the live view only (x1 to x8): the shot and the
+  highlight alert are unchanged.
+- **Rotate photos 180° like the live view** (same tab, off by default): in
+  master mode each new photo starts rotated by 180°.
+- An unreadable image is skipped and the last one stays on screen. The live
+  view restarts by itself if nothing readable arrives; if it stops, the
+  banner says to press `L`.
 - The fps setting is a ceiling, not a guarantee — USB 2.0 live view
   typically tops out around 10-20 fps regardless of what's selected; the
   vignette shows the fps actually being achieved next to the setting.
@@ -431,9 +484,10 @@ Once enabled and the camera is connected:
   not set to RAW only: its JPEG stays on the card, not in the campaign.
   Set image quality to RAW in the camera menu.** The RAW is ingested as
   usual; the JPEG stays on the card, never in the watched folder.
-- If the camera is held by the file manager (gvfs), the app unmounts the
-  volume and retries by itself. After a USB cut, the D750 reconnects
-  without restarting the app.
+- If the camera is held by the file manager (gvfs), the app frees it and
+  retries by itself. A camera switched off, unplugged or no longer
+  answering is noticed within seconds and reconnected without restarting
+  the app; the live view comes back if it was open. No shot is fired again.
 
 ## Framing & confidence
 
@@ -486,31 +540,31 @@ for review rather than silently accepted.
 ### The calibration screen
 
 A grid of thumbnails (reusing the already-exported JPEG files, no extra
-decode) on the left, filterable by checkable category — flagged for
-review by default, but also already applied confidently or already
-confirmed manually, if you want to double-check either — with multi-select
-(click, Ctrl/Shift-click, or `Ctrl+A` for everything in the current
-filter). The right-hand panel shows a draggable crop rectangle on the full
-(uncropped) preview, with a **Redetect frame** button for the rare case
-where you want a fresh automatic detection instead of the one already
-computed during capture, and four tone groups — film base (Dmin), scan
-exposure, film model (fixed, shown for reference only — not adjustable
-here, it's a single response curve applied to every image regardless of
-film stock, not a per-image or per-campaign choice), and paper model
-(contrast, with black point/soft-clip under an **Advanced** toggle that
-stays open or closed as you move between images). Each group starts on
-**Auto** — its own switch (labeled *Auto*, on by default) takes it to
-**Manual** when switched off, without disturbing the others, and back to
-the automatic estimate when switched on again.
+decode) on the left, filterable by checkable category — flagged for review
+by default, but also already applied confidently or already confirmed
+manually, if you want to double-check either — with multi-select (click,
+Ctrl/Shift-click, or `Ctrl+A` for everything in the current filter). The
+right-hand panel shows a draggable crop rectangle on the full (uncropped)
+preview, with a **Redetect frame** button for the rare case where you want a
+fresh automatic detection instead of the one already computed during
+capture, and four tone groups — film base (Dmin), scan exposure, film model
+(fixed, shown for reference only — not adjustable here, it's a single
+response curve applied to every image regardless of film stock, not a
+per-image or per-campaign choice), and paper model (contrast, with black
+point/soft-clip under an **Advanced** toggle that stays open or closed as
+you move between images). Each group starts on **Auto** — its own switch
+(labeled *Auto*, on by default) takes it to manual when switched off,
+without disturbing the others, and back to the automatic estimate when
+switched on again.
 
 #### Picking the film base
 
 Deciding the film base (Dmin) by eye on three RGB sliders is hard to get
 right. The **Pick from image** button next to the Dmin group arms a
-crosshair: click anywhere on the negative — ideally its own unexposed
-border — and the three sliders are set from the actual color sampled
-there, switching that group to Manual. Fine-tune with the sliders
-afterwards if needed.
+crosshair: click anywhere on the negative — ideally its own unexposed border
+— and the three sliders are set from the actual color sampled there,
+switching that group to manual. Fine-tune with the sliders afterwards if
+needed.
 
 Because a real render is expensive, the preview only updates once a change
 is committed (released a slider or the crop handle, toggled a switch,
@@ -562,6 +616,21 @@ reprocessed later (after a crash, a retry).
 
 The master TIFF and JPEG are never touched by any of this — only the
 reading positive is affected.
+
+## Exporting the results
+
+**Project ▸ Export results…** copies files of the open campaign to a disk
+or a folder, then reads every file back and compares it with the original.
+Tick what you want: **Results** (JPEG, TIFF, assemblies; ticked at first) or
+**Backup** (RAW, logs...). To back up a whole campaign, tick **RAW** and
+**Logs and campaign files** too. Choose the
+**Destination (disk or folder)** and click **Export and verify**. Missing,
+different or empty files are listed in a report left next to the copy. If
+the disk is unplugged, plug it back in and click **Export and verify** again:
+the copy resumes and checks what is already there. The campaign is never
+modified. Stop the capture first. From a terminal:
+`python -m scanassistant copy --project <campaign> --dest <folder>`
+(everything but **Rejected** and **Backups**, RAW included; `--only` to choose).
 
 ## Name conflicts
 
@@ -636,7 +705,8 @@ are edited from the project screen — no manual editing needed.
 Machine-wide preferences live in **File ▸ Preferences** (disabled during
 capture, like most menus), applied and saved as soon as you change them:
 
-- **General** — reopen the last project on startup.
+- **General** — reopen the last project on startup, and **Language**
+  (**Français**, the default, or **English**), applied at the next start.
 - **Processing** — the exiftool path (with a browse/test button), whether
   closing waits for exports still in progress, the maximum negative name
   length accepted when importing a new CSV, and the number of worker
@@ -648,7 +718,7 @@ capture, like most menus), applied and saved as soon as you change them:
   in the README) and a manual check button.
 - **Camera** — enables tethered capture (see
   [Tethered capture](#tethered-capture-live-view--remote-trigger) below)
-  and sets the live view centering symbol. Off by default; tethered
+  and sets the live view centering symbol and rotations. Off by default; tethered
   capture takes effect the next time the app is started.
 - **Shortcuts** — every remappable key (see above), with per-key and
   global reset.
@@ -656,6 +726,7 @@ capture, like most menus), applied and saved as soon as you change them:
 **Export settings…**/**Import settings…**, at the bottom of that dialog,
 save or load the whole file (including your shortcut remaps) as JSON — a
 quick way to move your setup to another machine or keep a backup before
-experimenting. Everything here also lives in a plain JSON file managed by
+experimenting. An invalid value in the file goes back to its default, and
+the original is kept as `config.json.invalid.bak`. Everything here also lives in a plain JSON file managed by
 the OS (`platformdirs` — e.g. `~/.config/scanassistant/config.json` on
 Linux), for anyone who prefers editing it directly.

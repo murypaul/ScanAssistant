@@ -6,6 +6,7 @@ import unicodedata
 from collections.abc import Iterable, Set
 from dataclasses import dataclass
 
+from scanassistant.i18n import msg
 from scanassistant.project.inventory import MAX_NAME_LENGTH, validate_name
 
 from .errors import NameProblem
@@ -54,26 +55,34 @@ def check_name(
         try:
             validate_name(name, max_name_length=rules.max_name_length)
         except ValueError as exc:
-            problems.append(NameProblem("legacy_rules", str(exc)))
+            problems.append(NameProblem("legacy_rules", exc.args[0] if exc.args else str(exc)))
     if not name:
-        problems.append(NameProblem("empty", "Name must not be empty"))
+        problems.append(NameProblem("empty", msg("msg.name.empty")))
         return tuple(_dedupe(problems))
     bad = sorted({c for c in name if c in _FORBIDDEN or ord(c) < 32 or c == "\x7f"})
     if bad:
         shown = "".join(c if ord(c) >= 32 else f"\\x{ord(c):02x}" for c in bad)
-        problems.append(NameProblem("forbidden_character", f"Forbidden characters: {shown}"))
+        problems.append(
+            NameProblem(
+                "forbidden_character", msg("msg.naming.forbidden_characters", characters=shown)
+            )
+        )
     stem = name.split(".", 1)[0].rstrip(" ").upper()
     if stem in _RESERVED:
-        problems.append(NameProblem("reserved_name", f"Reserved name under Windows: {stem}"))
+        problems.append(NameProblem("reserved_name", msg("msg.naming.reserved_name", name=stem)))
     if name.endswith((".", " ")):
-        problems.append(NameProblem("trailing_dot_or_space", "Name must not end with . or space"))
+        problems.append(
+            NameProblem("trailing_dot_or_space", msg("msg.naming.trailing_dot_or_space"))
+        )
     size = len(name.encode("utf-8"))
     if size > rules.max_bytes:
         problems.append(
-            NameProblem("too_long", f"Name is {size} bytes in UTF-8 (maximum {rules.max_bytes})")
+            NameProblem(
+                "too_long", msg("msg.naming.too_many_bytes", size=size, max=rules.max_bytes)
+            )
         )
     if fold_name(name) in existing_folded:
-        problems.append(NameProblem("duplicate", f"Name already used (case-insensitive): {name}"))
+        problems.append(NameProblem("duplicate", msg("msg.naming.duplicate", name=name)))
     return tuple(_dedupe(problems))
 
 

@@ -14,6 +14,7 @@ import sys
 import threading
 from enum import Enum
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QByteArray, Qt, QTimer
 from PySide6.QtGui import QAction, QActionGroup, QCloseEvent, QKeyEvent, QKeySequence
@@ -26,10 +27,10 @@ from PySide6.QtWidgets import (
     QLabel,
     QMainWindow,
     QMenu,
+    QMenuBar,
     QMessageBox,
     QPushButton,
     QStackedWidget,
-    QTextEdit,
     QVBoxLayout,
     QWidget,
 )
@@ -43,12 +44,16 @@ from scanassistant.core.export_runner import MasterExportRunner
 from scanassistant.core.fs import RealFileSystem
 from scanassistant.core.positive_finalize_runner import PositiveFinalizeRunner
 from scanassistant.core.queue import PooledExportExecutor, ThreadedExportExecutor
+from scanassistant.core.recenter import RecenterRefused, check_can_recenter
 from scanassistant.core.session import CaptureSession
+from scanassistant.gui.campaign_copy_worker import copies_running, stop_running_copies
 from scanassistant.gui.dialogs.preferences import PreferencesDialog
 from scanassistant.gui.errors import format_business_error, format_critical
-from scanassistant.gui.postprocessing import PostProcessingScreen, StepSettings, default_registry
+from scanassistant.gui.exclusions import Activity, Request, reason_key, refused_by
+from scanassistant.gui.screens.campaign_copy import CampaignCopyScreen
 from scanassistant.gui.screens.capture import CaptureScreen
 from scanassistant.gui.screens.capture_simple import SimpleCaptureScreen
+from scanassistant.gui.screens.check_frames import CheckFramesScreen
 from scanassistant.gui.screens.home import HomeScreen
 from scanassistant.gui.screens.positive_review import PositiveReviewScreen
 from scanassistant.gui.screens.project import ProjectScreen
@@ -56,18 +61,19 @@ from scanassistant.gui.screens.statistics import StatisticsScreen
 from scanassistant.gui.shortcuts import (
     CAPTURE,
     GLOBAL,
-    NAME_CONFLICT,
     merge_with_defaults,
 )
+from scanassistant.gui.shortcuts_window import ShortcutsWindow, shortcut_columns
 from scanassistant.gui.theme import apply_theme
 from scanassistant.gui.update_worker import UpdateApplyWorker, UpdateCheckWorker
 from scanassistant.gui.widgets.export_queue_panel import ExportQueuePanel
+from scanassistant.gui.widgets.hint_menu import HintMenu, text_with_hint
 from scanassistant.gui.widgets.history_panel import HistoryPanel
-from scanassistant.gui.widgets.pin_checkbox import make_pin_checkbox
 from scanassistant.gui.wizard.new_campaign import NewCampaignWizard
-from scanassistant.i18n import t
+from scanassistant.i18n import check_frames_refusal, localized, t
 from scanassistant.imaging.decoders import default_decoder
 from scanassistant.journal.journal import Journal
+from scanassistant.journal.techlog import get_logger
 from scanassistant.metadata.writer import ExifToolMetadataWriter
 from scanassistant.metadata.writer import is_available as is_exiftool_available
 from scanassistant.project.campaign import MODE_MASTER, MODE_SIMPLE, Campaign, open_campaign
@@ -78,73 +84,12 @@ from scanassistant.project.lock import ProjectLock, acquire_lock, log_foreign_lo
 from scanassistant.updater import UpdateApplyResult, UpdateCheckResult, list_local_changes
 from scanassistant.watcher.monitor import FolderMonitor
 
+if TYPE_CHECKING:
+    from scanassistant.gui.postprocessing import PostProcessingScreen
 
-def _build_shortcuts_text(shortcuts: dict[str, dict[str, str]]) -> str:
-    g, c, nc = (
-        shortcuts[GLOBAL],
-        shortcuts[CAPTURE],
-        shortcuts[NAME_CONFLICT],
-    )
-    lines = [
-        "Global:",
-        f"  {g['new_campaign']}  New campaign (outside capture)",
-        f"  {g['open_campaign']}  Open a campaign (outside capture)",
-        f"  {g['quit']}  Quit",
-        f"  {g['search_csv']}  Search in the CSV viewer",
-        f"  {g['start_capture']}  Start capture (preparation)",
-        f"  {g['fullscreen']}  Full screen",
-        f"  {g['shortcuts_help']}  This help",
-        "",
-        "Capture mode:",
-        f"  {c['finalize']}  Finalize the current image",
-        f"  {c['reject']}  Reject the current image",
-        f"  {c['rotate']}  Rotate 90° (Shift+{c['rotate']}: the other way)",
-        f"  {c['go_to_name']}  Go to name",
-        f"  {c['rename_current']}  Rename current image (simple capture mode only —"
-        " full mode: Capture menu)",
-        f"  {c['recompute_frame']}  Recompute frame",
-        f"  {c['master_preview']}  Master preview",
-        f"  {c['cycle_preview']}  Cycle preview (negative / master,"
-        f" Shift+{c['cycle_preview']}: the other way)",
-        f"  {c['trigger_capture']}  Trigger the camera remotely (tethered camera only)",
-        f"  {c['pause_resume']}  Pause / Resume",
-        f"  {c['toggle_live_view']}  Toggle live view (tethered camera only)",
-        f"  {c['toggle_live_view_panel']}  Show/hide the live view panel"
-        " (tethered camera only — also View menu)",
-        f"  {c['pick_white_balance']}  Pick white balance from a neutral point in the preview"
-        " (applies to the rest of the session)",
-        f"  {c['stop_capture']}  Stop capture",
-        f"  {c['focus_idno']}  Focus the idno field (idno campaigns only)",
-        *(
-            [f"  {c['mark_chart']}  Mark the next photo as a colour chart (idno campaigns only)"]
-            if c["mark_chart"]
-            else []
-        ),
-        *(
-            [f"  {c['toggle_center_cross']}  Show/hide the live view centering symbol"]
-            if c["toggle_center_cross"]
-            else []
-        ),
-        "",
-        "Crop, always available in capture mode:",
-        "  Arrows  Move the frame (Shift: x10)",
-        "  +/-  Resize (Shift: larger step)",
-        "  Ctrl+Arrows  Rotate (Shift: x10)",
-        f"  {c['toggle_guides']}  Toggle rule-of-thirds guides",
-        "  Drag the frame's border or interior with the mouse to resize or move it",
-        "",
-        "Post-processing, Image step:",
-        "  F  Fit the image   1  100 %   Wheel  Zoom   Drag  Pan",
-        f"  {c['rotate']}  Rotate 90° (Shift+{c['rotate']}: the other way)",
-        "  Ctrl+Arrows  Straighten (Shift: x10)",
-        f"  {c['toggle_guides']}  Cycle the crop grid (none, 5 x 5, 10 x 10)",
-        "  Right-drag  Straighten along a line   Ctrl+S  Save   Esc  Cancel",
-        "",
-        "Name conflict:",
-        f"  {nc['option_1']} / {nc['option_2']} / {nc['option_3']}  Pick an option",
-        "  Tab  Move between fields",
-    ]
-    return "\n".join(lines)
+
+# A cancelled copy stops within one chunk; the bound only covers a stalled disk.
+_COPY_STOP_TIMEOUT_MS = 10000
 
 
 class _ShutdownPanel(QWidget):
@@ -189,8 +134,7 @@ class MainWindow(QMainWindow):
         self._lock: ProjectLock | None = None
         self._lock_was_stale = False
         self._journal: Journal | None = None
-        self._shortcuts_window: QWidget | None = None
-        self._shortcuts_text_edit: QTextEdit | None = None
+        self._shortcuts_window: ShortcutsWindow | None = None
         self._update_check_worker: UpdateCheckWorker | None = None
         self._update_apply_worker: UpdateApplyWorker | None = None
         self._shutdown_panel: QWidget | None = None
@@ -202,6 +146,8 @@ class MainWindow(QMainWindow):
         # `capture_screen.session`, the only session either of them used to
         # know about.
         self._shutdown_offline_session: CaptureSession | None = None
+        self._shutdown_frames = False  # the panel waits for corrected frames' files
+        self._shutdown_recentering = False  # ... or for the recentering's image under way
         # `_build_offline_session`'s own cache: it now spins up a real
         # background thread pool (`positive_finalize_executor`), so it must
         # not be rebuilt from scratch on every Statistics/Positive review
@@ -218,6 +164,10 @@ class MainWindow(QMainWindow):
         # `_set_capture_docks_available(False)` call to actually run instead
         # of no-op'ing as "already false"
         self._app_mode = AppMode.CAPTURE
+        # Both stay None unless `ui.show_postprocessing` is set: nothing of the
+        # mode then exists on screen or in memory.
+        self.postprocessing_screen: PostProcessingScreen | None = None
+        self.mode_menu: QMenu | None = None
         # Mode Post-processing : ce qu'il faut remettre au retour en Capture.
         self._screen_before_postprocessing: QWidget | None = None
         self._docks_available_before_postprocessing = False
@@ -259,6 +209,7 @@ class MainWindow(QMainWindow):
             shortcuts=self._shortcuts,
             camera_config=context.config.camera,
             persist_camera_config=lambda: save_config(context.config),
+            camera_trace=context.camera_trace,
             positive_finalize_workers=context.config.processing.positive_finalize_workers,
             highlight_clip_pct=context.config.thresholds.highlight_clip_pct,
         )
@@ -267,6 +218,8 @@ class MainWindow(QMainWindow):
             shortcuts=self._shortcuts,
             camera_config=context.config.camera,
             persist_camera_config=lambda: save_config(context.config),
+            camera_trace=context.camera_trace,
+            camera_active=False,  # takes the camera when a `simple` capture starts
             highlight_clip_pct=context.config.thresholds.highlight_clip_pct,
         )
         for screen in (self._full_capture_screen, self._simple_capture_screen):
@@ -276,31 +229,25 @@ class MainWindow(QMainWindow):
         self.capture_screen = self._full_capture_screen
 
         self.statistics_screen = StatisticsScreen()
+        self.campaign_copy_screen = CampaignCopyScreen()
+        self.campaign_copy_screen.settings_changed.connect(self._save_copy_choices)
         self.positive_review_screen = PositiveReviewScreen()
         self.positive_review_screen.closed.connect(self._show_project)
+        self.check_frames_screen = CheckFramesScreen(self._shortcuts)
+        self.check_frames_screen.closed.connect(self._show_project)
+        self.statistics_screen.busy_reason = self._refusal
+        self.check_frames_screen.write_refusal = lambda: self._refusal(Request.FRAME_WRITE)
 
         self._stack = QStackedWidget()
+        self._stack.currentChanged.connect(self._trace_screen)
         self._stack.addWidget(self.home_screen)
         self._stack.addWidget(self.project_screen)
         self._stack.addWidget(self._full_capture_screen)
         self._stack.addWidget(self._simple_capture_screen)
         self._stack.addWidget(self.positive_review_screen)
-        self.postprocessing_screen = PostProcessingScreen(
-            default_registry(
-                StepSettings(
-                    rotate_key=self._shortcuts[CAPTURE]["rotate"],
-                    guides_key=self._shortcuts[CAPTURE]["toggle_guides"],
-                    equal_margins=context.config.ui.equal_margins,
-                    on_equal_margins=self._set_equal_margins,
-                    views_folder=context.config.ui.stitching_views_folder,
-                    on_views_folder=self._set_views_folder,
-                )
-            )
-        )
-        self.postprocessing_screen.status_message.connect(
-            lambda text: self.statusBar().showMessage(text, 10000)
-        )
-        self._stack.addWidget(self.postprocessing_screen)
+        self._stack.addWidget(self.check_frames_screen)
+        if self._postprocessing_enabled():
+            self._build_postprocessing_screen()
         self.setCentralWidget(self._stack)
 
         # `setVisible(False)`, not the `QDockWidget` default of visible: a
@@ -337,7 +284,8 @@ class MainWindow(QMainWindow):
         self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.history_dock)
 
         self._build_menus()
-        self._build_status_bar()
+        if self.postprocessing_screen is not None:
+            self._build_status_bar()
         self._restore_dock_layout()
         self._show_home()
         self._reopen_last_project_if_enabled()
@@ -351,7 +299,7 @@ class MainWindow(QMainWindow):
         menu_bar = self.menuBar()
 
         g = self._shortcuts[GLOBAL]
-        self.file_menu = menu_bar.addMenu(t("menu.file"))
+        self.file_menu = self._add_menu(menu_bar, t("menu.file"))
         self.action_new_campaign = self._add_action(
             self.file_menu, t("menu.file_new"), g["new_campaign"], self._on_new_campaign
         )
@@ -369,11 +317,11 @@ class MainWindow(QMainWindow):
             self.file_menu, t("menu.file_quit"), g["quit"], self.close
         )
 
-        self.project_menu = menu_bar.addMenu(t("menu.project"))
+        self.project_menu = self._add_menu(menu_bar, t("menu.project"))
         self.action_campaign_settings = self._add_action(
             self.project_menu, t("menu.project_settings"), None, self._on_campaign_settings
         )
-        csv_menu = self.project_menu.addMenu(t("menu.project_csv"))
+        csv_menu = self._add_menu(self.project_menu, t("menu.project_csv"))
         self.action_search_csv = self._add_action(
             csv_menu,
             t("menu.project_csv_view"),
@@ -387,11 +335,20 @@ class MainWindow(QMainWindow):
         self.action_statistics = self._add_action(
             self.project_menu, t("menu.project_statistics"), None, self._on_open_statistics
         )
+        self.action_check_frames = self._add_action(
+            self.project_menu,
+            t("menu.project_check_frames"),
+            None,
+            self._on_open_check_frames,
+        )
         self.action_positive_review = self._add_action(
             self.project_menu,
             t("menu.project_positive_review"),
             None,
             self._on_open_positive_review,
+        )
+        self.action_copy_campaign = self._add_action(
+            self.project_menu, t("menu.project_copy"), None, self._on_copy_campaign
         )
         self._add_action(
             self.project_menu,
@@ -407,8 +364,9 @@ class MainWindow(QMainWindow):
         # Only "Start capture" carries a shortcut here (preparation context):
         # the others reuse CAPTURE-context gestures (Esc/Space/Return/R/G),
         # already handled in a single place, `CaptureScreen.keyPressEvent` —
-        # giving them a menu shortcut too would double-trigger them.
-        self.capture_menu = menu_bar.addMenu(t("menu.capture"))
+        # giving them a menu shortcut too would double-trigger them. Their key is
+        # only shown, as text (`_apply_menu_hints`).
+        self.capture_menu = self._add_menu(menu_bar, t("menu.capture"))
         self.action_start_capture = self._add_action(
             self.capture_menu, t("menu.capture_start"), g["start_capture"], self._on_start_capture
         )
@@ -458,7 +416,7 @@ class MainWindow(QMainWindow):
         # As with the Capture menu above, no shortcut is attached here:
         # C/V/T are already handled by `CaptureScreen.keyPressEvent`, a
         # `QAction.setShortcut` would double-trigger on every keypress.
-        self.processing_menu = menu_bar.addMenu(t("menu.processing"))
+        self.processing_menu = self._add_menu(menu_bar, t("menu.processing"))
         self.action_recompute_frame = self._add_action(
             self.processing_menu, t("menu.processing_recompute_frame"), None, None
         )
@@ -490,7 +448,7 @@ class MainWindow(QMainWindow):
             self._on_check_exiftool,
         )
 
-        self.view_menu = menu_bar.addMenu(t("menu.view"))
+        self.view_menu = self._add_menu(menu_bar, t("menu.view"))
         self.action_fullscreen = self._add_action(
             self.view_menu, t("menu.view_fullscreen"), g["fullscreen"], self._toggle_fullscreen
         )
@@ -533,6 +491,59 @@ class MainWindow(QMainWindow):
         )
         self.action_live_view_panel.setEnabled(False)
 
+        if self.postprocessing_screen is not None:
+            self._build_mode_menu(menu_bar)
+
+        self.help_menu = self._add_menu(menu_bar, t("menu.help"))
+        self.action_shortcuts_help = self._add_action(
+            self.help_menu, t("menu.help_shortcuts"), g["shortcuts_help"], self._show_shortcuts
+        )
+        self.action_check_updates = self._add_action(
+            self.help_menu, t("menu.help_check_updates"), None, self._check_for_updates
+        )
+        self._add_action(self.help_menu, t("menu.help_about"), None, self._show_about)
+        self._apply_menu_hints()
+
+    def _add_menu(self, parent: QMenuBar | QMenu, title: str) -> QMenu:
+        menu = HintMenu(title, self)
+        parent.addMenu(menu)
+        return menu
+
+    def _apply_menu_hints(self) -> None:
+        """Shows, on the entries whose key is handled by the capture screen, the key
+        that acts in the campaign's capture mode. Nothing is bound here."""
+        capture = self._shortcuts[CAPTURE]
+        campaign = self.project_screen.campaign
+        simple = campaign is not None and campaign.mode == MODE_SIMPLE
+        by_idno = campaign is not None and campaign.naming.source == "idno"
+        # Simple mode renames on a key and has no processing; full mode the reverse.
+        entries = (
+            (self.action_stop_capture, "menu.capture_stop", "stop_capture", True),
+            (self.action_pause_resume, "menu.capture_pause_resume", "pause_resume", True),
+            (self.action_finalize, "menu.capture_finalize", "finalize", True),
+            (self.action_reject, "menu.capture_reject", "reject", True),
+            (self.action_rename, "menu.capture_rename", "rename_current", simple),
+            (self.action_go_to_name, "menu.capture_go_to_name", "go_to_name", not by_idno),
+            (self.action_mark_chart, "menu.capture_mark_chart", "mark_chart", by_idno),
+            (
+                self.action_recompute_frame,
+                "menu.processing_recompute_frame",
+                "recompute_frame",
+                not simple,
+            ),
+            (self.action_rotate_image, "menu.processing_rotate", "rotate", not simple),
+            (
+                self.action_master_preview,
+                "menu.processing_master_preview",
+                "master_preview",
+                not simple,
+            ),
+            (self.action_live_view_panel, "menu.view_live_view", "toggle_live_view_panel", True),
+        )
+        for action, label, name, acts in entries:
+            action.setText(text_with_hint(t(label), capture[name] if acts else ""))
+
+    def _build_mode_menu(self, menu_bar: QMenuBar) -> None:
         # No shortcut: the capture gestures stay the only keyboard bindings.
         self.mode_menu = menu_bar.addMenu(t("menu.mode"))
         mode_group = QActionGroup(self)
@@ -544,15 +555,6 @@ class MainWindow(QMainWindow):
             mode_group, t("menu.mode_postprocessing"), AppMode.POSTPROCESSING
         )
         self.action_mode_capture.setChecked(True)
-
-        self.help_menu = menu_bar.addMenu(t("menu.help"))
-        self.action_shortcuts_help = self._add_action(
-            self.help_menu, t("menu.help_shortcuts"), g["shortcuts_help"], self._show_shortcuts
-        )
-        self.action_check_updates = self._add_action(
-            self.help_menu, t("menu.help_check_updates"), None, self._check_for_updates
-        )
-        self._add_action(self.help_menu, t("menu.help_about"), None, self._show_about)
 
     def _add_mode_action(self, group: QActionGroup, label: str, mode: AppMode) -> QAction:
         action = self.mode_menu.addAction(label)
@@ -604,9 +606,12 @@ class MainWindow(QMainWindow):
         self._stack.setCurrentWidget(self.project_screen)
         self.project_screen.set_naming_locked(False)
         self.project_menu.setEnabled(True)
+        self._refresh_shortcuts_window()  # the open campaign may have changed
+        self._apply_menu_hints()
         # A `master` campaign has no positive to review.
         campaign = self.project_screen.campaign
         self.action_positive_review.setEnabled(campaign is None or campaign.mode != MODE_MASTER)
+        self.action_check_frames.setEnabled(campaign is not None and campaign.mode == MODE_MASTER)
         self.action_start_capture.setEnabled(True)
         self.action_check_updates.setEnabled(True)
         self.action_preferences.setEnabled(True)
@@ -634,6 +639,14 @@ class MainWindow(QMainWindow):
         self.action_preferences.setEnabled(False)
         self._set_capture_docks_available(False)
         self.positive_review_screen.setFocus()
+
+    def _show_check_frames(self) -> None:
+        self._stack.setCurrentWidget(self.check_frames_screen)
+        self.project_menu.setEnabled(False)
+        self.action_start_capture.setEnabled(False)
+        self.action_check_updates.setEnabled(False)
+        self.action_preferences.setEnabled(False)
+        self._set_capture_docks_available(False)
 
     def _set_capture_docks_available(self, available: bool) -> None:
         """Export queue / Session history / Positive settings only belong on
@@ -672,6 +685,34 @@ class MainWindow(QMainWindow):
             action.setEnabled(available)
 
     # --- application modes (Capture / Post-processing) -------------------------
+
+    def _postprocessing_enabled(self) -> bool:
+        return self.context.config.ui.show_postprocessing is True
+
+    def _build_postprocessing_screen(self) -> None:
+        # Imported here: the stitching modules are not loaded while the mode is hidden.
+        from scanassistant.gui.postprocessing import (
+            PostProcessingScreen,
+            StepSettings,
+            default_registry,
+        )
+
+        self.postprocessing_screen = PostProcessingScreen(
+            default_registry(
+                StepSettings(
+                    rotate_key=self._shortcuts[CAPTURE]["rotate"],
+                    guides_key=self._shortcuts[CAPTURE]["toggle_guides"],
+                    equal_margins=self.context.config.ui.equal_margins,
+                    on_equal_margins=self._set_equal_margins,
+                    views_folder=self.context.config.ui.stitching_views_folder,
+                    on_views_folder=self._set_views_folder,
+                )
+            )
+        )
+        self.postprocessing_screen.status_message.connect(
+            lambda text: self.statusBar().showMessage(text, 10000)
+        )
+        self._stack.addWidget(self.postprocessing_screen)
 
     def _on_mode_chosen(self, mode: AppMode) -> None:
         if mode is self._app_mode:
@@ -784,8 +825,9 @@ class MainWindow(QMainWindow):
         self.action_shortcuts_help.setShortcut(QKeySequence(g["shortcuts_help"]))
         self.action_fullscreen.setShortcut(QKeySequence(g["fullscreen"]))
         self.capture_screen.set_shortcuts(self._shortcuts)
-        if self._shortcuts_window is not None:
-            self._refresh_shortcuts_text()
+        self.check_frames_screen.set_shortcuts(self._shortcuts)
+        self._apply_menu_hints()
+        self._refresh_shortcuts_window()
 
     # --- campaign creation / opening --------------------------------------------
 
@@ -800,13 +842,26 @@ class MainWindow(QMainWindow):
         if path:
             self._open_project(Path(path))
 
+    def _trace_screen(self, _index: int) -> None:
+        screen = self._stack.currentWidget()
+        self.context.camera_trace.action(f"screen opened {type(screen).__name__}")
+
     def _open_project(self, root: Path) -> None:
+        # Opening another campaign releases the lock of this one.
+        if reason := self._refusal(Request.OPEN_PROJECT):
+            QMessageBox.warning(self, t("home.open_failed_title"), reason)
+            return
         if self.capture_screen.session is not None:
             # Switching projects (new/open/recent) while a capture is
             # running would otherwise leave the old campaign's watcher and
             # export queue running in the background against a project
             # whose lock is about to be released below.
             self.capture_screen.stop_capture()
+        # Files of corrected frames are written under the current campaign's lock.
+        self.check_frames_screen.flush()
+        if reason := self._refusal(Request.OPEN_PROJECT):
+            QMessageBox.warning(self, t("home.open_failed_title"), reason)
+            return
 
         try:
             opened = open_campaign(root)
@@ -822,6 +877,7 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, t("home.open_failed_title"), format_business_error(exc))
             return
 
+        self.statistics_screen.close()  # its session is the campaign left behind
         self._release_lock()
         self._lock = lock
         self._lock_was_stale = lock.was_stale  # consumed once by `_on_start_capture`
@@ -866,6 +922,37 @@ class MainWindow(QMainWindow):
         if path:
             self.project_screen.export_csv(Path(path))
 
+    # --- verified campaign copy --------------------------------------------------
+
+    def _on_copy_campaign(self) -> None:
+        paths = self.project_screen.paths
+        if paths is None or self.capture_screen.session is not None:
+            return
+        choices = self.context.config.campaign_copy
+        screen = self.campaign_copy_screen
+        screen.load(
+            paths.root,
+            self.project_screen.journal,
+            choices.destination,
+            choices.groups,
+            self._copy_blocked_reason,
+        )
+        screen.show()
+        screen.raise_()
+        screen.activateWindow()
+
+    def _copy_blocked_reason(self) -> str | None:
+        return self._refusal(Request.COPY) or None
+
+    def _save_copy_choices(self, destination: str, groups: list[str]) -> None:
+        self.context.config.campaign_copy.destination = destination
+        self.context.config.campaign_copy.groups = list(groups)
+        try:
+            save_config(self.context.config)
+        except (OSError, ValueError):
+            # Only the next proposal is lost: the copy goes ahead.
+            get_logger().exception("copy choices not saved")
+
     # --- statistics and completeness --------------------------------------------
 
     def _on_open_statistics(self) -> None:
@@ -882,6 +969,67 @@ class MainWindow(QMainWindow):
         self.statistics_screen.raise_()
         self.statistics_screen.activateWindow()
 
+    # --- check frames (master) ------------------------------------------------
+
+    def _activities(self) -> set[Activity]:
+        """What is going on with the open campaign's files (`gui.exclusions`)."""
+        screen = self._stack.currentWidget()
+        offline = self._offline_session
+        if offline is not None and len(offline.export_queue):
+            offline.collect_export_progress()
+        ongoing = {
+            Activity.CAPTURE: self.capture_screen.session is not None,
+            Activity.RECENTERING: self.statistics_screen.is_recentering(),
+            Activity.FRAME_WRITING: self.check_frames_screen.is_regenerating(),
+            Activity.FRAME_CHECK: screen is self.check_frames_screen,
+            Activity.COPY: self.campaign_copy_screen.is_copying(),
+            # A queue held by a critical fault writes nothing: it must not hold
+            # the operator (it stays in state.json and resumes with the capture).
+            Activity.REGENERATION: offline is not None
+            and len(offline.export_queue) > 0
+            and not offline.exports_suspended,
+            Activity.POSITIVE_REVIEW: screen is self.positive_review_screen,
+        }
+        return {activity for activity, on in ongoing.items() if on}
+
+    def _refusal(self, request: Request) -> str:
+        """Why `request` may not start now, `""` when it may."""
+        activity = refused_by(request, self._activities())
+        return "" if activity is None else t(reason_key(request, activity))
+
+    def _on_open_check_frames(self) -> None:
+        session = self.capture_screen.session or self._build_offline_session()
+        if session is None:
+            return
+        if reason := self._refusal(Request.CHECK_FRAMES):
+            QMessageBox.warning(self, t("check_frames.title"), reason)
+            return
+        reason = ""
+        if not self.check_frames_screen.is_regenerating():
+            session.collect_export_progress()
+            try:
+                check_can_recenter(session)
+            except RecenterRefused as exc:
+                reason = exc.reason
+        if reason:
+            QMessageBox.warning(self, t("check_frames.title"), check_frames_refusal(reason))
+            return
+        # Its own runner: files are redone on a thread the export queue does not know.
+        runner = MasterExportRunner(
+            decoder=default_decoder(),
+            campaign=session.campaign,
+            paths=session.paths,
+            metadata_writer=ExifToolMetadataWriter(executable=self.context.config.paths.exiftool),
+            journal=session.journal,
+        )
+        try:
+            self.check_frames_screen.load(session, runner, default_decoder())
+        except Exception as exc:
+            get_logger().exception("opening the frame check failed")
+            QMessageBox.warning(self, t("check_frames.title"), localized(exc))
+            return
+        self._show_check_frames()
+
     # --- positive crop review -----------------------------------------------
 
     def _on_open_positive_review(self) -> None:
@@ -893,6 +1041,9 @@ class MainWindow(QMainWindow):
             QMessageBox.information(
                 self, t("positive_review.title"), t("positive_review.unavailable")
             )
+            return
+        if reason := self._refusal(Request.POSITIVE_REVIEW):
+            QMessageBox.warning(self, t("positive_review.title"), reason)
             return
         self.positive_review_screen.load(session)
         self._show_positive_review()
@@ -1072,7 +1223,7 @@ class MainWindow(QMainWindow):
         try:
             inventory.go_to_name(name)
         except ValueError as exc:
-            QMessageBox.warning(self, t("project.invalid_setting_title"), str(exc))
+            QMessageBox.warning(self, t("project.invalid_setting_title"), localized(exc))
             return
         state.csv_cursor = inventory.cursor
         journal.log(
@@ -1092,6 +1243,9 @@ class MainWindow(QMainWindow):
         session = self.capture_screen.session or self._build_offline_session()
         if session is None:
             return
+        if reason := self._refusal(Request.REDO):
+            QMessageBox.warning(self, t("project.redo_image_title"), reason)
+            return
         try:
             events = session.redo_image(name)
         except IllegalTransitionError:
@@ -1100,7 +1254,7 @@ class MainWindow(QMainWindow):
             )
             return
         except ValueError as exc:
-            QMessageBox.warning(self, t("project.invalid_setting_title"), str(exc))
+            QMessageBox.warning(self, t("project.invalid_setting_title"), localized(exc))
             return
         for event in events:
             if isinstance(event, CriticalError):
@@ -1130,6 +1284,10 @@ class MainWindow(QMainWindow):
     )
 
     def _on_start_capture(self) -> None:
+        # Same path as the other entry conditions: no capture is running yet.
+        if reason := self._refusal(Request.CAPTURE):
+            QMessageBox.warning(self, t("capture.cannot_start_title"), reason)
+            return
         campaign = self.project_screen.campaign
         state = self.project_screen.state
         inventory = self.project_screen.inventory
@@ -1154,6 +1312,10 @@ class MainWindow(QMainWindow):
             if campaign.mode == MODE_SIMPLE
             else self._full_capture_screen  # `master` uses the full screen too
         )
+        for screen in (self._full_capture_screen, self._simple_capture_screen):
+            if screen is not self.capture_screen:
+                screen.set_camera_active(False)
+        self.capture_screen.set_camera_active(True)
         self.capture_screen.start(
             campaign=campaign,
             state=state,
@@ -1200,6 +1362,7 @@ class MainWindow(QMainWindow):
 
     def _wire_capture_actions(self) -> None:
         self.action_start_capture.setEnabled(False)
+        self.action_copy_campaign.setEnabled(False)
         for action_name, slot in zip(
             self._CAPTURE_ACTION_SLOTS,
             (
@@ -1255,6 +1418,7 @@ class MainWindow(QMainWindow):
             action.triggered.connect(slot)
 
     def _unwire_capture_actions(self) -> None:
+        self.action_copy_campaign.setEnabled(True)
         for action_name, slot in zip(
             self._CAPTURE_ACTION_SLOTS,
             (
@@ -1352,28 +1516,27 @@ class MainWindow(QMainWindow):
     # --- help ----------------------------------------------------------------
 
     def _show_shortcuts(self) -> None:
-        # No parent: a `QWidget(self)` would be embedded as a *child* of the
-        # main window (no title bar, not closable/movable) rather than
-        # becoming its own top-level window — same fix as `StatisticsScreen`.
+        # No parent: it is its own top-level window, not a child of the main one.
         if self._shortcuts_window is None:
-            window = QWidget()
-            window.setWindowTitle(t("menu.help_shortcuts"))
-            window.resize(520, 360)
-            text_edit = QTextEdit(window)
-            text_edit.setReadOnly(True)
-            layout = QVBoxLayout(window)
-            layout.addWidget(make_pin_checkbox(window))
-            layout.addWidget(text_edit)
-            self._shortcuts_window = window
-            self._shortcuts_text_edit = text_edit
-            self._refresh_shortcuts_text()
+            self._shortcuts_window = ShortcutsWindow()
+        self._refresh_shortcuts_window()
         self._shortcuts_window.show()
         self._shortcuts_window.raise_()
         self._shortcuts_window.activateWindow()
 
-    def _refresh_shortcuts_text(self) -> None:
-        if self._shortcuts_text_edit is not None:
-            self._shortcuts_text_edit.setPlainText(_build_shortcuts_text(self._shortcuts))
+    def _refresh_shortcuts_window(self) -> None:
+        if self._shortcuts_window is None:
+            return
+        campaign = self.project_screen.campaign
+        self._shortcuts_window.show_columns(
+            shortcut_columns(
+                self._shortcuts,
+                mode=campaign.mode if campaign is not None else "",
+                by_idno=campaign.naming.source == "idno" if campaign is not None else None,
+                camera=self.context.config.camera.enabled,
+                stitching=self.postprocessing_screen is not None,
+            )
+        )
 
     def _show_about(self) -> None:
         QMessageBox.about(self, t("menu.help_about"), t("app.version_line", version=__version__))
@@ -1458,7 +1621,7 @@ class MainWindow(QMainWindow):
             shown = changed_files[:10]
             listing = "\n".join(f"  {name}" for name in shown)
             if len(changed_files) > len(shown):
-                listing += f"\n  … and {len(changed_files) - len(shown)} more"
+                listing += "\n" + t("update.more_files", count=len(changed_files) - len(shown))
             answer = QMessageBox.warning(
                 self,
                 t("update.check_title"),
@@ -1474,6 +1637,14 @@ class MainWindow(QMainWindow):
             self, t("update.check_title"), t("update.apply_failed", error=result.error)
         )
 
+    def wait_for_update_workers(self) -> None:
+        """Attend les fils de mise à jour avant la fin de l'application, sans les
+        interrompre : détruire un fil actif fait abandonner Qt, et chaque commande
+        `git` ou `pip` qu'ils lancent a sa propre limite de temps."""
+        for worker in (self._update_check_worker, self._update_apply_worker):
+            if worker is not None:
+                worker.wait()
+
     # --- clean shutdown (processing.drain_on_exit) -----------------------------
 
     def closeEvent(self, event: QCloseEvent) -> None:
@@ -1484,12 +1655,50 @@ class MainWindow(QMainWindow):
             event.ignore()
             return
 
-        self.postprocessing_screen.shutdown()
+        if self.campaign_copy_screen.is_copying():
+            answer = QMessageBox.question(self, t("copy.title"), t("copy.quit_question"))
+            if answer != QMessageBox.StandardButton.Yes:
+                event.ignore()
+                return
+        stop_running_copies(_COPY_STOP_TIMEOUT_MS)
+        if copies_running():
+            # Stuck on a slow disk: destroying a running thread would abort the process.
+            QMessageBox.warning(self, t("copy.title"), t("copy.still_stopping"))
+            event.ignore()
+            return
+        self.campaign_copy_screen.close()
+        # A window of its own: left open it would go on writing once the lock is gone.
+        self.statistics_screen.close()
 
-        # Docks masqués en Post-processing : les remettre avant d'enregistrer
-        # leur disposition.
-        self._leave_postprocessing()
+        # Only here: a refused close above leaves a running task alone.
+        if self.postprocessing_screen is not None:
+            self.postprocessing_screen.shutdown()
+            # Docks hidden in Post-processing: put back before their layout is saved.
+            self._leave_postprocessing()
         self._save_dock_layout()
+
+        # A recentering writes on its own thread: it stops after the image under way,
+        # and the lock is kept until then.
+        if self.statistics_screen.is_recentering():
+            event.ignore()
+            self.statistics_screen.stop_recentering()
+            self._shutdown_recentering = True
+            self._show_shutdown_panel(0)
+            return
+
+        # Corrections exist nowhere but here until their files are redone: wait for
+        # them, whatever `drain_on_exit` says; the panel offers to give them up.
+        self.check_frames_screen.flush()
+        self.check_frames_screen.stop_loading()
+        if self.check_frames_screen.is_regenerating():
+            event.ignore()
+            self._shutdown_frames = True
+            self._show_shutdown_panel(self.check_frames_screen.pending_count())
+            return
+
+        # Qt closes no child widget with the window: a positive setting still
+        # waiting is saved here, before its export is counted below.
+        self.positive_review_screen.save_pending_before_quit()
 
         if self.capture_screen.session is None:
             if self._offline_session is None:
@@ -1534,9 +1743,13 @@ class MainWindow(QMainWindow):
         panel = _ShutdownPanel()
         panel.setWindowTitle(t("shutdown.title"))
         panel.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
-        label = QLabel(t("shutdown.pending", count=pending))
+        key = "shutdown.frames_pending" if self._shutdown_frames else "shutdown.pending"
+        if self._shutdown_recentering:
+            key = "shutdown.recentering"
+        label = QLabel(t(key, count=pending))
         button = QPushButton(t("shutdown.quit_without_waiting"))
         button.clicked.connect(self._force_quit_without_waiting)
+        button.setVisible(not self._shutdown_recentering)  # already stopping
         row = QHBoxLayout()
         row.addWidget(label, stretch=1)
         row.addWidget(button)
@@ -1553,6 +1766,18 @@ class MainWindow(QMainWindow):
         self._shutdown_timer = timer
 
     def _poll_shutdown(self) -> None:
+        if self._shutdown_recentering:
+            if not self.statistics_screen.is_recentering():
+                self._shutdown_recentering = False
+                self._finish_frames_shutdown()
+            return
+        if self._shutdown_frames:
+            if not self.check_frames_screen.is_regenerating():
+                self._finish_frames_shutdown()
+            else:
+                count = self.check_frames_screen.pending_count()
+                self._shutdown_label.setText(t("shutdown.frames_pending", count=count))
+            return
         if self._shutdown_offline_session is not None:
             self._shutdown_offline_session.collect_export_progress()
             pending = len(self._shutdown_offline_session.export_queue)
@@ -1564,7 +1789,24 @@ class MainWindow(QMainWindow):
         self._shutdown_label.setText(t("shutdown.pending", count=pending))
 
     def _force_quit_without_waiting(self) -> None:
+        if self._shutdown_recentering:
+            return
+        if self._shutdown_frames:
+            # The image under way is finished, so no file is left half done.
+            self.check_frames_screen.drop_pending()
+            return
         self._finish_shutdown(wait_for_exports=False)
+
+    def _finish_frames_shutdown(self) -> None:
+        """Files written: closes the panel and takes the normal way out."""
+        if self._shutdown_timer is not None:
+            self._shutdown_timer.stop()
+            self._shutdown_timer = None
+        if self._shutdown_panel is not None:
+            self._shutdown_panel.close()
+            self._shutdown_panel = None
+        self._shutdown_frames = False
+        self.close()
 
     def _finish_shutdown(self, *, wait_for_exports: bool) -> None:
         if self._shutdown_timer is not None:

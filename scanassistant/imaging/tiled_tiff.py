@@ -32,6 +32,8 @@ import cv2
 import numpy as np
 import tifffile
 
+from scanassistant.i18n import msg
+
 
 def level_sizes(
     width: int, height: int, tile: int, *, pyramid: bool = True
@@ -270,7 +272,7 @@ class TiledTiffReader:
         self._pages = pages
         if not all(p.is_tiled for p in pages):
             self._tf.close()
-            raise ValueError("TIFF is not tiled")
+            raise ValueError(msg("msg.stitch.not_tiled"))
         self.tile_size = (first.tilelength, first.tilewidth)
         self.channels = first.samplesperpixel
         self.dtype = first.dtype

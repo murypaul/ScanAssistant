@@ -8,6 +8,8 @@ outside of capture), not one of its main modes.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -26,10 +28,16 @@ from scanassistant.core.completeness import (
     check_completeness,
     regenerate_selection,
 )
+from scanassistant.core.recenter import RecenterReport, store_coin_margin
 from scanassistant.core.recovery import read_journal_entries
 from scanassistant.core.session import CaptureSession
+from scanassistant.gui.exclusions import Request
+from scanassistant.gui.recenter_worker import RecenterWorker
+from scanassistant.gui.widgets.decimal_input import DecimalSpinBox
 from scanassistant.gui.widgets.pin_checkbox import make_pin_checkbox
-from scanassistant.i18n import t
+from scanassistant.i18n import export_kind_label, localized, recenter_refusal, t
+from scanassistant.imaging.decoders import default_decoder
+from scanassistant.project.campaign import MODE_MASTER
 from scanassistant.project.inventory import STATUS_COLUMN
 
 _NAME_COLUMN = 1
@@ -39,6 +47,17 @@ _MISSING_COLUMN = 2
 # actually drained, so the list/status can reflect real progress instead
 # of refreshing once, instantly, against work that hasn't run yet.
 _REGEN_POLL_INTERVAL_MS = 500
+
+
+def _failed_names(report: RecenterReport, limit: int = 4) -> str:
+    """` (A, B, C; see the journal)` for the images that failed, empty when none."""
+    names = [o.name for o in report.outcomes if o.status == "failed"]
+    if not names:
+        return ""
+    shown = ", ".join(names[:limit])
+    if len(names) > limit:
+        shown += t("statistics.recenter_more", count=len(names) - limit)
+    return t("statistics.recenter_failed_list", names=shown)
 
 
 class StatisticsScreen(QWidget):
@@ -85,6 +104,32 @@ class StatisticsScreen(QWidget):
         actions_row.addWidget(self.regenerate_button)
         actions_row.addStretch(1)
 
+        # `master` only: recenter every frame on its coin, then regenerate the exports.
+        self._recenter_worker: RecenterWorker | None = None
+        self.recenter_margin_spin = DecimalSpinBox()
+        self.recenter_margin_spin.setRange(0.0, 50.0)
+        self.recenter_margin_spin.setDecimals(1)
+        self.recenter_margin_spin.setSingleStep(1.0)
+        self.recenter_button = QPushButton(t("statistics.recenter_button"))
+        self.recenter_button.clicked.connect(self._on_recenter)
+        self.recenter_cancel_button = QPushButton(t("statistics.recenter_cancel"))
+        self.recenter_cancel_button.clicked.connect(self._on_recenter_cancel)
+        self.recenter_cancel_button.setEnabled(False)
+        self.recenter_corrected_checkbox = QCheckBox(t("statistics.recenter_include_corrected"))
+        # Set by the main window: why a request may not start now, `""` when it may.
+        self.busy_reason: Callable[[Request], str] = lambda _request: ""
+        self._recenter_widgets = [
+            QLabel(t("statistics.recenter_margin")),
+            self.recenter_margin_spin,
+            self.recenter_corrected_checkbox,
+            self.recenter_button,
+            self.recenter_cancel_button,
+        ]
+        recenter_row = QHBoxLayout()
+        for widget in self._recenter_widgets:
+            recenter_row.addWidget(widget)
+        recenter_row.addStretch(1)
+
         self.gaps_table = QTableWidget()
         self.gaps_table.setColumnCount(3)
         self.gaps_table.setHorizontalHeaderLabels(
@@ -104,6 +149,7 @@ class StatisticsScreen(QWidget):
         layout.addWidget(self.explanation_label)
         layout.addLayout(counters_row)
         layout.addLayout(actions_row)
+        layout.addLayout(recenter_row)
         layout.addWidget(self.gaps_table, 1)
         layout.addWidget(self.status_label)
 
@@ -117,6 +163,11 @@ class StatisticsScreen(QWidget):
         self.check_button.setEnabled(True)
         self.regenerate_button.setEnabled(False)
         self.status_label.setText("")
+        master = session.campaign.mode == MODE_MASTER
+        for widget in self._recenter_widgets:
+            widget.setVisible(master)
+        self.recenter_margin_spin.setValue(session.campaign.master.coin_margin_pct)
+        self.recenter_corrected_checkbox.setChecked(False)
         self._refresh_counters()
 
     def _refresh_counters(self) -> None:
@@ -166,7 +217,9 @@ class StatisticsScreen(QWidget):
             self.gaps_table.setCellWidget(row, 0, checkbox)
             self.gaps_table.setItem(row, _NAME_COLUMN, QTableWidgetItem(gap.name))
             missing_text = (
-                t("statistics.raw_missing") if gap.raw_missing else ", ".join(gap.missing_kinds)
+                t("statistics.raw_missing")
+                if gap.raw_missing
+                else ", ".join(export_kind_label(k) for k in gap.missing_kinds)
             )
             self.gaps_table.setItem(row, _MISSING_COLUMN, QTableWidgetItem(missing_text))
 
@@ -180,6 +233,9 @@ class StatisticsScreen(QWidget):
             if not gap.raw_missing and self._is_row_checked(row)
         ]
         if not selected:
+            return
+        if reason := self.busy_reason(Request.REGENERATE):
+            self.status_label.setText(reason)
             return
         # `regenerate_selection` only *submits* to the background executor
         # (`_build_offline_session`) and returns immediately — the actual
@@ -227,6 +283,100 @@ class StatisticsScreen(QWidget):
         self.status_label.setText(
             t("statistics.regenerating", remaining=remaining, total=self._regen_total)
         )
+
+    # --- recentering (master) ----------------------------------------------------
+
+    def is_recentering(self) -> bool:
+        """True while a recentering runs: a capture must not start meanwhile."""
+        return self._recenter_worker is not None
+
+    def stop_recentering(self) -> None:
+        """Ends the run after the image under way (quitting)."""
+        self._on_recenter_cancel()
+
+    def _on_recenter(self) -> None:
+        session = self._session
+        if session is None or self._recenter_worker is not None:
+            return
+        if reason := self.busy_reason(Request.RECENTER):
+            self.status_label.setText(reason)
+            return
+        margin = self.recenter_margin_spin.value()
+        try:
+            store_coin_margin(session, margin)
+        except OSError as exc:
+            self.status_label.setText(t("statistics.recenter_failed", error=localized(exc)))
+            return
+        worker = RecenterWorker(
+            session,
+            default_decoder(),
+            margin,
+            recenter_corrected=self.recenter_corrected_checkbox.isChecked(),
+        )
+        worker.progressed.connect(self._on_recenter_progress)
+        worker.completed.connect(self._on_recenter_done)
+        worker.refused.connect(self._on_recenter_refused)
+        worker.failed.connect(self._on_recenter_failed)
+        worker.finished.connect(self._on_recenter_finished)
+        self._recenter_worker = worker
+        self._set_recenter_running(True)
+        self.status_label.setText(t("statistics.recenter_running", done=0, total="?", name=""))
+        worker.start()
+
+    def _set_recenter_running(self, running: bool) -> None:
+        self.recenter_button.setEnabled(not running)
+        self.recenter_margin_spin.setEnabled(not running)
+        self.recenter_corrected_checkbox.setEnabled(not running)
+        self.recenter_cancel_button.setEnabled(running)
+        self.check_button.setEnabled(not running)
+        self.regenerate_button.setEnabled(
+            not running and any(not g.raw_missing for g in self._gaps)
+        )
+
+    def _on_recenter_cancel(self) -> None:
+        if self._recenter_worker is not None:
+            self._recenter_worker.cancel()
+            self.recenter_cancel_button.setEnabled(False)
+
+    def _on_recenter_progress(self, done: int, total: int, name: str) -> None:
+        self.status_label.setText(
+            t("statistics.recenter_running", done=done, total=total, name=name)
+        )
+
+    def _on_recenter_done(self, report: RecenterReport) -> None:
+        if report.cancelled:
+            self.status_label.setText(
+                t(
+                    "statistics.recenter_cancelled",
+                    done=len(report.outcomes),
+                    total=report.total,
+                )
+            )
+        else:
+            self.status_label.setText(
+                t(
+                    "statistics.recenter_done",
+                    changed=report.count("recentered") + report.count("resized"),
+                    total=report.total,
+                    assemblies=report.assemblies,
+                    seconds=round(report.seconds),
+                    kept=report.count("kept"),
+                    corrected=report.count("corrected"),
+                    failed=report.count("failed"),
+                    names=_failed_names(report),
+                )
+            )
+
+    def _on_recenter_refused(self, reason: str) -> None:
+        self.status_label.setText(recenter_refusal(reason))
+
+    def _on_recenter_failed(self, error: str) -> None:
+        self.status_label.setText(t("statistics.recenter_failed", error=error))
+
+    def _on_recenter_finished(self) -> None:
+        self._recenter_worker = None
+        self._set_recenter_running(False)
+        self._refresh_counters()
 
     def _is_row_checked(self, row: int) -> bool:
         checkbox = self.gaps_table.cellWidget(row, 0)
