@@ -1,6 +1,6 @@
 """Production `ExportRunner`.
 
-Assembles `imaging.master`, `imaging.print_engine`, and `metadata.writer`
+Assembles `imaging.master`, `core.positive_render`, and `metadata.writer`
 behind the `core.queue.ExportRunner` interface, so `core.queue`/
 `core.session` never need to know about these modules. An expensive RAW
 development + geometry pass (~1-2 s) is cached across the three tasks
@@ -13,10 +13,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import numpy as np
-
 from scanassistant.core.assembly import AssemblyTask, run_assembly
 from scanassistant.core.metadata_step import MetadataOutcome, write_derivative_metadata
+from scanassistant.core.positive_render import render_positive_jpeg
 from scanassistant.core.queue import (
     ContentFrameOutcome,
     ExportContext,
@@ -25,13 +24,10 @@ from scanassistant.core.queue import (
     ExportTask,
 )
 from scanassistant.imaging import master as master_pipeline
-from scanassistant.imaging import print_engine
-from scanassistant.imaging.geometry import FrameGeometry, apply_geometry
-from scanassistant.imaging.jpeg_io import write_jpeg_positive
+from scanassistant.imaging.geometry import FrameGeometry
 from scanassistant.imaging.raw import RawDecoder
 from scanassistant.journal.journal import Journal
 from scanassistant.metadata.writer import MetadataWriter
-from scanassistant.project import positive_linear_cache
 from scanassistant.project.campaign import MODE_MASTER, Campaign
 from scanassistant.project.layout import CampaignPaths
 
@@ -187,122 +183,16 @@ class MasterExportRunner:
             return path, None
 
         if kind == "jpeg_positive":
-            positive_cfg = self._campaign.exports.jpeg_positive
-            path = self._paths.jpeg_positive_dir / f"{name}{positive_cfg.suffix}.jpg"
-            outcome = self._write_jpeg_positive_print_engine(name, path, master, context)
-            return path, outcome
+            rendered = render_positive_jpeg(
+                name,
+                context,
+                decoder=self._decoder,
+                campaign=self._campaign,
+                paths=self._paths,
+            )
+            return rendered.path, rendered.content_frame
 
         raise ValueError(f"unknown export kind: {kind!r}")
-
-    def _write_jpeg_positive_print_engine(
-        self, name: str, path: Path, master: master_pipeline.DevelopedMaster, context: ExportContext
-    ) -> ContentFrameOutcome:
-        """Density-domain render, own linear RAW development — never derived
-        from `master.pixels` (already gamma-encoded/sRGB, geometry only).
-        `master` is used solely for its already-computed output dimensions,
-        to express the content crop as an x/y/width/height/fraction shape —
-        the geometry step (crop/rotate/scale) depends only on `frame`/
-        `rotation_deg`/`size_mode`/`final_dimensions_px`, so
-        `master.pixels.shape` is a valid stand-in without a second geometry
-        pass.
-
-        Decoded here (not via `print_engine.render_print`, which would
-        hide the intermediate linear array) so this — the default
-        single-worker export path every capture goes through, not just a
-        campaign with a positive-finalize pool configured — also seeds
-        `positive_linear_cache` for the calibration screen, the same as
-        `core.positive_finalize_runner` already does."""
-        positive_cfg = self._campaign.exports.jpeg_positive
-        framing = self._campaign.framing
-        frame = FrameGeometry(
-            x=context.x,
-            y=context.y,
-            width=context.width,
-            height=context.height,
-            angle_deg=context.angle_deg,
-        )
-        overrides = print_engine.ManualPrintOverrides(
-            dmin=context.manual_print_dmin,
-            exposure_shift=context.manual_print_exposure_shift,
-            contrast=context.manual_print_contrast,
-            paper_black=context.manual_print_paper_black,
-            paper_soft_clip=context.manual_print_paper_soft_clip,
-            content_frame=context.manual_print_content_frame,
-            content_frame_angle_deg=context.manual_print_content_frame_angle_deg,
-        )
-        final_dimensions_px = _final_dimensions(framing.final_dimensions_px)
-        user_wb = self._campaign.imaging.white_balance
-        development = self._decoder.develop(context.raw_path, user_wb=user_wb, linear=True)
-        geometry = apply_geometry(
-            development.pixels,
-            frame,
-            rotation_deg=context.rotation_deg,
-            size_mode=framing.size_mode,
-            final_dimensions_px=final_dimensions_px,
-        )
-        linear = geometry.pixels.astype(np.float64) / 65535.0
-        result = print_engine.render_print_from_linear(
-            linear,
-            geometry.frame_in_output,
-            overrides=overrides,
-            horizontal_flip=positive_cfg.horizontal_flip,
-        )
-        support_height, support_width = result.support_shape
-        cx, cy, cw, ch = result.content_frame
-        # Only an *automatic* detection belongs in this cache (see
-        # `positive_linear_cache`'s own contract) — when `overrides.
-        # content_frame` was set, `result.content_mask_source` is
-        # `"manual"`, and caching it would let a later cache hit report an
-        # operator-confirmed crop as if it were still automatic.
-        cached_content_frame = (
-            (cx / support_width, cy / support_height, cw / support_width, ch / support_height)
-            if overrides.content_frame is None and support_width > 0 and support_height > 0
-            else None
-        )
-        cached_content_mask_source = (
-            result.content_mask_source if overrides.content_frame is None else None
-        )
-        positive_linear_cache.save(
-            self._paths,
-            name,
-            linear,
-            geometry.frame_in_output,
-            positive_linear_cache.DecodeFingerprint.for_decode(
-                raw_path=context.raw_path,
-                frame=frame,
-                rotation_deg=context.rotation_deg,
-                size_mode=framing.size_mode,
-                final_dimensions_px=final_dimensions_px,
-                white_balance=user_wb,
-            ),
-            content_frame=cached_content_frame,
-            content_mask_source=cached_content_mask_source,
-        )
-        write_jpeg_positive(
-            result.pixels,
-            path,
-            quality=positive_cfg.quality,
-            long_edge_px=positive_cfg.long_edge_px,
-        )
-        x, y, w, h = cx, cy, cw, ch
-        master_height, master_width = master.pixels.shape[:2]
-        support_area = master_width * master_height
-        return ContentFrameOutcome(
-            x=x,
-            y=y,
-            width=w,
-            height=h,
-            fill=1.0,
-            area_ratio=(w * h) / support_area if support_area > 0 else 0.0,
-            source="manual" if result.content_mask_source == "manual" else "auto",
-            tonal_flagged=result.flagged,
-            fraction=(
-                (x / master_width, y / master_height, w / master_width, h / master_height)
-                if master_width > 0 and master_height > 0
-                else None
-            ),
-            angle_deg=result.content_frame_angle_deg,
-        )
 
     def _developed_master(
         self, name: str, context: ExportContext
