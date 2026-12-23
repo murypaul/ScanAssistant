@@ -37,6 +37,8 @@ def run_gui(context: AppContext | None = None) -> int:
     apply_theme(app, resolved_context.config.ui.brightness)
 
     window = MainWindow(resolved_context)
+    # After `stop_all`, connected above: only then is the lock of a closed window given back.
+    app.aboutToQuit.connect(window.release_deferred_lock)
     app.installEventFilter(WindowOpenTrace(resolved_context.camera_trace, window))
     window.show()
 

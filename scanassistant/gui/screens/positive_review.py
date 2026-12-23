@@ -572,6 +572,17 @@ class PositiveReviewScreen(QWidget):
         for worker in list(self._workers):
             worker.wait()
 
+    def stop_export_poll(self) -> None:
+        """À la sortie : plus de relève, qui relancerait un fil écrivant dans la campagne."""
+        self._export_poll_timer.stop()
+
+    def has_pending_workers(self) -> bool:
+        """Vrai tant qu'un fil de l'écran n'a pas fini et rendu son résultat."""
+        return bool(self._workers)
+
+    def has_running_workers(self) -> bool:
+        return any(worker.isRunning() for worker in self._workers)
+
     def save_pending_before_quit(self) -> None:
         """Enregistre le réglage qui attend encore son délai, avant que l'application
         ne libère la session. Sans réglage en attente, rien n'est écrit.

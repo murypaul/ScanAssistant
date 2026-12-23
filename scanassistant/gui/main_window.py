@@ -94,6 +94,7 @@ if TYPE_CHECKING:
 
 # A cancelled copy stops within one chunk; the bound only covers a stalled disk.
 _COPY_STOP_TIMEOUT_MS = 10000
+_EXIT_LOCK_POLL_MS = 100  # watch of the threads a closed window left at work
 
 
 class _ShutdownPanel(QWidget):
@@ -144,6 +145,8 @@ class MainWindow(QMainWindow):
         self._shutdown_panel: QWidget | None = None
         self._shutdown_label: QLabel | None = None
         self._shutdown_timer: QTimer | None = None
+        self._exit_lock_timer: QTimer | None = None  # lock kept for threads still at work
+        self._exit_idle_polls = 0
         # Set only while `closeEvent` is draining `_offline_session` (no
         # active capture) through the shared shutdown panel — `_poll_shutdown`/
         # `_finish_shutdown` branch on it instead of always assuming
@@ -911,7 +914,56 @@ class MainWindow(QMainWindow):
         self.home_screen.set_recent_projects(self.context.config.general.recent_projects)
         self._rebuild_recent_menu()
 
+    def _release_lock_at_exit(self) -> None:
+        """Rend le verrou à la sortie. Un fil de l'écran des positifs encore au travail
+        peut écrire dans la campagne : le verrou est alors gardé jusqu'à sa fin, sans
+        retarder la fermeture de la fenêtre."""
+        self.positive_review_screen.stop_export_poll()
+        if not self.positive_review_screen.has_pending_workers():
+            self._release_lock_or_log()
+        elif self._exit_lock_timer is None:
+            self._exit_idle_polls = 0
+            self._exit_lock_timer = QTimer(self)
+            self._exit_lock_timer.timeout.connect(self._poll_exit_lock)
+            self._exit_lock_timer.start(_EXIT_LOCK_POLL_MS)
+
+    def _poll_exit_lock(self) -> None:
+        # Deux passages au repos de suite : le résultat d'un fil fini, encore en file
+        # d'attente, peut en lancer un autre.
+        busy = self.positive_review_screen.has_running_workers()
+        self._exit_idle_polls = 0 if busy else self._exit_idle_polls + 1
+        if self._exit_idle_polls >= 2:
+            self._release_lock_or_log()
+
+    def release_deferred_lock(self) -> None:
+        """Rend le verrou gardé à la fermeture, s'il y en a un : à appeler après la
+        dernière attente des fils, même si l'un d'eux a dépassé la borne."""
+        if self._exit_lock_timer is not None:
+            self._release_lock_or_log()
+
+    def _release_lock_or_log(self) -> None:
+        try:
+            self._release_lock()
+        except Exception as exc:  # noqa: BLE001 - the window closes all the same
+            # The lock left behind is taken over at the next opening, with recovery.
+            get_logger().exception("exit: campaign lock not released")
+            if self._journal is not None:
+                with contextlib.suppress(Exception):
+                    self._journal.log(
+                        "SYSTEM",
+                        "error",
+                        level="error",
+                        details={
+                            "action": "release_lock_at_exit",
+                            "error": f"{type(exc).__name__}: {exc}",
+                        },
+                        result="error",
+                    )
+
     def _release_lock(self) -> None:
+        if self._exit_lock_timer is not None:
+            self._exit_lock_timer.stop()
+            self._exit_lock_timer = None
         if self._lock is not None:
             self._lock.release()
             self._lock = None
@@ -1685,20 +1737,20 @@ class MainWindow(QMainWindow):
 
         if self.capture_screen.session is None:
             if self._offline_session is None:
-                self._release_lock()
+                self._release_lock_at_exit()
                 super().closeEvent(event)
                 return
             pending = len(self._offline_session.export_queue)
             if pending == 0:
                 self._offline_session.shutdown_executors()
-                self._release_lock()
+                self._release_lock_at_exit()
                 super().closeEvent(event)
                 return
             if not self.context.config.processing.drain_on_exit:
                 # Abandon whatever's still in flight rather than block
                 # quitting on it — the pool's own worker threads are
                 # daemons, so they die with the process either way.
-                self._release_lock()
+                self._release_lock_at_exit()
                 super().closeEvent(event)
                 return
             event.ignore()
@@ -1710,12 +1762,12 @@ class MainWindow(QMainWindow):
         if pending == 0:
             # Nothing left to wait for: shut the executor thread down cleanly.
             self.capture_screen.finish_shutdown(wait_for_exports=True)
-            self._release_lock()
+            self._release_lock_at_exit()
             super().closeEvent(event)
             return
         if not self.context.config.processing.drain_on_exit:
             self.capture_screen.finish_shutdown(wait_for_exports=False)
-            self._release_lock()
+            self._release_lock_at_exit()
             super().closeEvent(event)
             return
 
@@ -1807,5 +1859,5 @@ class MainWindow(QMainWindow):
             self._shutdown_offline_session = None
         else:
             self.capture_screen.finish_shutdown(wait_for_exports=wait_for_exports)
-        self._release_lock()
+        self._release_lock_at_exit()
         self.close()
