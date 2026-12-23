@@ -69,6 +69,7 @@ from scanassistant.core.events import (
 from scanassistant.core.events import (
     Warning as WarningEvent,
 )
+from scanassistant.core.export_tracker import ExportTracker
 from scanassistant.core.frame_marks import CORRECTED, FrameMarks, coin_of, marks_of
 from scanassistant.core.fs import FileSystem
 from scanassistant.core.ingest import ImageFile, find_conflicting_path, image_files, ingest_file
@@ -311,22 +312,7 @@ class CaptureSession:
         self._session_history: list[SessionHistoryEntry] = list(session_history or [])
         self._pending_ingest: deque[Path] = deque()
         self._conflict: _PendingConflict | None = None
-        self._export_pending_kinds: dict[str, set[str]] = {}
-        self._exports_ready: set[str] = set()
-        self._awaiting_export: set[str] = set()
-        # Tasks superseded while still in flight (rotation/reframe/retry
-        # re-queuing exports for a name that already has a task running, or
-        # rejection): FIFO on a single-worker executor guarantees these
-        # complete before anything queued after them even starts, so the
-        # count of stale completions still owed for a name is known exactly
-        # at re-queuing time (`_queue_exports`/`reject_current`). Consumed
-        # in `_drain_exports`, which must not credit them to the fresh
-        # pending-kinds tracking (`_export_pending_kinds`) set up afterwards.
-        self._stale_completions: dict[str, int] = {}
-        # Subset of the above where the file the stale task just wrote is
-        # also an orphan to delete (rejection only — rotation/reframe let
-        # the fresh, correct export overwrite it naturally).
-        self._stale_completions_cleanup: set[str] = set()
+        self._export_tracker = ExportTracker()
         self._exhaustion_signaled = False
         self.paused = state.mode == "pause"
         # Set by `reopen_for_correction` when *it* is the one pausing capture
@@ -364,7 +350,7 @@ class CaptureSession:
             executor=self.export_executor,
             runner=export_runner,
             export_queue=self.export_queue,
-            exports_pending=lambda name: name in self._export_pending_kinds,
+            exports_pending=self._export_tracker.is_pending,
             on_failure=lambda action, exc, key: self._internal_failure(action, exc, key=key),
         )
         self._reconcile_export_queue_context()
@@ -763,31 +749,22 @@ class CaptureSession:
             # Nothing to wait for: the image is immediately "export-ready"
             # (otherwise `validate_current` would wait forever for a drain
             # that will never happen).
-            self._exports_ready.add(name)
+            self._export_tracker.mark_ready(name)
             return
         self._queue_exports(name, kinds, self._build_export_context(name))
 
     def _queue_exports(self, name: str, kinds: list[str], context: ExportContext | None) -> None:
-        """Queues export tasks for `name`, (re)setting its pending-kinds tracker.
+        """Queues export tasks for `name`, (re)setting what is expected of it.
 
-        If a task for `name` is still in flight from a previous, now
-        superseded queuing (rotation/reframe/retry before the first export
-        finished), its eventual completion must not be credited against
-        *this* fresh set of pending kinds — `_drain_exports` discards it
-        instead (`_stale_completions`).
-
-        `in_flight_count(name)` already includes any task marked stale by an
-        *earlier* superseded queuing that hasn't completed yet (two rotations
-        in a row before the first one's exports finish) — so the tracker is
-        set to that count, not incremented by it, to avoid double-counting.
+        Tasks still in flight from a previous, now superseded queuing
+        (rotation/reframe/retry before the first export finished) are counted
+        first, so that their completions are not credited to this one.
         """
         if "tiff" in kinds:
             self._assembly.drop_of(name, "re-exported")
         in_flight = self.export_queue.in_flight_count(name)
-        if in_flight > self._stale_completions.get(name, 0):
-            self._stale_completions[name] = in_flight
+        self._export_tracker.request(name, kinds, in_flight=in_flight)
         self.export_queue.enqueue(name, kinds, context)
-        self._export_pending_kinds[name] = set(kinds)
 
     def _build_export_context(self, name: str) -> ExportContext:
         """Snapshot of the current image for export — see `ExportTask`."""
@@ -890,20 +867,15 @@ class CaptureSession:
                 events.extend(self._assembly.finish(task, result))
                 continue
             self.export_queue.complete(task)
-            stale_count = self._stale_completions.get(task.name)
-            if stale_count:
-                remaining_stale = stale_count - 1
-                if remaining_stale > 0:
-                    self._stale_completions[task.name] = remaining_stale
-                else:
-                    del self._stale_completions[task.name]
-                if task.name in self._stale_completions_cleanup:
-                    # Rejected while this task was already in flight: the
-                    # file it just wrote (if any) is an orphan for an image
-                    # that no longer exists in this form.
+            stale = self._export_tracker.take_stale(task.name)
+            if stale is not None:
+                if stale.orphan:
+                    # Rejected or renamed while this task was already in
+                    # flight: the file it just wrote (if any) is an orphan for
+                    # an image that no longer exists in this form.
                     self._delete_derivatives(task.name)
-                    if remaining_stale == 0:
-                        self._stale_completions_cleanup.discard(task.name)
+                    if stale.last:
+                        self._export_tracker.end_cleanup(task.name)
                 continue
             if isinstance(result, ExportFailure):
                 events.extend(self._flag_export_failure(task, result))
@@ -923,21 +895,13 @@ class CaptureSession:
                 events.append(
                     WarningEvent(code="A-03", details={"name": task.name, "kind": task.kind})
                 )
-            remaining = self._export_pending_kinds.get(task.name)
-            if remaining is None:
+            if not self._export_tracker.completed(task.name, task.kind):
                 continue
-            remaining.discard(task.kind)
-            if remaining:
-                continue
-            del self._export_pending_kinds[task.name]
             self._assembly.on_exports_complete(task.name)
-            if task.name in self._awaiting_export:
-                self._awaiting_export.discard(task.name)
+            if self._export_tracker.settle(task.name):
                 events.append(
                     ImageStateChanged(name=task.name, previous="VALIDATED", new="COMPLETED")
                 )
-            else:
-                self._exports_ready.add(task.name)
         if deadline is None and wait and self._assembly.busy:
             # Shutdown: the views queued by the exports just collected finish too.
             self.export_executor.wait_idle()
@@ -951,9 +915,7 @@ class CaptureSession:
     def _flag_export_failure(self, task: ExportTask, failure: ExportFailure) -> list[SessionEvent]:
         """Flags the image as ERROR; any other pending tasks for it are cancelled."""
         self.export_queue.cancel(task.name)
-        self._export_pending_kinds.pop(task.name, None)
-        self._exports_ready.discard(task.name)
-        self._awaiting_export.discard(task.name)
+        self._export_tracker.failed(task.name)
         self.state.error_images = [e for e in self.state.error_images if e.name != task.name]
         self.state.error_images.append(
             ErrorImage(name=task.name, code=failure.code, message=failure.message, kind=task.kind)
@@ -976,8 +938,7 @@ class CaptureSession:
         self.state.error_images = [e for e in self.state.error_images if e.name != name]
         self.enqueue_export_context(name, list(EXPORT_TASK_KINDS), context)
         events = self._drain_exports(self._new_deadline())
-        if name in self._exports_ready:
-            self._exports_ready.discard(name)
+        if self._export_tracker.take_ready(name):
             events.append(ImageStateChanged(name=name, previous="ERROR", new="COMPLETED"))
         self._persist_state()
         return events
@@ -1337,11 +1298,8 @@ class CaptureSession:
         self._persist_state()
 
     def _mark_completed_if_ready(self, name: str, events: list[SessionEvent]) -> None:
-        if name in self._exports_ready:
-            self._exports_ready.discard(name)
+        if self._export_tracker.validated(name):
             events.append(ImageStateChanged(name=name, previous="VALIDATED", new="COMPLETED"))
-        else:
-            self._awaiting_export.add(name)
 
     # --- validation ----------------------------------------------------------
 
@@ -1409,17 +1367,10 @@ class CaptureSession:
         self._assembly.drop_of(name, "rejected")
         cancelled = self.export_queue.cancel(name)
         in_flight = self.export_queue.in_flight_count(name)
-        if in_flight:
-            # Already running on the executor (possibly mid-write): can't be
-            # cancelled from here — cleaned up in `_drain_exports` instead,
-            # once its (now orphan) completion comes in. `in_flight_count`
-            # already includes anything marked stale by an earlier
-            # superseded queuing (see `_queue_exports`), hence `max`, not `+=`.
-            self._stale_completions[name] = max(self._stale_completions.get(name, 0), in_flight)
-            self._stale_completions_cleanup.add(name)
-        self._export_pending_kinds.pop(name, None)
-        self._exports_ready.discard(name)
-        self._awaiting_export.discard(name)
+        # Tasks already running on the executor (possibly mid-write) can't be
+        # cancelled from here: cleaned up in `_drain_exports` instead, once
+        # their (now orphan) completion comes in.
+        self._export_tracker.forget(name, in_flight=in_flight)
         self.state.export_queue = self.export_queue.to_state_entries()
 
         deleted = self._delete_derivatives(name)
@@ -1697,17 +1648,10 @@ class CaptureSession:
         # Neutralize in-flight/queued exports for `old_name` — identical to
         # `reject_current`'s handling, and always a no-op in simple mode
         # (nothing is ever queued there).
-        exports_were_ready = old_name in self._exports_ready
+        exports_were_ready = self._export_tracker.is_ready(old_name)
         cancelled = self.export_queue.cancel(old_name)
         in_flight = self.export_queue.in_flight_count(old_name)
-        if in_flight:
-            self._stale_completions[old_name] = max(
-                self._stale_completions.get(old_name, 0), in_flight
-            )
-            self._stale_completions_cleanup.add(old_name)
-        self._export_pending_kinds.pop(old_name, None)
-        self._exports_ready.discard(old_name)
-        self._awaiting_export.discard(old_name)
+        self._export_tracker.forget(old_name, in_flight=in_flight)
         self.state.export_queue = self.export_queue.to_state_entries()
 
         # RAW + sidecar: always a move, never a modification of content.
@@ -1775,7 +1719,7 @@ class CaptureSession:
 
         current.assigned_name = new_name
         if exports_were_ready:
-            self._exports_ready.add(new_name)
+            self._export_tracker.mark_ready(new_name)
         # The new name may be a face of its idno (a reverse renamed into place).
         self._assembly.drop_of(new_name, "renamed")
         if exports_were_ready:
@@ -2828,7 +2772,7 @@ class CaptureSession:
             if mark_idno in ("", idno):
                 return msg("msg.reset.file_waiting")
         busy = {fold_name(e.name) for e in self.export_queue.to_state_entries()}
-        busy |= {fold_name(n) for n in self._awaiting_export}
+        busy |= {fold_name(n) for n in self._export_tracker.awaiting()}
         if folded & busy:
             return msg("msg.reset.exports_pending")
         return None
@@ -2956,8 +2900,7 @@ class CaptureSession:
         gone = {fold_name(n) for n in names}
         self._session_history = [e for e in self._session_history if fold_name(e.name) not in gone]
         for name in names:
-            self._exports_ready.discard(name)
-            self._awaiting_export.discard(name)
+            self._export_tracker.release(name)
         self.journal.log(
             "NAMING",
             "series_reset",
