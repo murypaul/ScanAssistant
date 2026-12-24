@@ -955,16 +955,11 @@ class CaptureSession:
         self.export_queue.complete(task)
         stale = self._export_tracker.take_stale(task)
         if stale is not None:
-            # A failed task wrote nothing: nothing to remove.
-            if not isinstance(result, ExportFailure):
-                if stale is Stale.SUPERSEDED:
-                    self._export_tracker.written(task.name, task.kind)
-                elif self._export_tracker.orphan_landed(
-                    task, running=self.export_queue.in_flight_tasks(task.name)
-                ):
-                    # Rejected or renamed while this task was in flight: what
-                    # it wrote belongs to no image.
-                    self._delete_export(task.name, task.kind)
+            try:
+                self._drop_stale_export(task, result, stale)
+            except Exception as exc:  # noqa: BLE001 - told, but never held against the image
+                # that has the name now.
+                return self._internal_failure("drop_stale_export", exc, name=task.name)
             return events
         if isinstance(result, ExportFailure):
             if self._export_tracker.take_orphan_file(task.name, task.kind):
@@ -988,6 +983,21 @@ class CaptureSession:
         if self._export_tracker.settle(task.name):
             events.append(ImageStateChanged(name=task.name, previous="VALIDATED", new="COMPLETED"))
         return events
+
+    def _drop_stale_export(
+        self, task: ExportTask, result: ExportResult | ExportFailure | None, stale: Stale
+    ) -> None:
+        """Handles what a task no longer wanted has written, if anything."""
+        if isinstance(result, ExportFailure):
+            return  # a failed task wrote nothing
+        if stale is Stale.SUPERSEDED:
+            self._export_tracker.written(task.name, task.kind)
+        elif self._export_tracker.orphan_landed(
+            task, running=self.export_queue.in_flight_tasks(task.name)
+        ):
+            # Rejected or renamed while this task was in flight: what it wrote belongs
+            # to no image.
+            self._delete_export(task.name, task.kind)
 
     def _flag_export_failure(self, task: ExportTask, failure: ExportFailure) -> list[SessionEvent]:
         """Flags the image as ERROR; any other pending tasks for it are cancelled."""
