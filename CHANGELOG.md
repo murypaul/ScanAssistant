@@ -1,5 +1,37 @@
 # Changelog
 
+## 1.27.1 — 2026-12-24
+
+### Bug Fixes
+**Exports & Metadata**
+- After an image had been reopened and then rejected, a photo retaken under
+  the same name with the same frame could get the previous photo's picture in
+  its TIFF and master JPEG. RAW files were never affected. To repair an
+  affected image: delete its file in the `TIFF` and `JPEG_MASTER` folders of
+  the campaign, then in **Project > Statistics** run **Completeness check**
+  and **Regenerate selection**.
+- Rotating, rejecting or renaming an image while its exports were running no
+  longer deletes the new files or leaves the image unfinished.
+
+**Positive calibration**
+- A setting changed just before quitting is now saved. **Quit without
+  waiting** closes the window at once.
+
+**Project & Campaign**
+- A log file cut short by a power failure no longer prevents opening the
+  campaign and resuming capture. A warning is shown if a recovery step
+  failed.
+- The campaign now stays locked until a positive still being written at exit
+  is finished. Reopening it right away may report it as already open for a
+  few seconds.
+
+**Installation & Updates**
+- Quitting while camera support was being installed no longer crashes the
+  application.
+
+### Documentation
+- The user guides describe closing and recovery after a power failure.
+
 ## 1.27.0 — 2026-12-23
 
 ### New / Changed

@@ -677,7 +677,9 @@ If the app was closed forcefully (crash, power loss), reopening the
 campaign shows a short recovery report: the image that was in progress
 gets finalized, orphaned temporary files are cleaned up, and any export
 that didn't finish is queued again — automatically, nothing to redo by
-hand.
+hand. A log line cut short by the power failure is skipped. If the banner
+says **Recovery incomplete**, check the last image, then run **Project ▸
+Statistics ▸ Completeness check**.
 
 If the app closes abruptly, a crash report, `faulthandler.log`, is written
 in the application's log folder, next to `debug.log`.
@@ -688,6 +690,10 @@ wait it out, or click **Quit without waiting** to close immediately (those
 exports pick up automatically next time the campaign opens, same as after
 a crash). Whether to wait at all is set in File ▸ Preferences ▸
 Processing.
+
+A positive setting changed just before closing is saved. If a positive is
+still being written, the campaign stays locked until it is done: reopening it
+right away may report it as already open. Wait a few seconds and try again.
 
 ## Statistics & completeness
 

@@ -720,7 +720,10 @@ prise de vue.**
 Si l'application a été fermée brutalement (crash, coupure), la réouverture
 de la campagne affiche un court rapport de reprise : l'image en cours est
 finalisée, les fichiers temporaires orphelins sont nettoyés, et tout export
-inachevé est remis en file — automatiquement, rien à refaire à la main.
+inachevé est remis en file — automatiquement, rien à refaire à la main. Une
+ligne de journal tronquée par la coupure est ignorée. Si le bandeau indique
+**Reprise incomplète**, vérifiez la dernière image, puis **Campagne >
+Statistiques > Vérifier les fichiers**.
 
 Si l'application se ferme brutalement, un rapport de plantage,
 `faulthandler.log`, est écrit dans le dossier des journaux de l'application,
@@ -732,6 +735,11 @@ la fenêtre — patientez, ou cliquez sur **Quitter sans attendre** pour fermer
 immédiatement (ces exports reprennent automatiquement à la prochaine
 ouverture de la campagne, comme après un crash). Ce comportement se règle
 dans **Fichier > Préférences… > Traitement**.
+
+Un réglage de positif modifié juste avant de fermer est enregistré. Si un
+positif est encore en cours d'écriture, la campagne reste verrouillée jusqu'à
+ce qu'il soit terminé : la rouvrir aussitôt peut la signaler déjà ouverte.
+Attendez quelques secondes et recommencez.
 
 ## Statistiques et complétude
 
