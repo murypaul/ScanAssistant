@@ -14,7 +14,7 @@ on `editingFinished` too.
 from __future__ import annotations
 
 from PySide6.QtCore import QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QMouseEvent, QPainter, QPaintEvent
+from PySide6.QtGui import QColor, QMouseEvent, QPainter, QPaintEvent, QShowEvent
 from PySide6.QtWidgets import QHBoxLayout, QLineEdit, QWidget
 
 from scanassistant.gui.theme import ACCENT, BORDER, BORDER_STRONG, TEXT_SECONDARY
@@ -23,6 +23,8 @@ from scanassistant.i18n import format_number
 
 _TRACK_HEIGHT = 4
 _HANDLE_DIAMETER = 10
+_FIELD_MIN_WIDTH = 56
+_FIELD_ROOM = 16  # field border, padding and text cursor
 _HANDLE_MARGIN = _HANDLE_DIAMETER / 2  # room for the handle at both ends of the track
 
 
@@ -160,7 +162,7 @@ class SliderField(QWidget):
         self._track.reset_requested.connect(self._on_reset_requested)
 
         self._field = QLineEdit()
-        self._field.setFixedWidth(56)
+        self._field.setFixedWidth(_FIELD_MIN_WIDTH)
         self._field.setAlignment(Qt.AlignmentFlag.AlignRight)
         validator = DecimalValidator(minimum, maximum, decimals, self._field)
         validator.setNotation(DecimalValidator.Notation.StandardNotation)
@@ -174,6 +176,18 @@ class SliderField(QWidget):
         layout.addWidget(self._field)
 
         self._apply(default, notify=None)
+
+    def showEvent(self, event: QShowEvent) -> None:
+        # The font is only the theme's once the widget is shown.
+        super().showEvent(event)
+        metrics = self._field.fontMetrics()
+        widest = max(
+            metrics.horizontalAdvance(self._text_of(v)) for v in (self._minimum, self._maximum)
+        )
+        self._field.setFixedWidth(max(_FIELD_MIN_WIDTH, widest + _FIELD_ROOM))
+
+    def _text_of(self, value: float) -> str:
+        return format_number(value, f".{self._decimals}f") if self._decimals else str(int(value))
 
     def value(self) -> float:
         return self._value
@@ -191,7 +205,7 @@ class SliderField(QWidget):
         value = round(value, self._decimals) if self._decimals else float(round(value))
         self._value = value
         self._track.set_value(value)
-        text = format_number(value, f".{self._decimals}f") if self._decimals else str(int(value))
+        text = self._text_of(value)
         if self._field.text() != text:
             self._field.setText(text)
         if notify == "live":
