@@ -1048,7 +1048,10 @@ class MainWindow(QMainWindow):
         screen = self._stack.currentWidget()
         offline = self._offline_session
         if offline is not None and len(offline.export_queue):
-            offline.collect_export_progress()
+            try:
+                offline.collect_export_progress()
+            except Exception:  # noqa: BLE001 - counted as still going on, collected next time
+                get_logger().exception("exports outside of a capture not collected")
         ongoing = {
             Activity.CAPTURE: self.capture_screen.session is not None,
             Activity.RECENTERING: self.statistics_screen.is_recentering(),

@@ -758,19 +758,19 @@ class CaptureSession:
                 before()
         except Exception as exc:  # noqa: BLE001 - the image is validated all the same
             failure = exc
+            events.extend(self._internal_failure("finalize_previous", exc, name=name))
         try:
             events.extend(self._finalize_current_as_validated())
         except Exception as exc:  # noqa: BLE001 - whatever it is, the new RAW comes first
             failure = exc
-        if failure is not None:
-            events.extend(self._internal_failure("finalize_previous", failure, name=name))
-            if name:
-                message = f"{type(failure).__name__}: {failure}"
-                self._forget_error(name)
-                self.state.error_images.append(
-                    ErrorImage(name=name, code=_CODE_INTERNAL, message=message)
-                )
-                events.append(ImageErrored(name=name, code=_CODE_INTERNAL, message=message))
+            events.extend(self._internal_failure("finalize_previous", exc, name=name))
+        if failure is not None and name:
+            message = f"{type(failure).__name__}: {failure}"
+            self._forget_error(name)
+            self.state.error_images.append(
+                ErrorImage(name=name, code=_CODE_INTERNAL, message=message)
+            )
+            events.append(ImageErrored(name=name, code=_CODE_INTERNAL, message=message))
         return events
 
     def _forget_error(self, name: str) -> None:

@@ -11,6 +11,7 @@ from scanassistant.journal.techlog import get_logger
 from scanassistant.project.lock import ProjectLock
 
 _POLL_S = 0.1
+_MAX_FAILURES = 50  # de suite : environ cinq secondes de disque refusé
 
 
 class CampaignLeaver(KeptThread):
@@ -51,8 +52,17 @@ class CampaignLeaver(KeptThread):
     def _finish_exports(self, session: CaptureSession) -> None:
         # File vide : rien n'est enregistré, l'état peut porter les exports laissés par
         # la capture. File suspendue : elle attend la prochaine ouverture.
+        failures = 0
         while len(session.export_queue) and not session.exports_suspended:
-            session.collect_export_progress()
+            try:
+                session.collect_export_progress()
+                failures = 0
+            except Exception:  # un refus passager du disque : on réessaie
+                failures += 1
+                if failures == 1:
+                    get_logger().exception("campaign left: exports not collected, trying again")
+                if failures >= _MAX_FAILURES:
+                    break
             if self._cancelled.wait(_POLL_S):
                 return
         session.shutdown_executors()
