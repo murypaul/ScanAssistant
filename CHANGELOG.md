@@ -29,7 +29,7 @@
 
 **Positive calibration**
 - A setting changed just before quitting is now saved. **Quit without
-  waiting** closes the window at once.
+  waiting** no longer goes back to waiting.
 - The settings panel scrolls on a low screen instead of being cut off, and
   negative values show their minus sign.
 
