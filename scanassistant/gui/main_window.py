@@ -15,7 +15,7 @@ from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QByteArray, Qt, QTimer
+from PySide6.QtCore import QByteArray, QEvent, QObject, Qt, QTimer
 from PySide6.QtGui import QAction, QActionGroup, QCloseEvent, QKeyEvent, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
@@ -289,6 +289,8 @@ class MainWindow(QMainWindow):
         self.history_dock.setWidget(self.history_panel)
         self.history_dock.setVisible(False)
         self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.history_dock)
+        for dock in (self.export_queue_dock, self.history_dock):
+            dock.installEventFilter(self)
 
         self._build_menus()
         if self.postprocessing_screen is not None:
@@ -1529,6 +1531,19 @@ class MainWindow(QMainWindow):
         else:
             self.showNormal()
             self.menuBar().setVisible(True)
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        """A click in a dock keeps the focus there: a barcode reading typed from it goes to
+        the idno field all the same, from a floating dock too."""
+        if (
+            event.type() == QEvent.Type.KeyPress
+            and isinstance(event, QKeyEvent)
+            and self._stack.currentWidget() is self.capture_screen
+            and self.capture_screen.take_idno_key(event)
+        ):
+            self.activateWindow()
+            return True
+        return super().eventFilter(watched, event)
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
         if self.isFullScreen() and event.key() == Qt.Key.Key_Alt:

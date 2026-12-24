@@ -149,7 +149,7 @@ class IdnoController(QObject):
         self.chart_label.setVisible(False)
         self._flash_timer = QTimer(self)
         self._flash_timer.setSingleShot(True)
-        self._flash_timer.timeout.connect(lambda: self.refresh_status(force=True))
+        self._flash_timer.timeout.connect(self._end_flash)
 
         field_row = QHBoxLayout()
         field_row.addWidget(self.edit, 1)
@@ -292,6 +292,10 @@ class IdnoController(QObject):
         self.chart_button.blockSignals(blocked)
         self.chart_label.setVisible(armed and self.by_idno)
 
+    @_slot("idno_status")
+    def _end_flash(self) -> None:
+        self.refresh_status(force=True)
+
     def _hide_warning_about(self, *codes: str) -> None:
         warning = self._calls.last_warning()
         if warning is not None and warning[0] in codes:
@@ -392,6 +396,7 @@ class IdnoController(QObject):
             self._first_key_at = time.monotonic()
         self._refused = False
 
+    @_slot("idno_focus_lost")
     def _on_focus_lost(self) -> None:
         """The field shows the current idno again unless its text was refused (kept to fix)."""
         session = self._calls.session()

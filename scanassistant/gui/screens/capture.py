@@ -1703,6 +1703,11 @@ class CaptureScreen(QWidget):
                 super().keyPressEvent(event)
             return
 
+        # Before any other field or panel: a barcode reading starts with this key, and
+        # must never be typed elsewhere.
+        if self.take_idno_key(event):
+            return
+
         if self.go_to_name_edit.isVisible() and self.go_to_name_edit.hasFocus():
             if event.key() == Qt.Key.Key_Escape:
                 self._close_go_to_name()
@@ -1782,8 +1787,6 @@ class CaptureScreen(QWidget):
                 self.cycle_preview_action()
             elif matches_shifted(event, actions["cycle_preview"]):
                 self.cycle_preview_action(direction=-1)
-            elif self.idno.by_idno and matches(event, actions["focus_idno"]):
-                self.focus_idno_field()
             elif self.idno.by_idno and matches(event, actions["mark_chart"]):
                 self.toggle_chart()
             elif matches(event, actions["toggle_center_cross"]):
@@ -2565,6 +2568,18 @@ class CaptureScreen(QWidget):
     def naming_by_idno(self) -> bool:
         """True while the running campaign names its images by idno."""
         return self.idno.by_idno
+
+    def take_idno_key(self, event: QKeyEvent) -> bool:
+        """The idno field shortcut, wherever it was typed: true once acted upon."""
+        if (
+            self.session is None
+            or not self.idno.by_idno
+            or not matches(event, self._shortcuts[CAPTURE]["focus_idno"])
+        ):
+            return False
+        self.focus_idno_field()
+        event.accept()
+        return True
 
     def focus_idno_field(self) -> None:
         self.idno.focus_field()
