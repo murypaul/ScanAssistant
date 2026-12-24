@@ -1,7 +1,7 @@
 """Suivi des exports en vol : ce qui est attendu, prêt ou périmé pour chaque nom.
 
 Ne connaît ni la file, ni le journal, ni les fichiers : la session interroge, puis agit.
-Aucun verrou : l'objet suit la discipline de fil de la session qui le possède.
+Aucun verrou ici : la session qui le possède y accède sous le sien.
 """
 
 from __future__ import annotations
@@ -41,6 +41,7 @@ class ExportTracker:
         """Nouvelle demande pour `name`. Des tâches `running`, seules celles des genres
         redemandés sont remplacées ; les autres restent attendues."""
         kinds = set(kinds)
+        self._ready.discard(name)  # d'une demande plus ancienne
         for task in running:
             if task.kind in kinds:
                 self._stale.setdefault(id(task), (task, Stale.SUPERSEDED))

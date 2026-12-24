@@ -11,7 +11,6 @@ import base64
 import binascii
 import contextlib
 import sys
-import threading
 from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -52,6 +51,7 @@ from scanassistant.core.session_factory import (
     build_session,
 )
 from scanassistant.gui.campaign_copy_worker import copies_running, stop_running_copies
+from scanassistant.gui.campaign_leaver import CampaignLeaver
 from scanassistant.gui.dialogs.preferences import PreferencesDialog
 from scanassistant.gui.errors import format_business_error, format_critical
 from scanassistant.gui.exclusions import Activity, Request, reason_key, refused_by
@@ -885,7 +885,7 @@ class MainWindow(QMainWindow):
             return
 
         self.statistics_screen.close()  # its session is the campaign left behind
-        self._release_lock()
+        self._leave_campaign()
         self._lock = lock
         self._lock_was_stale = lock.was_stale  # consumed once by `_on_start_capture`
         journal = Journal(opened.paths.logs_dir)
@@ -913,6 +913,20 @@ class MainWindow(QMainWindow):
         save_config(self.context.config)
         self.home_screen.set_recent_projects(self.context.config.general.recent_projects)
         self._rebuild_recent_menu()
+
+    def _leave_campaign(self) -> None:
+        """Quitte la campagne ouverte. Son verrou n'est rendu qu'une fois finis les fils
+        qui peuvent encore y écrire, attendus en arrière-plan : l'ouverture de la suivante
+        ne bloque pas."""
+        workers = self.positive_review_screen.leave_campaign()
+        session, self._offline_session = self._offline_session, None
+        self._offline_session_journal = None
+        lock, self._lock = self._lock, None
+        if session is None and not workers:
+            if lock is not None:
+                lock.release()
+            return
+        CampaignLeaver(workers, session, lock).start()
 
     def _release_lock_at_exit(self) -> None:
         """Rend le verrou à la sortie. Un fil de l'écran des positifs encore au travail
@@ -1129,21 +1143,6 @@ class MainWindow(QMainWindow):
         # looking at anymore.
         if self._offline_session is not None and self._offline_session_journal is journal:
             return self._offline_session
-        if self._offline_session is not None:
-            # Never wait for it here: a prior campaign's in-flight
-            # background export can take as long as a real render
-            # (~16.7s+), and blocking the Qt thread on it while opening an
-            # unrelated campaign is exactly the class of freeze this
-            # session's other fixes exist to remove. The pool's own worker
-            # threads are daemons — finishing on their own in the
-            # background is enough, this thread only needs to join them
-            # eventually rather than hold up the GUI doing it.
-            stale_session = self._offline_session
-            threading.Thread(
-                target=stale_session.shutdown_executors,
-                name="scanassistant-offline-session-shutdown",
-                daemon=True,
-            ).start()
         settings = SessionSettings.from_config(self.context.config)
         # Same dedicated jpeg_positive pool as the live-capture session: without it,
         # "Confirm and next" on the calibration screen blocks on the full render.
@@ -1853,9 +1852,9 @@ class MainWindow(QMainWindow):
         if self._shutdown_offline_session is not None:
             if wait_for_exports:
                 self._shutdown_offline_session.shutdown_executors()
-            else:
-                # Given up: `close()` below would count its exports and wait again.
-                self._offline_session = None
+            # `close()` below would otherwise count its exports, those given up or asked
+            # for since, and wait again.
+            self._offline_session = None
             self._shutdown_offline_session = None
         else:
             self.capture_screen.finish_shutdown(wait_for_exports=wait_for_exports)

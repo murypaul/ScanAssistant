@@ -50,6 +50,12 @@ _IDNO = """
     </rdf:Description>"""
 
 
+def rename_in_raw_sidecar(content: str, old: str, new: str) -> str:
+    """Replaces the inventory name; content without it is returned unchanged."""
+    element = "<dc:identifier>{}</dc:identifier>"
+    return content.replace(element.format(escape(old)), element.format(escape(new)))
+
+
 def render_raw_sidecar(
     *, identifier: str, source: str, creator: str, idno: str = "", chart: bool = False
 ) -> str:

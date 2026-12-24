@@ -76,6 +76,7 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QSplitter,
     QVBoxLayout,
     QWidget,
@@ -433,12 +434,21 @@ class PositiveReviewScreen(QWidget):
         settings_column.addLayout(propagation_column)
         settings_container = QWidget()
         settings_container.setLayout(settings_column)
-        settings_container.setMinimumWidth(280)
-        settings_container.setMaximumWidth(360)
+        # On a low screen the column scrolls instead of being cut off. Never focused:
+        # the arrow keys move the frame.
+        settings_scroll = QScrollArea()
+        settings_scroll.setWidgetResizable(True)
+        settings_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        settings_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        settings_scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        settings_scroll.setWidget(settings_container)
+        settings_scroll.setMinimumWidth(280)
+        settings_scroll.setMaximumWidth(360)
+        self.settings_scroll = settings_scroll
 
         detail_row = QSplitter()
         detail_row.addWidget(self.preview_area)
-        detail_row.addWidget(settings_container)
+        detail_row.addWidget(settings_scroll)
         detail_row.setStretchFactor(0, 4)
         detail_row.setStretchFactor(1, 1)
 
@@ -535,7 +545,11 @@ class PositiveReviewScreen(QWidget):
         whatever a foreground (non-silent) operation is also doing — the
         two are independent, `self._foreground_workers` tracks only the
         latter so the screen unlocks exactly when no *foreground* work is
-        left, regardless of what's still finishing silently underneath."""
+        left, regardless of what's still finishing silently underneath.
+
+        What `func` did stays done, but its result is dropped once the screen
+        has moved to another campaign."""
+        session = self._session
         worker = _CallWorker(func, parent=self)
 
         def _on_succeeded(result: object) -> None:
@@ -543,13 +557,16 @@ class PositiveReviewScreen(QWidget):
             if not silent:
                 self._foreground_workers.discard(worker)
                 self._set_busy(bool(self._foreground_workers))
-            on_success(result)
+            if self._session is session:
+                on_success(result)
 
         def _on_failed(message: str) -> None:
             self._workers.discard(worker)
             if not silent:
                 self._foreground_workers.discard(worker)
                 self._set_busy(bool(self._foreground_workers))
+            if self._session is not session:
+                return
             if on_failure is not None:
                 on_failure(message)
             elif not silent:
@@ -621,6 +638,18 @@ class PositiveReviewScreen(QWidget):
         self._wait_for_workers()
         super().closeEvent(event)
 
+    def leave_campaign(self) -> list[KeptThread]:
+        """Une autre campagne s'ouvre : enregistre le réglage en attente et se détache,
+        minuterie comprise, sans attendre. Rend les fils qui écrivent encore dans celle
+        que l'on quitte."""
+        self._export_poll_timer.stop()
+        self._save_pending_edits()
+        workers: list[KeptThread] = list(self._workers)
+        self._session = None
+        self._current_name = None
+        self._print_engine_loaded_for = None
+        return workers
+
     # --- loading / navigation ------------------------------------------------
 
     def load(self, session: CaptureSession) -> None:
@@ -636,6 +665,7 @@ class PositiveReviewScreen(QWidget):
         self._save_pending_edits()
         self._wait_for_workers()
         self._session = session
+        self._export_poll_in_flight = False
         self._undo_stack.clear()
         self._redo_stack.clear()
         self._linear_cache.clear()

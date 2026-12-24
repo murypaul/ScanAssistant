@@ -212,6 +212,13 @@ class InlineExportExecutor:
         return
 
 
+def _log_refused(task: ExportTask) -> None:
+    """A task handed over after the shutdown has no thread left to run it, and waiting
+    for it would never end. It stays recorded as unfinished by its session, which runs it
+    at the next opening of the campaign."""
+    get_logger().warning("export %s/%s left for the next opening", task.name, task.kind)
+
+
 class ThreadedExportExecutor:
     """Runs tasks on a single dedicated background thread.
 
@@ -229,6 +236,7 @@ class ThreadedExportExecutor:
         )
         self._idle = threading.Condition()
         self._pending = 0
+        self._closed = False
         self._thread = threading.Thread(
             target=self._worker_loop, name="scanassistant-export", daemon=True
         )
@@ -236,8 +244,11 @@ class ThreadedExportExecutor:
 
     def submit(self, task: ExportTask, runner: ExportRunner) -> None:
         with self._idle:
+            if self._closed:
+                _log_refused(task)
+                return
             self._pending += 1
-        self._inbox.put((task, runner))
+            self._inbox.put((task, runner))
 
     def _worker_loop(self) -> None:
         while True:
@@ -277,6 +288,8 @@ class ThreadedExportExecutor:
                 self._idle.wait()
 
     def shutdown(self) -> None:
+        with self._idle:
+            self._closed = True
         self.wait_idle()
         self._inbox.put(None)
         self._thread.join()
@@ -310,6 +323,7 @@ class PooledExportExecutor:
         )
         self._idle = threading.Condition()
         self._pending = 0
+        self._closed = False
         self._threads = [
             threading.Thread(
                 target=self._worker_loop, name=f"scanassistant-positive-finalize-{i}", daemon=True
@@ -321,8 +335,11 @@ class PooledExportExecutor:
 
     def submit(self, task: ExportTask, runner: ExportRunner) -> None:
         with self._idle:
+            if self._closed:
+                _log_refused(task)
+                return
             self._pending += 1
-        self._inbox.put((task, runner))
+            self._inbox.put((task, runner))
 
     def _worker_loop(self) -> None:
         while True:
@@ -360,6 +377,8 @@ class PooledExportExecutor:
                 self._idle.wait()
 
     def shutdown(self) -> None:
+        with self._idle:
+            self._closed = True
         self.wait_idle()
         for _ in self._threads:
             self._inbox.put(None)

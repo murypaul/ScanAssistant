@@ -16,12 +16,14 @@ from __future__ import annotations
 
 import functools
 import re
+import threading
 import time
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
+from typing import Concatenate, ParamSpec, TypeVar
 
 from scanassistant.core.assembly import AssemblyCoordinator, AssemblyTask
 from scanassistant.core.coin_centering import (
@@ -116,7 +118,7 @@ from scanassistant.i18n import msg
 from scanassistant.imaging.coin_detect import CoinDetection
 from scanassistant.journal.journal import Journal
 from scanassistant.journal.techlog import get_logger
-from scanassistant.metadata.xmp_sidecar import render_raw_sidecar
+from scanassistant.metadata.xmp_sidecar import rename_in_raw_sidecar, render_raw_sidecar
 from scanassistant.project.campaign import IDNO_COLUMN, KIND_COLUMN, MODE_MASTER, Campaign
 from scanassistant.project.inventory import (
     MAX_NAME_LENGTH,
@@ -148,7 +150,24 @@ _EXPORT_QUEUE_WARN_THRESHOLD = 20  # queue size that triggers "the processing qu
 _PUMP_TIME_BUDGET_S = 0.08  # never block the UI thread for more than ~100 ms
 SERIES_RESET_CONFIRM_TIMEOUT_S = 30.0  # a restart request not confirmed by then expires
 _CHART_KIND = "chart"
-_CODE_INTERNAL = "E-09"  # unexpected exception on an idno naming path
+_CODE_INTERNAL = "E-09"  # unexpected exception, processing goes on
+
+
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
+def _exports_held(
+    method: Callable[Concatenate[CaptureSession, _P], _R],
+) -> Callable[Concatenate[CaptureSession, _P], _R]:
+    """No export completion is handled by another thread while the method runs."""
+
+    @functools.wraps(method)
+    def wrapper(self: CaptureSession, *args: _P.args, **kwargs: _P.kwargs) -> _R:
+        with self._exports_lock:
+            return method(self, *args, **kwargs)
+
+    return wrapper
 
 
 def _idno_guarded(
@@ -313,6 +332,8 @@ class CaptureSession:
         self._pending_ingest: deque[Path] = deque()
         self._conflict: _PendingConflict | None = None
         self._export_tracker = ExportTracker()
+        # The positives screen asks for exports and collects them from its own threads.
+        self._exports_lock = threading.RLock()
         self._exhaustion_signaled = False
         self.paused = state.mode == "pause"
         # Set by `reopen_for_correction` when *it* is the one pausing capture
@@ -613,9 +634,7 @@ class CaptureSession:
             self.state.file_marks.pop(source_path.name, None)
             return events
 
-        if before_finalize_current is not None:
-            before_finalize_current()
-        events.extend(self._finalize_current_as_validated())
+        events.extend(self._finalize_previous(before_finalize_current))
 
         if assignment is not None:
             self.inventory.add_row(
@@ -717,6 +736,34 @@ class CaptureSession:
         # image is left for good.
         return events
 
+    def _finalize_previous(self, before: Callable[[], None] | None) -> list[SessionEvent]:
+        """Validates the image the new RAW takes over from.
+
+        Its failure must not stop the new RAW, already moved into `RAW/`, from
+        being recorded: the previous image is flagged in error instead, so that
+        its exports can be asked for again.
+        """
+        previous = self.state.current_image
+        events: list[SessionEvent] = []
+        try:
+            if before is not None:
+                before()
+            events.extend(self._finalize_current_as_validated())
+        except Exception as exc:  # noqa: BLE001 - whatever it is, the new RAW comes first
+            name = previous.assigned_name if previous is not None else ""
+            events.extend(self._internal_failure("finalize_previous", exc, name=name))
+            if name:
+                message = f"{type(exc).__name__}: {exc}"
+                self._forget_error(name)
+                self.state.error_images.append(
+                    ErrorImage(name=name, code=_CODE_INTERNAL, message=message)
+                )
+                events.append(ImageErrored(name=name, code=_CODE_INTERNAL, message=message))
+        return events
+
+    def _forget_error(self, name: str) -> None:
+        self.state.error_images = [e for e in self.state.error_images if e.name != name]
+
     def _write_raw_sidecar(
         self, name: str, source_path: Path, assignment: IdnoAssignment | None = None
     ) -> None:
@@ -762,9 +809,10 @@ class CaptureSession:
         """
         if "tiff" in kinds:
             self._assembly.drop_of(name, "re-exported")
-        running = self.export_queue.in_flight_tasks(name)
-        self._export_tracker.request(name, kinds, running=running)
-        self.export_queue.enqueue(name, kinds, context)
+        with self._exports_lock:
+            running = self.export_queue.in_flight_tasks(name)
+            self._export_tracker.request(name, kinds, running=running)
+            self.export_queue.enqueue(name, kinds, context)
 
     def _build_export_context(self, name: str) -> ExportContext:
         """Snapshot of the current image for export — see `ExportTask`."""
@@ -826,29 +874,33 @@ class CaptureSession:
         anything still in flight, so a crash never drops a task that is
         merely still running (`ExportQueue.to_state_entries()`).
 
+        Also called from the threads of the positives screen: the whole of a
+        completion is handled under the lock, and the executors are waited
+        for outside it.
         """
-        events: list[SessionEvent] = self._assembly.take_events()
-        if self._suspended_code is not None:
-            # Critical suspension: the queue stays as-is, resumed on the next
-            # non-suspended `pump()` (or explicitly via `resume_from_critical`).
-            self.state.export_queue = self.export_queue.to_state_entries()
-            return events
+        with self._exports_lock:
+            events: list[SessionEvent] = self._assembly.take_events()
+            if self._suspended_code is not None:
+                # Critical suspension: the queue stays as-is, resumed on the next
+                # non-suspended `pump()` (or explicitly via `resume_from_critical`).
+                self.state.export_queue = self.export_queue.to_state_entries()
+                return events
 
-        submitted_any = False
-        while self.export_queue.has_backlog():
-            if deadline is not None and submitted_any and time.monotonic() >= deadline:
-                break
-            task = self.export_queue.checkout_next()
-            if task is None:
-                # Everything left in the backlog is a `jpeg_positive` task
-                # blocked behind a same-name one still in flight
-                # (`ExportQueue.checkout_next`'s own docstring) — nothing
-                # more to submit until that one completes and this is
-                # called again.
-                break
-            executor, runner = self._executor_and_runner_for(task.kind)
-            executor.submit(task, runner)
-            submitted_any = True
+            submitted_any = False
+            while self.export_queue.has_backlog():
+                if deadline is not None and submitted_any and time.monotonic() >= deadline:
+                    break
+                task = self.export_queue.checkout_next()
+                if task is None:
+                    # Everything left in the backlog is a `jpeg_positive` task
+                    # blocked behind a same-name one still in flight
+                    # (`ExportQueue.checkout_next`'s own docstring) — nothing
+                    # more to submit until that one completes and this is
+                    # called again.
+                    break
+                executor, runner = self._executor_and_runner_for(task.kind)
+                executor.submit(task, runner)
+                submitted_any = True
 
         if deadline is None and wait:
             # Campaign shutdown: must wait for the queue to finish rather
@@ -859,70 +911,71 @@ class CaptureSession:
             if self._positive_finalize_executor is not None:
                 self._positive_finalize_executor.wait_idle()
 
-        completed = list(self.export_executor.collect_completed())
-        if self._positive_finalize_executor is not None:
-            completed += self._positive_finalize_executor.collect_completed()
-        for task, result in completed:
-            if isinstance(task, AssemblyTask):
-                events.extend(self._assembly.finish(task, result))
-                continue
-            self.export_queue.complete(task)
-            stale = self._export_tracker.take_stale(task)
-            if stale is not None:
-                # A failed task wrote nothing: nothing to remove.
-                if not isinstance(result, ExportFailure):
-                    if stale is Stale.SUPERSEDED:
-                        self._export_tracker.written(task.name, task.kind)
-                    elif self._export_tracker.orphan_landed(
-                        task, running=self.export_queue.in_flight_tasks(task.name)
-                    ):
-                        # Rejected or renamed while this task was in flight: what
-                        # it wrote belongs to no image.
-                        self._delete_export(task.name, task.kind)
-                continue
-            if isinstance(result, ExportFailure):
-                if self._export_tracker.take_orphan_file(task.name, task.kind):
-                    self._delete_export(task.name, task.kind)
-                events.extend(self._flag_export_failure(task, result))
-                continue
-            # A successful export makes a previously recorded error for
-            # this exact (name, kind) stale — matched by kind too, unlike
-            # `_flag_export_failure`'s name-only clear, so a tiff failure
-            # from the same capture batch isn't wiped out by an unrelated
-            # jpeg_positive success completing right after it.
-            self.state.error_images = [
-                e
-                for e in self.state.error_images
-                if not (e.name == task.name and e.kind == task.kind)
-            ]
-            self._export_tracker.written(task.name, task.kind)
-            self._log_export(task, result)
-            if result is not None and result.metadata_missing:
-                events.append(
-                    WarningEvent(code="A-03", details={"name": task.name, "kind": task.kind})
-                )
-            if not self._export_tracker.completed(task.name, task.kind):
-                continue
-            self._assembly.on_exports_complete(task.name)
-            if self._export_tracker.settle(task.name):
-                events.append(
-                    ImageStateChanged(name=task.name, previous="VALIDATED", new="COMPLETED")
-                )
-        if deadline is None and wait and self._assembly.busy:
-            # Shutdown: the views queued by the exports just collected finish too.
-            self.export_executor.wait_idle()
-            for task, result in self.export_executor.collect_completed():
+        with self._exports_lock:
+            completed = list(self.export_executor.collect_completed())
+            if self._positive_finalize_executor is not None:
+                completed += self._positive_finalize_executor.collect_completed()
+            for task, result in completed:
                 if isinstance(task, AssemblyTask):
                     events.extend(self._assembly.finish(task, result))
-        events.extend(self._assembly.take_events())
-        self.state.export_queue = self.export_queue.to_state_entries()
-        return events
+                    continue
+                self.export_queue.complete(task)
+                stale = self._export_tracker.take_stale(task)
+                if stale is not None:
+                    # A failed task wrote nothing: nothing to remove.
+                    if not isinstance(result, ExportFailure):
+                        if stale is Stale.SUPERSEDED:
+                            self._export_tracker.written(task.name, task.kind)
+                        elif self._export_tracker.orphan_landed(
+                            task, running=self.export_queue.in_flight_tasks(task.name)
+                        ):
+                            # Rejected or renamed while this task was in flight: what
+                            # it wrote belongs to no image.
+                            self._delete_export(task.name, task.kind)
+                    continue
+                if isinstance(result, ExportFailure):
+                    if self._export_tracker.take_orphan_file(task.name, task.kind):
+                        self._delete_export(task.name, task.kind)
+                    events.extend(self._flag_export_failure(task, result))
+                    continue
+                # A successful export makes a previously recorded error for
+                # this exact (name, kind) stale — matched by kind too, unlike
+                # `_flag_export_failure`'s name-only clear, so a tiff failure
+                # from the same capture batch isn't wiped out by an unrelated
+                # jpeg_positive success completing right after it.
+                self.state.error_images = [
+                    e
+                    for e in self.state.error_images
+                    if not (e.name == task.name and e.kind == task.kind)
+                ]
+                self._export_tracker.written(task.name, task.kind)
+                self._log_export(task, result)
+                if result is not None and result.metadata_missing:
+                    events.append(
+                        WarningEvent(code="A-03", details={"name": task.name, "kind": task.kind})
+                    )
+                if not self._export_tracker.completed(task.name, task.kind):
+                    continue
+                self._assembly.on_exports_complete(task.name)
+                if self._export_tracker.settle(task.name):
+                    events.append(
+                        ImageStateChanged(name=task.name, previous="VALIDATED", new="COMPLETED")
+                    )
+            if deadline is None and wait and self._assembly.busy:
+                # Shutdown: the views queued by the exports just collected finish too.
+                self.export_executor.wait_idle()
+                for task, result in self.export_executor.collect_completed():
+                    if isinstance(task, AssemblyTask):
+                        events.extend(self._assembly.finish(task, result))
+            events.extend(self._assembly.take_events())
+            self.state.export_queue = self.export_queue.to_state_entries()
+            return events
 
     def _flag_export_failure(self, task: ExportTask, failure: ExportFailure) -> list[SessionEvent]:
         """Flags the image as ERROR; any other pending tasks for it are cancelled."""
         self.export_queue.cancel(task.name)
         self._export_tracker.failed(task.name)
-        self.state.error_images = [e for e in self.state.error_images if e.name != task.name]
+        self._forget_error(task.name)
         self.state.error_images.append(
             ErrorImage(name=task.name, code=failure.code, message=failure.message, kind=task.kind)
         )
@@ -941,7 +994,7 @@ class CaptureSession:
         )
         if context is None:
             return []
-        self.state.error_images = [e for e in self.state.error_images if e.name != name]
+        self._forget_error(name)
         self.enqueue_export_context(name, list(EXPORT_TASK_KINDS), context)
         events = self._drain_exports(self._new_deadline())
         if self._export_tracker.take_ready(name):
@@ -1361,6 +1414,7 @@ class CaptureSession:
 
     # --- rejection -------------------------------------------------------------
 
+    @_exports_held
     def reject_current(self) -> list[SessionEvent]:
         """Rejects the current image (R key). Effects run in a specific, exact order."""
         current = self.state.current_image
@@ -1592,6 +1646,7 @@ class CaptureSession:
                 return candidates
             number += 1
 
+    @_exports_held
     def rename_current(
         self,
         new_name: str,
@@ -1680,7 +1735,9 @@ class CaptureSession:
         )
         old_sidecar = self.paths.raw_dir / f"{old_name}.xmp"
         if self.fs.exists(old_sidecar):
-            self.fs.rename(old_sidecar, self.paths.raw_dir / f"{new_name}.xmp")
+            new_sidecar = self.paths.raw_dir / f"{new_name}.xmp"
+            self.fs.rename(old_sidecar, new_sidecar)
+            self._rename_in_sidecar(new_sidecar, old_name, new_name)
 
         renamed_outputs = self._rename_derivatives(old_name, new_name)
         print_override_moved = self._move_positive_override(old_name, new_name)
@@ -1764,6 +1821,23 @@ class CaptureSession:
         events.extend(self._save_inventory())
         self._persist_state()
         return events
+
+    def _rename_in_sidecar(self, sidecar: Path, old_name: str, new_name: str) -> None:
+        """Puts the new name in the sidecar, leaving anything else in it as it is."""
+        try:
+            content = self.fs.read_text(sidecar)
+            renamed = rename_in_raw_sidecar(content, old_name, new_name)
+            if renamed != content:
+                self.fs.write_text(sidecar, renamed)
+        except (OSError, UnicodeError) as exc:
+            self.journal.log(
+                "METADATA",
+                "missing",
+                image=new_name,
+                level="warn",
+                details={"reason": str(exc), "file": str(sidecar)},
+                result="error",
+            )
 
     def _rename_derivatives(self, old_name: str, new_name: str) -> list[str]:
         """Moves already-produced (never regenerated) derivatives for
@@ -2430,14 +2504,14 @@ class CaptureSession:
     def _internal_failure(
         self, action: str, exc: Exception, *, key: str | None = None, **details: object
     ) -> list[SessionEvent]:
-        """An unexpected exception on an idno path: logged once per `key`, shown in the banner.
+        """An unexpected exception, survived: logged once per `key`, shown in the banner.
 
         Always called from an `except` block (the technical log keeps the traceback).
         """
         marker = f"{action}:{key if key is not None else ''}"
         if key is None or marker not in self._pump_failures_notified:
             self._pump_failures_notified.add(marker)
-            get_logger().exception("idno naming: %s raised unexpectedly", action)
+            get_logger().exception("session: %s raised unexpectedly", action)
             self.journal.log(
                 "SYSTEM",
                 "error",
@@ -3355,5 +3429,6 @@ class CaptureSession:
         self._persist_state()
 
     def _persist_state(self) -> None:
-        self.state.export_queue = self.export_queue.to_state_entries()
-        save_state(self.state, self.paths.state_json)
+        with self._exports_lock:
+            self.state.export_queue = self.export_queue.to_state_entries()
+            save_state(self.state, self.paths.state_json)
