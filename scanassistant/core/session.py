@@ -928,51 +928,13 @@ class CaptureSession:
             if self._positive_finalize_executor is not None:
                 completed += self._positive_finalize_executor.collect_completed()
             for task, result in completed:
-                if isinstance(task, AssemblyTask):
-                    events.extend(self._assembly.finish(task, result))
-                    continue
-                self.export_queue.complete(task)
-                stale = self._export_tracker.take_stale(task)
-                if stale is not None:
-                    # A failed task wrote nothing: nothing to remove.
-                    if not isinstance(result, ExportFailure):
-                        if stale is Stale.SUPERSEDED:
-                            self._export_tracker.written(task.name, task.kind)
-                        elif self._export_tracker.orphan_landed(
-                            task, running=self.export_queue.in_flight_tasks(task.name)
-                        ):
-                            # Rejected or renamed while this task was in flight: what
-                            # it wrote belongs to no image.
-                            self._delete_export(task.name, task.kind)
-                    continue
-                if isinstance(result, ExportFailure):
-                    if self._export_tracker.take_orphan_file(task.name, task.kind):
-                        self._delete_export(task.name, task.kind)
-                    events.extend(self._flag_export_failure(task, result))
-                    continue
-                # A successful export makes a previously recorded error for
-                # this exact (name, kind) stale — matched by kind too, unlike
-                # `_flag_export_failure`'s name-only clear, so a tiff failure
-                # from the same capture batch isn't wiped out by an unrelated
-                # jpeg_positive success completing right after it.
-                self.state.error_images = [
-                    e
-                    for e in self.state.error_images
-                    if not (e.name == task.name and e.kind == task.kind)
-                ]
-                self._export_tracker.written(task.name, task.kind)
-                self._log_export(task, result)
-                if result is not None and result.metadata_missing:
-                    events.append(
-                        WarningEvent(code="A-03", details={"name": task.name, "kind": task.kind})
-                    )
-                if not self._export_tracker.completed(task.name, task.kind):
-                    continue
-                self._assembly.on_exports_complete(task.name)
-                if self._export_tracker.settle(task.name):
-                    events.append(
-                        ImageStateChanged(name=task.name, previous="VALIDATED", new="COMPLETED")
-                    )
+                try:
+                    events.extend(self._collect_export(task, result))
+                except Exception as exc:  # noqa: BLE001 - the next results are still to come
+                    events.extend(self._internal_failure("collect_export", exc, name=task.name))
+                    if not isinstance(task, AssemblyTask):
+                        failure = ExportFailure(code=_CODE_INTERNAL, message=str(exc))
+                        events.extend(self._flag_export_failure(task, failure))
             if deadline is None and wait and self._assembly.busy:
                 # Shutdown: the views queued by the exports just collected finish too.
                 self.export_executor.wait_idle()
@@ -982,6 +944,50 @@ class CaptureSession:
             events.extend(self._assembly.take_events())
             self._record_export_queue()
             return events
+
+    def _collect_export(
+        self, task: ExportTask, result: ExportResult | ExportFailure | None
+    ) -> list[SessionEvent]:
+        """Records what one finished task gave."""
+        events: list[SessionEvent] = []
+        if isinstance(task, AssemblyTask):
+            return self._assembly.finish(task, result)
+        self.export_queue.complete(task)
+        stale = self._export_tracker.take_stale(task)
+        if stale is not None:
+            # A failed task wrote nothing: nothing to remove.
+            if not isinstance(result, ExportFailure):
+                if stale is Stale.SUPERSEDED:
+                    self._export_tracker.written(task.name, task.kind)
+                elif self._export_tracker.orphan_landed(
+                    task, running=self.export_queue.in_flight_tasks(task.name)
+                ):
+                    # Rejected or renamed while this task was in flight: what
+                    # it wrote belongs to no image.
+                    self._delete_export(task.name, task.kind)
+            return events
+        if isinstance(result, ExportFailure):
+            if self._export_tracker.take_orphan_file(task.name, task.kind):
+                self._delete_export(task.name, task.kind)
+            return self._flag_export_failure(task, result)
+        # A successful export makes a previously recorded error for
+        # this exact (name, kind) stale — matched by kind too, unlike
+        # `_flag_export_failure`'s name-only clear, so a tiff failure
+        # from the same capture batch isn't wiped out by an unrelated
+        # jpeg_positive success completing right after it.
+        self.state.error_images = [
+            e for e in self.state.error_images if not (e.name == task.name and e.kind == task.kind)
+        ]
+        self._export_tracker.written(task.name, task.kind)
+        self._log_export(task, result)
+        if result is not None and result.metadata_missing:
+            events.append(WarningEvent(code="A-03", details={"name": task.name, "kind": task.kind}))
+        if not self._export_tracker.completed(task.name, task.kind):
+            return events
+        self._assembly.on_exports_complete(task.name)
+        if self._export_tracker.settle(task.name):
+            events.append(ImageStateChanged(name=task.name, previous="VALIDATED", new="COMPLETED"))
+        return events
 
     def _flag_export_failure(self, task: ExportTask, failure: ExportFailure) -> list[SessionEvent]:
         """Flags the image as ERROR; any other pending tasks for it are cancelled."""
@@ -2528,18 +2534,21 @@ class CaptureSession:
         if key is None or marker not in self._pump_failures_notified:
             self._pump_failures_notified.add(marker)
             get_logger().exception("session: %s raised unexpectedly", action)
-            self.journal.log(
-                "SYSTEM",
-                "error",
-                level="error",
-                details={
-                    "code": _CODE_INTERNAL,
-                    "action": action,
-                    "error": f"{type(exc).__name__}: {exc}",
-                    **details,
-                },
-                result="error",
-            )
+            try:
+                self.journal.log(
+                    "SYSTEM",
+                    "error",
+                    level="error",
+                    details={
+                        "code": _CODE_INTERNAL,
+                        "action": action,
+                        "error": f"{type(exc).__name__}: {exc}",
+                        **details,
+                    },
+                    result="error",
+                )
+            except OSError:  # the journal may be what failed: the banner still tells
+                get_logger().exception("session: %s not journaled", action)
         return [WarningEvent(code=_CODE_INTERNAL, details={"action": action, **details})]
 
     def _taken_names(self) -> set[str]:
