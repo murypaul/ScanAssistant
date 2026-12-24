@@ -406,6 +406,7 @@ class CaptureSession:
                     self.fs,
                     self.campaign.capture.extensions,
                     entries=journal_entries,
+                    whole_if_unframed=True,
                 )
             except Exception:  # one image never keeps the capture from starting
                 get_logger().exception("rebuilding the queued export of %s failed", entry.name)
@@ -986,11 +987,15 @@ class CaptureSession:
 
         Rebuilds the frame/orientation from the journal (`core.recovery`)
         since the image is usually no longer the current one. Does nothing
-        (empty list) if the RAW or its frame can't be reconstructed — the
+        (empty list) if the RAW is gone or was never ingested here — the
         `error_images` entry is kept as-is.
         """
         context = rebuild_export_context(
-            name, self.paths, self.fs, self.campaign.capture.extensions
+            name,
+            self.paths,
+            self.fs,
+            self.campaign.capture.extensions,
+            whole_if_unframed=True,
         )
         if context is None:
             return []

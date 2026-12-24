@@ -12,10 +12,26 @@
   and **Regenerate selection**.
 - Rotating, rejecting or renaming an image while its exports were running no
   longer deletes the new files or leaves the image unfinished.
+- An image validated before its frame was found is exported whole after a
+  quit without waiting, and can be regenerated. Its files used to be missing
+  for good.
+- An image is shown as completed only once its latest exports are done.
+- **Rename current image** also puts the new name in the RAW's XMP file.
+
+**Capture & Naming**
+- A barcode reading always goes to the idno field, even after a click in the
+  export queue or history panel, or with the rename field open. It used to be
+  lost without a message there, and the next photo took the previous idno; or
+  it renamed the image. In campaigns named by idno, check the images taken
+  after such a click.
+- A new photo is always recorded, even if an error stops the previous image
+  from being validated. The previous image is then reported in error.
 
 **Positive calibration**
 - A setting changed just before quitting is now saved. **Quit without
   waiting** closes the window at once.
+- The settings panel scrolls on a low screen instead of being cut off, and
+  negative values show their minus sign.
 
 **Project & Campaign**
 - A log file cut short by a power failure no longer prevents opening the
@@ -24,6 +40,11 @@
 - The campaign now stays locked until a positive still being written at exit
   is finished. Reopening it right away may report it as already open for a
   few seconds.
+- Opening another campaign saves the last positive setting of the previous
+  one, which stays locked until its remaining files are written.
+- Closing no longer waits forever for an export requested at the very end.
+- The command line uses the exiftool path and thresholds set in the
+  preferences.
 
 **Installation & Updates**
 - Quitting while camera support was being installed no longer crashes the

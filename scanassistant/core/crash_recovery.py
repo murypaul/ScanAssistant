@@ -239,7 +239,7 @@ def _rebuild_pending_export_queue(
     `exclude`: names already re-queued with a known context by another
     recovery step (`_finalize_in_review_image`) — left untouched, otherwise
     they'd be overwritten by a journal-based reconstruction that can fail
-    (no FRAMING event logged yet for a just-ingested image).
+    (journal damaged).
     """
     stale_entries = [e for e in session.export_queue.to_state_entries() if e.name not in exclude]
     rebuilt: list[str] = []
@@ -260,6 +260,7 @@ def _rebuild_queued_entry(
         session.fs,
         session.campaign.capture.extensions,
         entries=journal_entries,
+        whole_if_unframed=True,
     )
     # Cancelled only once rebuilt: a failure above leaves the task queued.
     session.export_queue.cancel(entry.name)

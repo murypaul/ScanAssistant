@@ -72,11 +72,15 @@ def rebuild_export_context(
     extensions: list[str],
     *,
     entries: list[dict] | None = None,
+    whole_if_unframed: bool = False,
 ) -> ExportContext | None:
     """Rebuilds `name`'s export context from the journal.
 
     Returns `None` if the RAW is no longer in `RAW/` or if no frame was
     ever logged for this image (nothing to rebuild).
+
+    `whole_if_unframed`: an ingested image validated before any frame was found
+    gets the empty frame its first export had, which renders the whole picture.
 
     `extensions` (`campaign.capture.extensions`) restricts the `RAW/`
     lookup to actual RAW files: a sidecar (`.xmp`…) shares the same stem
@@ -96,6 +100,7 @@ def rebuild_export_context(
     own_entries = entries_of_image(entries or read_journal_entries(paths, fs), name)
 
     source_file = ""
+    ingested = False
     idno = ""
     chart = False
     rotation_deg = 0
@@ -103,6 +108,7 @@ def rebuild_export_context(
     for entry in own_entries:
         details = entry.get("details") or {}
         if entry.get("type") == "NAMING" and entry.get("action") in ("assigned", "renamed"):
+            ingested = True
             source_file = details.get("source_file", source_file)
             idno = str(details.get("idno", idno))
             if "idno" in details or "kind" in details:
@@ -117,7 +123,9 @@ def rebuild_export_context(
             frame = details  # most recent wins (entries are chronological)
 
     if frame is None:
-        return None
+        if not (whole_if_unframed and ingested):
+            return None
+        frame = dict.fromkeys(_FRAME_DETAIL_KEYS, 0)
 
     override = load_positive_overrides(paths, fs).get(name)
 
