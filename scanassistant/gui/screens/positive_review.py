@@ -648,7 +648,17 @@ class PositiveReviewScreen(QWidget):
         self._session = None
         self._current_name = None
         self._print_engine_loaded_for = None
+        self._forget_running_work()
         return workers
+
+    def _forget_running_work(self) -> None:
+        """Le résultat des fils de la campagne quittée est ignoré : ce qui attendait ce
+        résultat pour repartir doit être libéré ici, sinon l'écran reste figé."""
+        self._live_render_busy = False
+        self._live_render_pending = False
+        self._committed_render_busy = False
+        self._committed_render_pending = False
+        self._export_poll_in_flight = False
 
     # --- loading / navigation ------------------------------------------------
 
@@ -664,8 +674,9 @@ class PositiveReviewScreen(QWidget):
         otherwise run against that discarded state."""
         self._save_pending_edits()
         self._wait_for_workers()
+        if self._session is not session:
+            self._forget_running_work()
         self._session = session
-        self._export_poll_in_flight = False
         self._undo_stack.clear()
         self._redo_stack.clear()
         self._linear_cache.clear()

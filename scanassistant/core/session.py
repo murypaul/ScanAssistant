@@ -137,6 +137,7 @@ from scanassistant.project.state import (
     ContentFramingState,
     CurrentImageState,
     ErrorImage,
+    ExportQueueEntry,
     FramingState,
     IgnoredFile,
     ProjectState,
@@ -315,6 +316,10 @@ class CaptureSession:
         self._export_queue_warn_threshold = export_queue_warn_threshold
 
         self.export_queue = ExportQueue.from_state_entries(state.export_queue)
+        # Tasks of this session's own queue when it was last put into the state.
+        self._recorded_tasks = {
+            (entry.name, kind) for entry in state.export_queue for kind in entry.tasks
+        }
         if isinstance(self._positive_finalize_executor, PooledExportExecutor):
             # Only once a real multi-worker pool is actually consuming
             # `jpeg_positive` tasks concurrently (`ExportQueue.
@@ -428,7 +433,7 @@ class CaptureSession:
                 )
                 continue
             self.enqueue_export_context(entry.name, entry.tasks, context)
-        self.state.export_queue = self.export_queue.to_state_entries()
+        self._record_export_queue()
 
     # --- main loop -------------------------------------------------------
 
@@ -745,16 +750,22 @@ class CaptureSession:
         its exports can be asked for again.
         """
         previous = self.state.current_image
+        name = previous.assigned_name if previous is not None else ""
         events: list[SessionEvent] = []
+        failure: Exception | None = None
         try:
             if before is not None:
                 before()
+        except Exception as exc:  # noqa: BLE001 - the image is validated all the same
+            failure = exc
+        try:
             events.extend(self._finalize_current_as_validated())
         except Exception as exc:  # noqa: BLE001 - whatever it is, the new RAW comes first
-            name = previous.assigned_name if previous is not None else ""
-            events.extend(self._internal_failure("finalize_previous", exc, name=name))
+            failure = exc
+        if failure is not None:
+            events.extend(self._internal_failure("finalize_previous", failure, name=name))
             if name:
-                message = f"{type(exc).__name__}: {exc}"
+                message = f"{type(failure).__name__}: {failure}"
                 self._forget_error(name)
                 self.state.error_images.append(
                     ErrorImage(name=name, code=_CODE_INTERNAL, message=message)
@@ -884,7 +895,7 @@ class CaptureSession:
             if self._suspended_code is not None:
                 # Critical suspension: the queue stays as-is, resumed on the next
                 # non-suspended `pump()` (or explicitly via `resume_from_critical`).
-                self.state.export_queue = self.export_queue.to_state_entries()
+                self._record_export_queue()
                 return events
 
             submitted_any = False
@@ -969,7 +980,7 @@ class CaptureSession:
                     if isinstance(task, AssemblyTask):
                         events.extend(self._assembly.finish(task, result))
             events.extend(self._assembly.take_events())
-            self.state.export_queue = self.export_queue.to_state_entries()
+            self._record_export_queue()
             return events
 
     def _flag_export_failure(self, task: ExportTask, failure: ExportFailure) -> list[SessionEvent]:
@@ -1435,7 +1446,7 @@ class CaptureSession:
         # cancelled from here: cleaned up in `_drain_exports` instead, once
         # their (now orphan) completion comes in.
         self._export_tracker.forget(name, running=self.export_queue.in_flight_tasks(name))
-        self.state.export_queue = self.export_queue.to_state_entries()
+        self._record_export_queue()
 
         deleted = self._delete_derivatives(name)
 
@@ -1731,7 +1742,7 @@ class CaptureSession:
         # carried over to the new name.
         for kind in self._export_tracker.forget(old_name, running=running):
             self._delete_export(old_name, kind)
-        self.state.export_queue = self.export_queue.to_state_entries()
+        self._record_export_queue()
 
         # RAW + sidecar: always a move, never a modification of content.
         self.fs.rename(
@@ -3433,7 +3444,25 @@ class CaptureSession:
         """Writes `state.json` (public: used by `core.crash_recovery`)."""
         self._persist_state()
 
+    def _record_export_queue(self) -> None:
+        """Puts this session's queue into the campaign state.
+
+        The state may be shared with another session of the same campaign (capture,
+        and the screens used outside of it): the tasks this one never had are the
+        other's, and stay recorded until it is done with them.
+        """
+        entries = self.export_queue.to_state_entries()
+        own = {(entry.name, kind) for entry in entries for kind in entry.tasks}
+        for entry in self.state.export_queue:
+            others = [
+                kind for kind in entry.tasks if (entry.name, kind) not in own | self._recorded_tasks
+            ]
+            if others:
+                entries.append(ExportQueueEntry(name=entry.name, tasks=others))
+        self._recorded_tasks = own
+        self.state.export_queue = entries
+
     def _persist_state(self) -> None:
         with self._exports_lock:
-            self.state.export_queue = self.export_queue.to_state_entries()
+            self._record_export_queue()
             save_state(self.state, self.paths.state_json)

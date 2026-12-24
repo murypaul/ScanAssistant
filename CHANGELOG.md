@@ -15,6 +15,8 @@
 - An image validated before its frame was found is exported whole after a
   quit without waiting, and can be regenerated. Its files used to be missing
   for good.
+- Exports still queued during a capture are no longer dropped after a crash
+  when **Positive calibration** had been opened before it.
 - An image is shown as completed only once its latest exports are done.
 - **Rename current image** also puts the new name in the RAW's XMP file.
 
