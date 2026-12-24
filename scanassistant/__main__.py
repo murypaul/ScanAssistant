@@ -26,7 +26,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from scanassistant import __version__
-from scanassistant.config import peek_language
+from scanassistant.config import load_config, peek_language
 from scanassistant.core.crash_recovery import perform_crash_recovery
 from scanassistant.core.events import (
     CriticalError,
@@ -44,7 +44,11 @@ from scanassistant.core.recenter import (
     store_coin_margin,
 )
 from scanassistant.core.session import SessionEvent
-from scanassistant.core.session_factory import build_export_runner, build_session
+from scanassistant.core.session_factory import (
+    SessionSettings,
+    build_export_runner,
+    build_session,
+)
 from scanassistant.i18n import (
     apply_language,
     copy_refusal,
@@ -330,8 +334,8 @@ def _drive_capture(args: argparse.Namespace, opened: OpenedCampaign, *, lock: Pr
         return 1
 
     journal = Journal(opened.paths.logs_dir)
-    # The command line does not read the application settings: default thresholds,
-    # exiftool from the PATH, exports done in this thread.
+    settings = SessionSettings.from_config(load_config())
+    # Exports done in this thread.
     session = build_session(
         campaign=opened.campaign,
         state=opened.state,
@@ -344,7 +348,9 @@ def _drive_capture(args: argparse.Namespace, opened: OpenedCampaign, *, lock: Pr
             paths=opened.paths,
             journal=journal,
             decoder=default_decoder(),
+            exiftool_executable=settings.exiftool_executable,
         ),
+        settings=settings,
     )
     log_foreign_lock(journal, lock)
     if lock.foreign_lock is not None:
@@ -388,6 +394,7 @@ def _run_recenter(args: argparse.Namespace) -> int:
     try:
         journal = Journal(opened.paths.logs_dir)
         decoder = default_decoder()
+        settings = SessionSettings.from_config(load_config())
         session = build_session(
             campaign=opened.campaign,
             state=opened.state,
@@ -400,7 +407,9 @@ def _run_recenter(args: argparse.Namespace) -> int:
                 paths=opened.paths,
                 journal=journal,
                 decoder=decoder,
+                exiftool_executable=settings.exiftool_executable,
             ),
+            settings=settings,
         )
         try:
             check_can_recenter(session)

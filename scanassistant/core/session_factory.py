@@ -33,8 +33,7 @@ RunnerClass = Callable[..., ExportRunner]
 class SessionSettings:
     """Réglages de l'application repris par une session.
 
-    Les défauts sont ceux d'une session qui ne lit pas la configuration (ligne de
-    commande) : seuils d'origine et exiftool du PATH.
+    Les défauts : seuils d'origine et exiftool du PATH.
     """
 
     exiftool_executable: str = ""
