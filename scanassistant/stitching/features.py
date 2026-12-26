@@ -17,6 +17,7 @@ from scanassistant.imaging.decoders import default_decoder
 from scanassistant.journal.techlog import get_logger
 from scanassistant.stitching.model import ViewStats
 from scanassistant.stitching.params import READ_FIELDS, AnalysisParams
+from scanassistant.utils.cv_threads import opencv_threads
 from scanassistant.utils.memory import peak_rss_bytes
 from scanassistant.utils.workcache import WorkCache, content_key
 
@@ -74,9 +75,9 @@ def detect_sift(gray8: np.ndarray, max_features: int) -> tuple[np.ndarray, np.nd
     return pts, np.clip(np.rint(desc), 0, 255).astype(np.uint8)
 
 
+@opencv_threads(2)
 def read_view(task: ReadTask) -> ReadResult:
     """Développe la vue et range ses résultats (travailleur)."""
-    cv2.setNumThreads(2)
     params = task.params
     cache = WorkCache(Path(task.work))
     path = Path(task.path)

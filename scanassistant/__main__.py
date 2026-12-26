@@ -351,6 +351,9 @@ def _restore_unwritten(opened: OpenedCampaign) -> None:
     restored = resume_inventory(opened.campaign, opened.inventory, opened.state, opened.paths)
     if restored.missing:
         print(t("project.unwritten_missing", names=", ".join(restored.missing)), file=sys.stderr)
+    if restored.unconfirmed:
+        names = ", ".join(restored.unconfirmed)
+        print(t("project.unwritten_no_image", names=names), file=sys.stderr)
     if restored.not_saved:
         print(t("project.unwritten_not_saved"), file=sys.stderr)
 

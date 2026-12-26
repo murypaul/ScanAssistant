@@ -74,6 +74,7 @@ from scanassistant.stitching.render_model import (
     ViewPhotometry,
 )
 from scanassistant.utils.atomic import atomic_write_text
+from scanassistant.utils.cv_threads import opencv_threads
 from scanassistant.utils.memory import (
     GIB,
     MemoryBudget,
@@ -140,9 +141,9 @@ def develop_key(view: ViewSource, wb: tuple[float, ...] | None) -> str:
     return content_key("develop-v1", view.fingerprint, wb)
 
 
+@opencv_threads(2)
 def develop_view(task: DevelopTask) -> DevelopResult:
     """Développe une vue en lumière linéaire 16 bits et range ses deux images (travailleur)."""
-    cv2.setNumThreads(2)
     cache = WorkCache(Path(task.work))
     stats = cache.read_json("render_stats", task.key)
     full_path = cache.root / "render_views" / f"{task.key}.npy"

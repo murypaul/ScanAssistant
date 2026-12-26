@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections import OrderedDict, deque
 from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -64,10 +65,12 @@ from scanassistant.imaging.framing import RELIABLE, ConfidenceComponents, FrameR
 from scanassistant.imaging.preview import extract_preview
 from scanassistant.imaging.raw import RawDecoder
 from scanassistant.journal.techlog import get_logger
+from scanassistant.utils.cv_threads import default_threads
 
 _THUMB_PIXELS = 420  # long edge of the thumbnail kept in memory
 _EDIT_PIXELS = 2400  # long edge of the image opened large
 _EDIT_CACHE = 3
+_LOAD_THREADS = 4  # images read at once for the grid
 _RETRY_MS = 500  # between two tries to start on files something else is writing
 _ICON_SIZE = 280
 _GRID_CELL = QSize(_ICON_SIZE + 24, 250)
@@ -84,30 +87,58 @@ class _Image:
 
 
 class _LoadWorker(KeptWorker):
-    """Reads previews and looks for the coin, one image after the other."""
+    """Reads previews and looks for the coin, a few images at a time, delivered in order."""
 
     loaded = Signal(str, object)  # name, _Image
     unreadable = Signal(str, str)
 
-    def __init__(self, jobs: list[tuple[str, Path]], decoder: RawDecoder, long_edge: int) -> None:
+    def __init__(
+        self,
+        jobs: list[tuple[str, Path]],
+        decoder: RawDecoder,
+        long_edge: int,
+        *,
+        threads: int = 1,
+        found: _Image | None = None,
+    ) -> None:
         super().__init__()
         self._jobs = jobs
         self._decoder = decoder
         self._long_edge = long_edge
+        self._threads = threads
+        # Coin already looked for on this very image (a single job): the image
+        # is then only read to be shown, which is much faster.
+        self._found = found
 
     def run(self) -> None:
-        for name, path in self._jobs:
-            if self._cancelled.is_set():
-                return
-            try:
-                preview = extract_preview(path, self._decoder)
-                detection, size = detect_coin_in_preview(preview)
-                image = _Image(_shrink(preview.pixels, self._long_edge), detection, size)
-            except Exception as exc:  # unreadable RAW: the others still load
-                get_logger().exception("frame check: reading %s failed", name)
-                self.unreadable.emit(name, str(exc))
-                continue
-            self.loaded.emit(name, image)
+        jobs = deque(self._jobs)
+        running: deque[tuple[str, Future[_Image]]] = deque()
+        # Leaving the block waits for the images being read: no thread is left behind.
+        with ThreadPoolExecutor(self._threads, thread_name_prefix="check-frames") as pool:
+            while not self._cancelled.is_set():
+                while jobs and len(running) < self._threads:
+                    name, path = jobs.popleft()
+                    running.append((name, pool.submit(self._read, path)))
+                if not running:
+                    return
+                name, future = running.popleft()
+                try:
+                    image = future.result()
+                except Exception as exc:  # unreadable RAW: the others still load
+                    get_logger().exception("frame check: reading %s failed", name)
+                    self.unreadable.emit(name, str(exc))
+                    continue
+                self.loaded.emit(name, image)
+
+    def _read(self, path: Path) -> _Image:
+        found = self._found
+        if found is None:  # the coin is measured on the whole image
+            preview = extract_preview(path, self._decoder)
+            detection, size = detect_coin_in_preview(preview)
+        else:
+            preview = extract_preview(path, self._decoder, display_long_edge=self._long_edge)
+            detection, size = found.detection, found.size
+        return _Image(_shrink(preview.pixels, self._long_edge), detection, size)
 
 
 class _ApplyWorker(KeptWorker):
@@ -157,7 +188,8 @@ class CheckFramesScreen(QWidget):
         self._waiting = ""  # the refusal on screen
         self._applier: _ApplyWorker | None = None
         self._loader: _LoadWorker | None = None
-        self._edit_loader: _LoadWorker | None = None
+        # Large images being read: the one open, then its neighbours.
+        self._preview_loaders: dict[str, _LoadWorker] = {}
         self._thumbs: dict[tuple[Path, int, int], _Image] = {}  # kept between two openings
         self._cache_keys: dict[str, tuple[Path, int, int] | None] = {}
         self._images: dict[str, _Image] = {}
@@ -325,7 +357,8 @@ class CheckFramesScreen(QWidget):
                 jobs.append((name, record.context.raw_path))
         self._loaded_count, self._to_load = 0, len(jobs)
         if jobs and self._decoder is not None:
-            loader = _LoadWorker(jobs, self._decoder, _THUMB_PIXELS)
+            threads = min(_LOAD_THREADS, default_threads())
+            loader = _LoadWorker(jobs, self._decoder, _THUMB_PIXELS, threads=threads)
             loader.loaded.connect(lambda n, image, w=loader: self._on_thumbnail(w, n, image))
             loader.unreadable.connect(lambda n, _e, w=loader: self._on_thumbnail(w, n, None))
             self._loader = loader
@@ -364,10 +397,11 @@ class CheckFramesScreen(QWidget):
             self.grid.setCurrentItem(current)
 
     def stop_loading(self) -> None:
-        for worker in (self._loader, self._edit_loader):
+        for worker in (self._loader, *self._preview_loaders.values()):
             if worker is not None:
                 worker.cancel()
-        self._loader = self._edit_loader = None
+        self._loader = None
+        self._preview_loaders.clear()
 
     # --- grid ----------------------------------------------------------------
 
@@ -502,32 +536,65 @@ class CheckFramesScreen(QWidget):
         self._editing, self._edit_square, self._shown = name, self._squares[name], None
         self._pages.setCurrentIndex(1)
         self.setFocus()
-        cached = self._previews.get(name)
-        if cached is not None:
+        if name in self._previews:
+            self._previews.move_to_end(name)
             self._update_edit_view()
+            self._read_neighbours()
         else:
             self.preview_area.show_message(t("check_frames.loading", name=name))
             self._update_edit_labels()
-            if self._decoder is not None:
-                loader = _LoadWorker([(name, record.context.raw_path)], self._decoder, _EDIT_PIXELS)
-                loader.loaded.connect(self._on_preview)
-                loader.unreadable.connect(self._on_preview_failed)
-                self._edit_loader = loader
-                loader.start()
+            self._read_preview(name)
         self._update_status()
 
-    def _on_preview(self, name: str, image: _Image) -> None:
-        if name not in self._records:
+    def _read_preview(self, name: str) -> None:
+        """Reads the large image of `name` in the background, unless it is there
+        or on its way."""
+        record = self._records.get(name)
+        if record is None or record.context is None or self._decoder is None:
             return
+        if name in self._previews or name in self._preview_loaders:
+            return
+        loader = _LoadWorker(
+            [(name, record.context.raw_path)],
+            self._decoder,
+            _EDIT_PIXELS,
+            found=self._images.get(name),
+        )
+        loader.loaded.connect(lambda n, image, w=loader: self._on_preview(w, n, image))
+        loader.unreadable.connect(lambda n, e, w=loader: self._on_preview_failed(w, n, e))
+        self._preview_loaders[name] = loader
+        loader.start()
+
+    def _read_neighbours(self) -> None:
+        """Reads the next and the previous image ahead of the operator."""
+        name = self._editing
+        if name is None or name not in self._sequence:
+            return
+        index = self._sequence.index(name)
+        for other in (index + 1, index - 1):
+            if 0 <= other < len(self._sequence):
+                self._read_preview(self._sequence[other])
+
+    def _on_preview(self, loader: _LoadWorker, name: str, image: _Image) -> None:
+        if self._preview_loaders.get(name) is not loader:
+            return  # a run of an earlier opening
+        del self._preview_loaders[name]
         self._previews[name] = image
+        if self._editing in self._previews:  # the one on screen is the last to go
+            self._previews.move_to_end(self._editing)
         while len(self._previews) > _EDIT_CACHE:
             self._previews.popitem(last=False)
         if name == self._editing and self._shown != name:
             self._update_edit_view()
+            self._read_neighbours()
 
-    def _on_preview_failed(self, name: str, error: str) -> None:
+    def _on_preview_failed(self, loader: _LoadWorker, name: str, error: str) -> None:
+        if self._preview_loaders.get(name) is not loader:
+            return
+        del self._preview_loaders[name]
         if name == self._editing:
             self.preview_area.show_message(t("check_frames.unreadable", error=error))
+            self._read_neighbours()
 
     def is_ready(self) -> bool:
         """True when the large view shows its image and takes corrections."""

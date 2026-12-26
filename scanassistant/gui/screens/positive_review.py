@@ -66,7 +66,7 @@ import cv2
 import numpy as np
 from PIL import Image
 from PySide6.QtCore import QEvent, QObject, QPointF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QCloseEvent, QIcon, QKeyEvent, QPixmap, QResizeEvent
+from PySide6.QtGui import QCloseEvent, QIcon, QKeyEvent, QResizeEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -90,7 +90,7 @@ from scanassistant.gui.kept_thread import KeptThread
 from scanassistant.gui.widgets.histogram_widget import HistogramWidget
 from scanassistant.gui.widgets.preview_area import PreviewArea
 from scanassistant.gui.widgets.print_calibration_panel import AutoValues, PrintCalibrationPanel
-from scanassistant.gui.widgets.thumbnail_grid import make_thumbnail_grid
+from scanassistant.gui.widgets.thumbnail_grid import make_thumbnail_grid, read_thumbnail
 from scanassistant.i18n import t
 from scanassistant.imaging import print_engine
 from scanassistant.imaging.decoders import default_decoder
@@ -818,16 +818,8 @@ class PositiveReviewScreen(QWidget):
         assert session is not None
         suffix = session.campaign.exports.jpeg_positive.suffix
         path = session.paths.jpeg_positive_dir / f"{name}{suffix}.jpg"
-        pixmap = QPixmap(str(path))
-        if pixmap.isNull():
-            return QIcon()
-        scaled = pixmap.scaled(
-            _THUMBNAIL_SIZE,
-            _THUMBNAIL_SIZE,
-            Qt.AspectRatioMode.KeepAspectRatio,
-            Qt.TransformationMode.SmoothTransformation,
-        )
-        return QIcon(scaled)
+        pixmap = read_thumbnail(path, _THUMBNAIL_SIZE)
+        return QIcon() if pixmap is None else QIcon(pixmap)
 
     def _on_current_item_changed(
         self, current: QListWidgetItem | None, _previous: QListWidgetItem | None

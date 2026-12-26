@@ -9,6 +9,7 @@ a displayable Qt type lives in `gui`.
 from __future__ import annotations
 
 import io
+import math
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -50,18 +51,27 @@ class Preview:
 
 
 def extract_preview(
-    path: Path, decoder: RawDecoder, *, user_wb: list[float] | None = None
+    path: Path,
+    decoder: RawDecoder,
+    *,
+    user_wb: list[float] | None = None,
+    display_long_edge: int | None = None,
 ) -> Preview:
     """Embedded thumbnail, falling back to a full-frame preview if missing/too
     small — or, whenever the session has a fixed white balance, skipped
     outright in favor of the full-frame preview: the embedded thumbnail is
     the camera's own JPEG, already rendered with the camera's per-shot
-    white balance, and can't be recolored after the fact."""
+    white balance, and can't be recolored after the fact.
+
+    `display_long_edge`, for an image that is only shown: a JPEG thumbnail may
+    be decoded at a fraction of its size, still at least that large, which is
+    several times faster. Nothing that measures the image asks for it."""
     thumb = None if user_wb is not None else decoder.read_thumbnail(path)
     if thumb is None or not _is_usable(thumb):
         thumb = decoder.read_full_preview(path, user_wb=user_wb)
 
-    image = _decode(thumb)
+    # Without reference dimensions, the decoded image is the reference: decode it whole.
+    image = _decode(thumb, display_long_edge if thumb.reference_width else None)
     image = _apply_orientation(image, thumb.flip)
     pixels = np.asarray(image, dtype=np.uint8)
 
@@ -93,9 +103,13 @@ def _thumb_size(thumb: RawThumbnail) -> tuple[int, int]:
     return (thumb.width, thumb.height)
 
 
-def _decode(thumb: RawThumbnail) -> Image.Image:
+def _decode(thumb: RawThumbnail, display_long_edge: int | None = None) -> Image.Image:
     if thumb.format == "jpeg":
-        return Image.open(io.BytesIO(thumb.data)).convert("RGB")
+        image = Image.open(io.BytesIO(thumb.data))
+        if display_long_edge is not None and display_long_edge < max(image.size):
+            ratio = display_long_edge / max(image.size)
+            image.draft("RGB", tuple(math.ceil(side * ratio) for side in image.size))
+        return image.convert("RGB")
     array = np.frombuffer(thumb.data, dtype=np.uint8).reshape(thumb.height, thumb.width, 3)
     return Image.fromarray(array, mode="RGB")
 

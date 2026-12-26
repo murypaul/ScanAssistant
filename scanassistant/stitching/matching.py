@@ -17,6 +17,7 @@ import numpy as np
 from scanassistant.stitching.features import load_features, load_thumb_features
 from scanassistant.stitching.model import PairMatch, PairVerdict
 from scanassistant.stitching.params import MATCH_FIELDS, PRESELECT_FIELDS, AnalysisParams
+from scanassistant.utils.cv_threads import opencv_threads
 from scanassistant.utils.workcache import WorkCache, content_key
 
 
@@ -43,9 +44,9 @@ class PreselectBatch:
     params: AnalysisParams
 
 
+@opencv_threads(1)
 def preselect_batch(batch: PreselectBatch) -> list[tuple[str, int]]:
     """Inliers de chaque paire sur vignettes (travailleur)."""
-    cv2.setNumThreads(1)
     cache = WorkCache(Path(batch.work))
     params = batch.params
     loaded: dict[str, tuple[np.ndarray, np.ndarray]] = {}
@@ -121,9 +122,9 @@ def judge(inliers: int, scale: float, perspective: float, params: AnalysisParams
     return PairVerdict.IMPLAUSIBLE
 
 
+@opencv_threads(1)
 def match_pair(task: PairTask) -> PairMatch:
     """Apparie deux vues, range le résultat et ses correspondances (travailleur)."""
-    cv2.setNumThreads(1)
     cache = WorkCache(Path(task.work))
     params = task.params
     pkey = pair_key(task.key_a, task.key_b, params)

@@ -460,6 +460,10 @@ _STRINGS: dict[str, str] = {
     "capture.conflict_option3": "3 - Renommer le fichier existant",
     "capture.status_export_done": "Exports terminés ({name})",
     "capture.status_rotation": "Rotation : {rotation_deg}°",
+    "capture.status_validation_waiting": "Validation dès que le cadre est détecté",
+    "capture.status_validation_dropped": "Non validée : appuyez de nouveau sur {key}",
+    "capture.frame_missed_title": "Cadre non détecté",
+    "capture.frame_missed": "{name} enregistrée sans cadre : rouvrez-la puis appuyez sur {key}",
     "capture.status_reopened": "{name} rouverte pour correction",
     "capture.status_reopen_busy": "Validez ou rejetez l'image en cours avant d'en rouvrir une",
     "capture.status_unknown_name": "Nom inconnu ou déjà utilisé : {name}",
@@ -485,6 +489,7 @@ _STRINGS: dict[str, str] = {
     "capture.confidence_review": "● À VÉRIFIER {score}",
     "capture.confidence_impossible": "● IMPOSSIBLE {score}",
     "capture.confidence_manual": "● MANUEL",
+    "capture.frame_detecting": "Détection du cadre…",
     "capture.frame_square": "Cadre carré {side} px",
     "capture.cannot_start_title": "Prise de vue impossible",
     "capture.error_csv_exhausted": (
@@ -727,9 +732,13 @@ _STRINGS: dict[str, str] = {
         "inventory.csv non mis à jour : copie impossible dans BACKUP/.\n"
         "Libérer de la place ou vérifier le dossier, puis Campagne > CSV > Recharger."
     ),
+    "project.unwritten_no_image": (
+        "Statut non écrit, aucune image dans RAW/ : {names}. "
+        "Vérifiez ces lignes dans inventory.csv."
+    ),
     "project.unwritten_missing": (
         "Photographiés mais absents d'inventory.csv : {names}. "
-        "Non ajoutés ; fichiers gardés dans RAW/."
+        "Non ajoutés ; fichiers image intacts."
     ),
     "project.csv_file_missing": "le fichier n'est plus dans le dossier de la campagne",
     "project.foreign_lock": (

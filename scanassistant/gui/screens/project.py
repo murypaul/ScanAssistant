@@ -87,6 +87,8 @@ def restored_notices(restored: Restored) -> list[str]:
     notices = []
     if restored.missing:
         notices.append(t("project.unwritten_missing", names=", ".join(restored.missing)))
+    if restored.unconfirmed:
+        notices.append(t("project.unwritten_no_image", names=", ".join(restored.unconfirmed)))
     if restored.not_saved:
         notices.append(t("project.unwritten_not_saved"))
     return notices

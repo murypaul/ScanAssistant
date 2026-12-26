@@ -16,6 +16,7 @@ from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import QListWidget, QListWidgetItem, QWidget
 
 from scanassistant.core.session import SessionHistoryEntry
+from scanassistant.gui.widgets.thumbnail_grid import read_thumbnail
 from scanassistant.project.layout import CampaignPaths
 
 _THUMBNAIL_SIZE = 96
@@ -88,15 +89,9 @@ class HistoryPanel(QListWidget):
         for candidate in candidates:
             if not candidate.exists():
                 continue
-            pixmap = QPixmap(str(candidate))
-            if pixmap.isNull():
-                continue
-            return pixmap.scaled(
-                _THUMBNAIL_SIZE,
-                _THUMBNAIL_SIZE,
-                Qt.AspectRatioMode.KeepAspectRatio,
-                Qt.TransformationMode.SmoothTransformation,
-            )
+            pixmap = read_thumbnail(candidate, _THUMBNAIL_SIZE)
+            if pixmap is not None:
+                return pixmap
         return None
 
     def _on_item_clicked(self, item: QListWidgetItem) -> None:

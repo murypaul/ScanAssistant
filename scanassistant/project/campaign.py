@@ -25,6 +25,7 @@ from scanassistant.core.naming import (
     name_base,
     render,
 )
+from scanassistant.core.recovery import entries_of_image, read_journal_entries
 from scanassistant.i18n import msg
 from scanassistant.imaging import framing
 from scanassistant.journal.journal import Journal
@@ -52,6 +53,7 @@ from scanassistant.utils.persistence import (
 )
 
 SCHEMA_VERSION = 1
+_UNTAKEN = ["todo", ""]  # status and source file of a row with no photo
 
 # Steps bringing an older `campaign.json` to `SCHEMA_VERSION`; none yet.
 MIGRATIONS = SchemaMigrations(SCHEMA_VERSION)
@@ -851,6 +853,9 @@ def backup_inventory(paths: CampaignPaths, fs: FileSystem, *, now: datetime) -> 
 class Restored(NamedTuple):
     missing: list[str]  # captured names whose row is gone
     not_saved: bool  # nothing was written: the file could not be copied first
+    # Names whose status is left unwritten: no image in RAW/, and the journal does
+    # not show that it was taken and kept.
+    unconfirmed: tuple[str, ...] = ()
 
 
 def restore_unwritten(
@@ -869,6 +874,18 @@ def restore_unwritten(
         images = {p.stem for p in fs.list_dir(paths.raw_dir) if p.suffix.lower() != ".xmp"}
     except OSError:
         images = None
+    unconfirmed: tuple[str, ...] = ()
+    if images is not None:
+        # An image moved off the disk since (emptied after the campaign) was still
+        # taken: the journal says so.
+        gone = [
+            name
+            for name, change in changes.items()
+            if name not in images and change.get("to", _UNTAKEN) != _UNTAKEN
+        ]
+        kept = _kept_by_the_journal(paths, fs, {name: changes[name]["to"] for name in gone})
+        unconfirmed = tuple(sorted(set(gone) - kept))
+        images |= kept
     missing = inventory.apply_unwritten(changes, images)
     applied = sorted(inventory.unwritten_rows())  # what now differs from the file
     journal = Journal(paths.logs_dir)
@@ -880,7 +897,7 @@ def restore_unwritten(
         inventory.file_mtime = -1.0
         get_logger().warning("inventory: no copy, nothing written", exc_info=True)
         _log_quietly(journal, "unwritten_not_saved", level="error", details={"error": str(exc)})
-        return Restored(missing, True)
+        return Restored(missing, True, unconfirmed)
     try:
         if applied:
             inventory.save(paths.inventory_csv)
@@ -888,14 +905,53 @@ def restore_unwritten(
         save_state(state, paths.state_json)
     except OSError:  # kept in memory and in state.json, written at the next occasion
         get_logger().warning("inventory: unwritten rows not saved yet", exc_info=True)
-    details = {"rows": applied, "left": sorted(set(changes) - set(applied) - set(missing))}
+    left = set(changes) - set(applied) - set(missing) - set(unconfirmed)
+    details = {"rows": applied, "left": sorted(left)}
     if backup is not None:
         details["backup"] = backup.name
     _log_quietly(journal, "unwritten_restored", details=details)
-    if missing:
-        rows = {name: changes[name]["to"] for name in missing}
-        _log_quietly(journal, "unwritten_missing", level="warn", details={"rows": rows})
-    return Restored(missing, False)
+    for action, names in (("unwritten_missing", missing), ("unwritten_no_image", unconfirmed)):
+        if names:
+            rows = {name: changes[name]["to"] for name in names}
+            _log_quietly(journal, action, level="warn", details={"rows": rows})
+    return Restored(missing, False, unconfirmed)
+
+
+def _kept_by_the_journal(
+    paths: CampaignPaths, fs: FileSystem, targets: dict[str, list[str]]
+) -> set[str]:
+    """Those of `targets` (name -> status, source file) whose image the journal shows
+    as taken, and neither rejected nor asked again since, with no copy of it in
+    `REJECTED/`. Empty if this cannot be checked."""
+    if not targets:
+        return set()
+    try:
+        entries = read_journal_entries(paths, fs)
+        rejected = {p.stem for p in fs.list_dir(paths.rejected_dir)}
+    except OSError:
+        get_logger().warning("inventory: journal or REJECTED/ not readable", exc_info=True)
+        return set()
+    kept = set()
+    for name, (status, source) in targets.items():
+        if rejected & {name, f"{Path(source).stem}__{name}"}:
+            continue
+        history = entries_of_image(entries, name)
+        if not any(e.get("type") == "NAMING" for e in history):
+            continue
+        given_back = False
+        validated = False
+        for entry in history:
+            kind, action = entry.get("type"), entry.get("action")
+            if kind == "NAMING" and action in ("assigned", "renamed"):
+                given_back = validated = False
+            elif kind == "REJECT" and action == "rejected":
+                given_back, validated = True, False
+            elif kind == "CSV" and action == "status":
+                validated = (entry.get("details") or {}).get("after") == "done"
+                given_back = not validated
+        if not given_back and (validated or status != "done"):
+            kept.add(name)
+    return kept
 
 
 def _log_quietly(journal: Journal, action: str, **entry: Any) -> None:

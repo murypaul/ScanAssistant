@@ -385,6 +385,15 @@ class CaptureScreen(QWidget):
         # for a print_engine campaign's jpeg_positive.
         self._positive_finalize_workers = positive_finalize_workers
         self._preview_worker: PreviewWorker | None = None
+        self._preview_journal_action = "auto"
+        # Each load of a preview takes a new number: what an earlier one still
+        # delivers afterwards is dropped.
+        self._load_number = 0
+        # The frame of the image at hand is still being computed: validating it
+        # waits. `_frame_detecting`: the image is already on screen.
+        self._frame_pending = False
+        self._frame_detecting = False
+        self._validate_when_framed = False
         self._pump_crash_logged = False
         self._stabilizing: set[Path] = set()
         self._loaded_preview_for: str | None = None
@@ -858,6 +867,7 @@ class CaptureScreen(QWidget):
 
     def stop(self, *, wait_for_exports: bool = True) -> None:
         self._pump_timer.stop()
+        self._settle_pending_frame()
         self._flush_pending_edits()  # never leave a rotation/crop edit un-exported
         if self.session is not None:
             # `session.stop()` itself calls `validate_current()` internally
@@ -876,6 +886,7 @@ class CaptureScreen(QWidget):
             # daemon thread dies with the process, whatever it was still
             # writing is safely re-run from the untouched RAW next launch.
         self.session = None
+        self._end_frame_wait()
         self.idno.reset_series_banner()
         self._pending_conflict = None
         self._conflict_is_rename = False
@@ -891,6 +902,25 @@ class CaptureScreen(QWidget):
             if self.live_view_widget is not None:
                 self.live_view_widget.set_live(False)
 
+    def _settle_pending_frame(self) -> None:
+        """Before leaving capture mode: the image at hand is validated on the way
+        out, so it first gets the frame still being computed."""
+        worker = self._preview_worker
+        name = self._loaded_preview_for
+        if not self._frame_pending or worker is None or name is None:
+            return
+        self._validate_when_framed = False  # leaving validates it anyway
+        worker.delivered.wait(_PREVIEW_WORKER_SHUTDOWN_TIMEOUT_MS / 1000)
+        if worker.result is None:
+            get_logger().warning("leaving capture without the frame of %s", name)
+            return
+        try:
+            self._on_preview_ready(
+                worker.result, name, self._preview_journal_action, self._load_number
+            )
+        except Exception:
+            get_logger().exception("applying the frame of %s on the way out failed", name)
+
     # --- non-blocking shutdown (drain_on_exit) ----------------------------------
 
     def begin_shutdown(self) -> int:
@@ -903,6 +933,7 @@ class CaptureScreen(QWidget):
         Returns the number of exports still pending right after submission.
         """
         self._pump_timer.stop()
+        self._settle_pending_frame()
         self._flush_pending_edits()  # never leave a rotation/crop edit un-exported
         if self.session is None:
             return 0
@@ -932,6 +963,7 @@ class CaptureScreen(QWidget):
             if wait_for_exports:
                 self.session.shutdown_executors()
             self.session = None
+        self._end_frame_wait()
         self.idno.reset_series_banner()
         self._pending_conflict = None
         self._conflict_is_rename = False
@@ -1099,6 +1131,23 @@ class CaptureScreen(QWidget):
             self._set_status(t("capture.status_image_errored", name=event.name, code=event.code))
         elif isinstance(event, ImageStateChanged) and event.new == "COMPLETED":
             self._set_status(t("capture.status_export_done", name=event.name))
+        elif isinstance(event, ImageStateChanged) and event.new == "VALIDATED":
+            if self._frame_pending and event.name == self._loaded_preview_for:
+                self._tell_validated_before_frame(event.name)
+
+    def _tell_validated_before_frame(self, name: str) -> None:
+        """The next shot never waits for a frame, but the image that went without
+        one is named, with what to do."""
+        try:
+            self.session.journal.log("CAPTURE", "validated_before_frame", image=name, level="warn")
+        except Exception:
+            get_logger().exception("journaling the missing frame of %s failed", name)
+        message = t(
+            "capture.frame_missed",
+            name=name,
+            key=self._shortcuts[CAPTURE]["recompute_frame"],
+        )
+        self._show_warning_banner(t("capture.frame_missed_title"), {"message": message})
 
     # --- persistent banners ----------------------------------------------------
 
@@ -1193,7 +1242,11 @@ class CaptureScreen(QWidget):
     def _update_confidence_label(self) -> None:
         frame = self._current_frame_result
         if frame is None:
-            self.confidence_label.setText("")
+            if self._frame_detecting:
+                self.confidence_label.setText(t("capture.frame_detecting"))
+                _set_role(self.confidence_label, "secondary")
+            else:
+                self.confidence_label.setText("")
             return
         if self._is_master:
             side_px = round(frame.width * self._current_preview_scale_factor)
@@ -1220,6 +1273,7 @@ class CaptureScreen(QWidget):
 
         self._loaded_preview_for = None
         self._current_frame_result = None
+        self._end_frame_wait()
         self.histogram_widget.set_pixels(None)
         self._reset_highlights()
         if self._stabilizing:
@@ -1244,6 +1298,9 @@ class CaptureScreen(QWidget):
         self._current_frame_result = None
         self._current_coin = None
         self._current_coin_error = ""
+        self._load_number += 1
+        number = self._load_number
+        self._end_frame_wait()
         self._update_confidence_label()
         self._reset_highlights()
         self.preview_area.show_processing(name)
@@ -1271,13 +1328,20 @@ class CaptureScreen(QWidget):
         # `self._loaded_preview_for` when the signal fires: if another image
         # was already loaded in the meantime, that field would have changed
         # and the (stale) result would otherwise land on the wrong image.
-        worker.succeeded.connect(
-            lambda result, n=name, ja=journal_action: self._on_preview_ready(result, n, ja)
+        self._frame_pending = worker.detects_frame
+        worker.preview_ready.connect(
+            lambda result, n=name, i=number: self._on_preview_before_frame(result, n, i)
         )
-        worker.failed.connect(self._on_preview_failed)
+        worker.succeeded.connect(
+            lambda result, n=name, ja=journal_action, i=number: self._on_preview_ready(
+                result, n, ja, i
+            )
+        )
+        worker.failed.connect(lambda error, i=number: self._on_preview_failed(error, i))
         worker.finished.connect(worker.deleteLater)
         worker.finished.connect(lambda w=worker: self._clear_preview_worker(w))
         self._preview_worker = worker
+        self._preview_journal_action = journal_action
         worker.start()
 
     def _clear_preview_worker(self, worker: PreviewWorker) -> None:
@@ -1287,18 +1351,46 @@ class CaptureScreen(QWidget):
         # check landing in between would touch an already-deleted C++ object.
         if self._preview_worker is worker:
             self._preview_worker = None
+            if shiboken6.isValid(self) and self._frame_pending:
+                # Ended without delivering anything: stop waiting, keep the image.
+                get_logger().error("preview worker ended without a result")
+                if self._end_frame_wait():
+                    self._set_status(self._validation_dropped_text())
+                self._update_confidence_label()
 
-    def _on_preview_ready(self, result: PreviewResult, name: str, journal_action: str) -> None:
-        if not shiboken6.isValid(self):
-            # This screen was torn down (e.g. app closed) before detection —
-            # rescue in particular can run a second or more — finished; the
-            # worker outlives it by design (never destroyed while running),
-            # so its result can still arrive after there's nothing to show it on.
+    def _is_awaited(self, name: str, number: int) -> bool:
+        """True while what load `number` delivers is still about the image at hand."""
+        return number == self._load_number and self._is_current_image(name)
+
+    def _on_preview_before_frame(self, result: PreviewResult, name: str, number: int) -> None:
+        """The image, shown while its frame is still being computed."""
+        if not self._is_awaited(name, number) or not self._frame_pending:
             return
-        session = self.session
-        current = session.state.current_image if session is not None else None
-        if current is None or current.assigned_name != name:
-            return  # image already changed (validated/rejected) before extraction finished
+        self._current_preview_pixels = result.preview.pixels
+        self._current_preview_scale_factor = result.preview.scale_factor
+        self._current_reference_size = _reference_size(result.preview)
+        self._frame_detecting = True
+        self._display_current_preview()
+        self._update_confidence_label()
+
+    def _end_frame_wait(self) -> bool:
+        """Stops waiting for a frame; True if a validation was waiting for it."""
+        asked = self._validate_when_framed
+        self._frame_pending = False
+        self._frame_detecting = False
+        self._validate_when_framed = False
+        return asked
+
+    def _on_preview_ready(
+        self, result: PreviewResult, name: str, journal_action: str, number: int
+    ) -> None:
+        # This screen may have been torn down (e.g. app closed) before detection
+        # — rescue in particular can run a second or more — finished; the worker
+        # outlives it by design (never destroyed while running), and the image
+        # may have changed (validated/rejected) meanwhile.
+        if not self._is_awaited(name, number):
+            return
+        validate = self._end_frame_wait()
         self._current_frame_result = result.frame
         self._current_preview_pixels = result.preview.pixels
         self._current_preview_scale_factor = result.preview.scale_factor
@@ -1312,13 +1404,23 @@ class CaptureScreen(QWidget):
         self._update_confidence_label()
         if result.frame is not None:
             self._apply_frame_result(name, journal_action, result.frame)
+        if validate:
+            self.finalize_current()
 
-    def _on_preview_failed(self, error: str) -> None:
-        if not shiboken6.isValid(self):
+    def _on_preview_failed(self, error: str, number: int) -> None:
+        if not shiboken6.isValid(self) or number != self._load_number:
             return  # see `_on_preview_ready`
+        validate = self._end_frame_wait()
+        self._update_confidence_label()
         self.preview_area.show_message(t("capture.preview_unavailable", error=error))
         self.histogram_widget.set_pixels(None)
         self._reset_highlights()
+        if validate:
+            self._set_status(self._validation_dropped_text())
+
+    def _validation_dropped_text(self) -> str:
+        key = self._shortcuts[CAPTURE]["finalize"]
+        return t("capture.status_validation_dropped", key=key)
 
     # --- RAW highlight measurement ---------------------------------------------
 
@@ -1368,6 +1470,9 @@ class CaptureScreen(QWidget):
         assert self.session is not None
         self._loaded_preview_for = name
         self._current_frame_result = None
+        self._load_number += 1
+        number = self._load_number
+        self._end_frame_wait()
         self._update_confidence_label()
         self._reset_highlights()
         raw_path = self.session.paths.raw_dir / f"{name}{extension}"
@@ -1388,23 +1493,21 @@ class CaptureScreen(QWidget):
         )
         worker.highlights_failed.connect(lambda error, n=name: self._on_highlights_failed(error, n))
         worker.succeeded.connect(
-            lambda result, n=name, f=framing: self._on_known_frame_preview_ready(result, n, f)
+            lambda result, n=name, f=framing, i=number: self._on_known_frame_preview_ready(
+                result, n, f, i
+            )
         )
-        worker.failed.connect(self._on_preview_failed)
+        worker.failed.connect(lambda error, i=number: self._on_preview_failed(error, i))
         worker.finished.connect(worker.deleteLater)
         worker.finished.connect(lambda w=worker: self._clear_preview_worker(w))
         self._preview_worker = worker
         worker.start()
 
     def _on_known_frame_preview_ready(
-        self, result: PreviewResult, name: str, framing: FramingState
+        self, result: PreviewResult, name: str, framing: FramingState, number: int
     ) -> None:
-        if not shiboken6.isValid(self):
+        if not self._is_awaited(name, number):
             return  # see `_on_preview_ready`
-        session = self.session
-        current = session.state.current_image if session is not None else None
-        if current is None or current.assigned_name != name:
-            return  # image already changed before extraction finished
         self._current_preview_pixels = result.preview.pixels
         self._current_preview_scale_factor = result.preview.scale_factor
         self._current_reference_size = _reference_size(result.preview)
@@ -1983,9 +2086,12 @@ class CaptureScreen(QWidget):
         # immediately, not only from the next capture onwards.
         current = self.session.state.current_image
         if current is not None and current.assigned_name == picked_on:
-            self._load_preview_known_frame(
-                current.assigned_name, current.extension, current.framing
-            )
+            if self._frame_pending:  # no known frame yet: detect again with the new colors
+                self._load_preview(current.assigned_name, current.extension)
+            else:
+                self._load_preview_known_frame(
+                    current.assigned_name, current.extension, current.framing
+                )
 
     def _effective_rotation_deg(self) -> int:
         """The rotation currently reflected on screen: the not-yet-committed
@@ -2077,6 +2183,12 @@ class CaptureScreen(QWidget):
 
     def finalize_current(self) -> None:
         if self.session is None:
+            return
+        current = self.session.state.current_image
+        if current is not None and self._frame_pending:
+            # Validating now would export the image without its frame.
+            self._validate_when_framed = True
+            self._set_status(t("capture.status_validation_waiting"))
             return
         self._flush_pending_edits()  # the export must reflect the final rotation/crop
         try:
@@ -2526,11 +2638,18 @@ class CaptureScreen(QWidget):
             self._set_status(localized(exc))
             return
         self._refresh_banner()
-        self._load_preview_known_frame(
-            self.session.state.current_image.assigned_name,
-            self.session.state.current_image.extension,
-            self.session.state.current_image.framing,
-        )
+        self._reload_renamed()
+
+    def _reload_renamed(self) -> None:
+        """Shows the image at hand under its new name, keeping its reviewed frame;
+        detected again if the frame had not arrived yet."""
+        current = self.session.state.current_image
+        if self._frame_pending:
+            self._load_preview(current.assigned_name, current.extension)
+        else:
+            self._load_preview_known_frame(
+                current.assigned_name, current.extension, current.framing
+            )
 
     # --- naming by idno -----------------------------------------------------------
 
@@ -2692,9 +2811,6 @@ class CaptureScreen(QWidget):
             # `_submit_rename`'s own success path, the already-reviewed
             # frame is kept as-is rather than letting `_refresh_preview_
             # state()` treat this as a new image needing fresh detection.
-            current = self.session.state.current_image
-            self._load_preview_known_frame(
-                current.assigned_name, current.extension, current.framing
-            )
+            self._reload_renamed()
         else:
             self._refresh_preview_state()

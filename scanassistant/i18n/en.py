@@ -665,6 +665,10 @@ STRINGS: dict[str, str] = {
     "capture.conflict_option3": "3 — Rename existing file",
     "capture.status_export_done": "Exports complete ({name})",
     "capture.status_rotation": "Rotation: {rotation_deg}°",
+    "capture.status_validation_waiting": "Validating as soon as the frame is detected",
+    "capture.status_validation_dropped": "Not validated: press {key} again",
+    "capture.frame_missed_title": "Frame not detected",
+    "capture.frame_missed": "{name} saved without its frame: reopen it, then press {key}",
     "capture.status_reopened": "Reopened {name} for correction",
     "capture.status_reopen_busy": "Finalize or reject the current image before reopening another",
     "capture.status_unknown_name": "Unknown or already-used name: {name}",
@@ -688,6 +692,7 @@ STRINGS: dict[str, str] = {
     "capture.confidence_review": "● TO CHECK {score}",
     "capture.confidence_impossible": "● IMPOSSIBLE {score}",
     "capture.confidence_manual": "● MANUAL",
+    "capture.frame_detecting": "Detecting frame…",
     "capture.frame_square": "Square frame {side} px",
     "capture.cannot_start_title": "Cannot start capture",
     "capture.error_csv_exhausted": (
@@ -942,8 +947,11 @@ STRINGS: dict[str, str] = {
         "inventory.csv not updated: no copy could be made in BACKUP/.\n"
         "Free space or check the folder, then Project > CSV > Reload."
     ),
+    "project.unwritten_no_image": (
+        "Status not written, no image in RAW/: {names}. Check these rows in inventory.csv."
+    ),
     "project.unwritten_missing": (
-        "Captured but no longer in inventory.csv: {names}. Not added; files kept in RAW/."
+        "Captured but no longer in inventory.csv: {names}. Not added; image files untouched."
     ),
     "project.csv_file_missing": "the file is no longer in the campaign folder",
     "project.foreign_lock": (

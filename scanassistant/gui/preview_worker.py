@@ -4,13 +4,16 @@
 `imaging.framing.detect_frame()` (OpenCV) both touch disk or burn CPU:
 calling them from the Qt thread would violate the "never blocked > 100 ms"
 budget. `PreviewWorker` runs them one after the other in a dedicated
-`QThread` and delivers the result via signal. When asked, it then measures
-the clipped highlights on the RAW mosaic and delivers that apart, so the
-preview never waits for it.
+`QThread` and delivers the result via signal. When a frame has to be
+detected, the image is delivered first and the frame afterwards, since
+detection takes far longer than reading the image. When asked, it then
+measures the clipped highlights on the RAW mosaic and delivers that apart,
+so the preview never waits for it.
 """
 
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -47,6 +50,8 @@ def wait_for_running_workers(timeout_ms: int) -> None:
 class PreviewWorker(kept_thread.KeptThread):
     # Detection can last several seconds and outlive the widget that started it (next
     # image, application closing): kept alive by the registry until it has finished.
+    # `PreviewResult` without its frame, emitted only when a detection follows.
+    preview_ready = Signal(object)
     succeeded = Signal(object)  # PreviewResult
     failed = Signal(str)
     # `HighlightStats`, or None when the file has no sensor mosaic to measure.
@@ -76,21 +81,30 @@ class PreviewWorker(kept_thread.KeptThread):
         self._user_wb = user_wb
         self._measure_highlights = measure_highlights
         self._find_coin = find_coin
+        # What `succeeded` carries, kept for a caller that cannot wait for the
+        # event loop; `delivered` is set once it is there, or once it failed.
+        self.result: PreviewResult | None = None
+        self.delivered = threading.Event()
+
+    @property
+    def detects_frame(self) -> bool:
+        return not self._skip_detection and self._framing_config.enabled
 
     def run(self) -> None:
         try:
             preview: Preview = extract_preview(self._path, self._decoder, user_wb=self._user_wb)
-            if self._skip_detection or not self._framing_config.enabled:
-                frame = None
-            else:
+            frame = None
+            if self.detects_frame:
+                self.preview_ready.emit(PreviewResult(preview=preview, frame=None))
                 frame = self._detect_frame(preview)
         except Exception as exc:  # unreadable/corrupt RAW (E-05)
+            self.delivered.set()
             self.failed.emit(str(exc))
             return
         coin, coin_error = self._detect_coin(preview) if self._find_coin else (None, "")
-        self.succeeded.emit(
-            PreviewResult(preview=preview, frame=frame, coin=coin, coin_error=coin_error)
-        )
+        self.result = PreviewResult(preview=preview, frame=frame, coin=coin, coin_error=coin_error)
+        self.delivered.set()
+        self.succeeded.emit(self.result)
         if self._measure_highlights:
             self._run_highlights()
 
