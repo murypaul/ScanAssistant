@@ -919,6 +919,33 @@ STRINGS: dict[str, str] = {
     ),
     "error.E-13": "The inventory was modified by another program.",
     "error.E-14": "This campaign is already open (host {host}, PID {pid}).",
+    "project.name_column_fallback": (
+        'Names read from column "{column}". If "{column}" is a name, not a title, '
+        "it is missing from the list: check before capturing."
+    ),
+    "project.csv_reload_failed": (
+        "inventory.csv not reloaded, previous list kept: {problem}\n"
+        "Fix the file, then Project > CSV > Reload."
+    ),
+    "project.csv_export_failed": (
+        "CSV not exported: {problem}\nFix this, then Project > CSV > Export to… again."
+    ),
+    "project.export_failed": (
+        "Copy stopped: {problem}\nCampaign files are untouched. Check the destination, "
+        "remove a partly copied file, then Export now."
+    ),
+    "project.reset_refused_csv_changed": (
+        "Reset not done: inventory.csv was changed outside the app.\n"
+        "Project > CSV > Reload, then reset again."
+    ),
+    "project.unwritten_not_saved": (
+        "inventory.csv not updated: no copy could be made in BACKUP/.\n"
+        "Free space or check the folder, then Project > CSV > Reload."
+    ),
+    "project.unwritten_missing": (
+        "Captured but no longer in inventory.csv: {names}. Not added; files kept in RAW/."
+    ),
+    "project.csv_file_missing": "the file is no longer in the campaign folder",
     "project.foreign_lock": (
         "This campaign was open on {host}. Check that it is closed there before capturing."
     ),

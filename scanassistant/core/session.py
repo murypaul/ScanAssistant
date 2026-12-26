@@ -119,7 +119,13 @@ from scanassistant.imaging.coin_detect import CoinDetection
 from scanassistant.journal.journal import Journal
 from scanassistant.journal.techlog import get_logger
 from scanassistant.metadata.xmp_sidecar import rename_in_raw_sidecar, render_raw_sidecar
-from scanassistant.project.campaign import IDNO_COLUMN, KIND_COLUMN, MODE_MASTER, Campaign
+from scanassistant.project.campaign import (
+    IDNO_COLUMN,
+    KIND_COLUMN,
+    MODE_MASTER,
+    Campaign,
+    backup_inventory,
+)
 from scanassistant.project.inventory import (
     MAX_NAME_LENGTH,
     STATUS_COLUMN,
@@ -354,7 +360,11 @@ class CaptureSession:
         self._queue_growth_warned = False
         self._last_autosurveillance_check: float | None = None
         self._csv_write_suspended = False
-        self._inventory_mtime = self._safe_mtime(paths.inventory_csv)
+        self._suspended_mtime: float | None = None  # reference when E-13 was raised
+        # The reference is the file as the list was read, kept by the list itself: what
+        # changed since then must not be taken for the state to overwrite.
+        if inventory.file_mtime is None:
+            inventory.file_mtime = self._safe_mtime(paths.inventory_csv)
         # Naming by idno (`naming.source == "idno"`); every attribute below is
         # unused for a CSV campaign, whose naming path is left untouched.
         self._by_idno = campaign.naming.source == "idno"
@@ -3054,10 +3064,12 @@ class CaptureSession:
         self.inventory.remove_row(name)
         self.state.csv_cursor = self.inventory.cursor
         if save_events is not None:
-            saved = self._save_inventory()
-            if saved or self._csv_write_suspended:
+            # A write that ends a suspension returns an event too: only the
+            # suspension itself means the file does not have the removal.
+            save_events.extend(self._save_inventory())
+            if self._csv_write_suspended:
                 self.inventory.rows.insert(index, row)
-                save_events.extend(saved)
+                self.state.unwritten_rows = self.inventory.unwritten_rows()
                 raise OSError("inventory.csv could not be saved")
         self.journal.log("CSV", "row_removed", image=name, details={"name": name, "cause": cause})
         return True
@@ -3196,22 +3208,30 @@ class CaptureSession:
     def _save_inventory(self) -> list[SessionEvent]:
         """Writes `inventory.csv`, detecting any external modification first."""
         current_mtime = self._safe_mtime(self.paths.inventory_csv)
-        if (
-            not self._csv_write_suspended
-            and self._inventory_mtime is not None
-            and current_mtime is not None
-            and current_mtime != self._inventory_mtime
-        ):
+        known_mtime = self.inventory.file_mtime
+        changed = current_mtime is not None and known_mtime not in (None, current_mtime)
+        events: list[SessionEvent] = []
+        if self._csv_write_suspended:
+            if changed or current_mtime is None:
+                self.state.unwritten_rows = self.inventory.unwritten_rows()
+                return []  # writes stay suspended until resolved (reload / overwrite)
+            # The list has since been read again from that file, or the file it
+            # was read from is back.
+            self._csv_write_suspended = False
+            cause = "file_restored" if known_mtime == self._suspended_mtime else "reload"
+            self.journal.log("SYSTEM", "resumed", details={"code": "E-13", "cause": cause})
+            events.append(CriticalResolved(code="E-13"))
+        elif changed:
             self._csv_write_suspended = True
+            self._suspended_mtime = known_mtime
+            self.state.unwritten_rows = self.inventory.unwritten_rows()
             self.journal.log(
                 "SYSTEM", "error", level="error", details={"code": "E-13"}, result="error"
             )
             return [CriticalError(code="E-13")]
-        if self._csv_write_suspended:
-            return []  # writes stay suspended until resolved (reload / overwrite)
         self.inventory.save(self.paths.inventory_csv)
-        self._inventory_mtime = self._safe_mtime(self.paths.inventory_csv)
-        return []
+        self.state.unwritten_rows = {}
+        return events
 
     def force_overwrite_inventory(self) -> list[SessionEvent]:
         """Overwrites the external modification with the app's own state.
@@ -3221,12 +3241,8 @@ class CaptureSession:
         """
         if not self._csv_write_suspended:
             return []
-        stamp = self._now_wall.now().strftime("%Y%m%dT%H%M%S")
-        (backup,) = self._free_backup_destinations(
-            [self.paths.backup_dir / f"{stamp}__{self.paths.inventory_csv.name}"]
-        )
         try:
-            self.fs.copy_verified(self.paths.inventory_csv, backup)
+            backup = backup_inventory(self.paths, self.fs, now=self._now_wall.now())
         except OSError as exc:
             get_logger().exception("E-13: could not back up the modified inventory")
             self.journal.log(
@@ -3239,7 +3255,8 @@ class CaptureSession:
             return [CriticalError(code="E-13")]
         self._csv_write_suspended = False
         self.inventory.save(self.paths.inventory_csv)
-        self._inventory_mtime = self._safe_mtime(self.paths.inventory_csv)
+        self.state.unwritten_rows = {}
+        self._persist_state()
         self.journal.log("SYSTEM", "resumed", details={"code": "E-13", "backup": backup.name})
         return [CriticalResolved(code="E-13")]
 
@@ -3315,13 +3332,36 @@ class CaptureSession:
     # --- navigation --------------------------------------------------------
 
     def go_to_previous_name(self) -> bool:
-        return self.inventory.go_to_previous_todo()
+        moved = self.inventory.go_to_previous_todo()
+        self._save_cursor()
+        return moved
 
     def go_to_next_name(self) -> bool:
-        return self.inventory.go_to_next_todo()
+        moved = self.inventory.go_to_next_todo()
+        self._save_cursor()
+        return moved
 
     def go_to_name(self, name: str) -> None:
         self.inventory.go_to_name(name)
+        self._save_cursor()
+
+    def _save_cursor(self) -> None:
+        """A cursor placed by the operator is found there again at the next opening."""
+        self.state.csv_cursor = self.inventory.cursor
+        try:
+            self._persist_state()
+        except OSError as exc:
+            get_logger().warning("cursor not saved", exc_info=True)
+            try:
+                self.journal.log(
+                    "CSV",
+                    "cursor_not_saved",
+                    level="warn",
+                    details={"error": str(exc)},
+                    result="error",
+                )
+            except OSError:
+                get_logger().warning("cursor: failure not journaled", exc_info=True)
 
     # --- startup / shutdown ------------------------------------------------
 
@@ -3333,6 +3373,8 @@ class CaptureSession:
         """
         process = process or set()
         events: list[SessionEvent] = []
+        if self._csv_write_suspended:  # raised before anyone listened (crash recovery)
+            events.append(CriticalError(code="E-13"))
         extensions = {e.lower() for e in self.campaign.capture.extensions}
         extra_ignored_suffixes = tuple(self.campaign.capture.extra_ignored_suffixes)
         candidates = [
@@ -3484,4 +3526,5 @@ class CaptureSession:
     def _persist_state(self) -> None:
         with self._exports_lock:
             self._record_export_queue()
+            self.state.cursor_row = self.inventory.cursor_context(self.state.csv_cursor)
             save_state(self.state, self.paths.state_json)

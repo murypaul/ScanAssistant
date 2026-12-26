@@ -61,7 +61,7 @@ from scanassistant.gui.screens.capture_simple import SimpleCaptureScreen
 from scanassistant.gui.screens.check_frames import CheckFramesScreen
 from scanassistant.gui.screens.home import HomeScreen
 from scanassistant.gui.screens.positive_review import PositiveReviewScreen
-from scanassistant.gui.screens.project import ProjectScreen
+from scanassistant.gui.screens.project import ProjectScreen, restored_notices
 from scanassistant.gui.screens.statistics import StatisticsScreen
 from scanassistant.gui.shortcuts import (
     CAPTURE,
@@ -81,11 +81,18 @@ from scanassistant.journal.journal import Journal
 from scanassistant.journal.techlog import get_logger
 from scanassistant.metadata.writer import ExifToolMetadataWriter
 from scanassistant.metadata.writer import is_available as is_exiftool_available
-from scanassistant.project.campaign import MODE_MASTER, MODE_SIMPLE, Campaign, open_campaign
+from scanassistant.project.campaign import (
+    MODE_MASTER,
+    MODE_SIMPLE,
+    Campaign,
+    open_campaign,
+    resume_inventory,
+)
 from scanassistant.project.errors import ScanAssistantError
 from scanassistant.project.inventory import Inventory
 from scanassistant.project.layout import CampaignPaths
 from scanassistant.project.lock import ProjectLock, acquire_lock, log_foreign_lock
+from scanassistant.project.state import save_state
 from scanassistant.updater import UpdateApplyResult, UpdateCheckResult, list_local_changes
 
 if TYPE_CHECKING:
@@ -895,17 +902,21 @@ class MainWindow(QMainWindow):
         log_foreign_lock(journal, lock)
         self._journal = journal
 
+        restored = resume_inventory(opened.campaign, opened.inventory, opened.state, opened.paths)
+        notices = []
+        if lock.foreign_lock is not None:
+            notices.append(t("project.foreign_lock", host=lock.foreign_lock.host))
+        if opened.name_column_fallback is not None:
+            column = opened.name_column_fallback
+            notices.append(t("project.name_column_fallback", column=column))
+        notices.extend(restored_notices(restored))
         self.project_screen.load(
             campaign=opened.campaign,
             state=opened.state,
             inventory=opened.inventory,
             paths=opened.paths,
             journal=journal,
-            notice=(
-                t("project.foreign_lock", host=lock.foreign_lock.host)
-                if lock.foreign_lock is not None
-                else ""
-            ),
+            notice="\n".join(notices),
         )
         self._remember_recent(str(root))
         self._show_project()
@@ -1273,6 +1284,21 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, t("project.invalid_setting_title"), localized(exc))
             return
         state.csv_cursor = inventory.cursor
+        state.cursor_row = inventory.cursor_context(state.csv_cursor)
+        try:
+            save_state(state, paths.state_json)
+        except OSError as exc:
+            get_logger().warning("cursor not saved", exc_info=True)
+            try:
+                journal.log(
+                    "CSV",
+                    "cursor_not_saved",
+                    level="warn",
+                    details={"error": str(exc)},
+                    result="error",
+                )
+            except OSError:
+                get_logger().warning("cursor: failure not journaled", exc_info=True)
         journal.log(
             "CSV",
             "cursor",

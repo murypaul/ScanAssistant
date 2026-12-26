@@ -774,6 +774,8 @@ class CaptureScreen(QWidget):
         max_name_length: int = MAX_NAME_LENGTH,
         export_queue_warn_threshold: int = 20,
     ) -> None:
+        # A banner left by the previous capture: what still holds is raised again.
+        self._hide_critical_banner()
         if self._camera_controller is not None:
             self._camera_controller.set_download_folder(Path(campaign.capture.watched_folder))
         export_runner = self._export_runner_override or build_export_runner(

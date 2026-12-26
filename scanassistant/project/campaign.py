@@ -12,8 +12,9 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
+from scanassistant.core.fs import FileSystem, RealFileSystem
 from scanassistant.core.naming import (
     CharTransform,
     CounterConfig,
@@ -775,6 +776,8 @@ class OpenedCampaign:
     state: ProjectState
     inventory: Inventory
     paths: CampaignPaths
+    name_column_fallback: str | None = None
+    """Column the names were read from, when the campaign named one the inventory lacks."""
 
 
 def open_campaign(root: Path) -> OpenedCampaign:
@@ -795,17 +798,26 @@ def open_campaign(root: Path) -> OpenedCampaign:
         ) from exc
     if not paths.inventory_csv.exists():
         raise MissingInventoryError(has_backup=paths.inventory_csv_bak.exists())
-    requested = campaign.naming.csv_column
-    inventory = load_inventory(paths.inventory_csv, requested)
+    inventory = load_inventory(paths.inventory_csv, campaign.naming.csv_column)
     inventory.cursor = state.csv_cursor
-    if inventory.name_column.lower() not in (requested.lower(), *NAME_ALIASES):
-        campaign.naming.csv_column = inventory.name_column
-        _log_name_column_fallback(paths, requested, inventory.name_column)
-    return OpenedCampaign(campaign=campaign, state=state, inventory=inventory, paths=paths)
+    fallback = adopt_name_column(campaign, inventory, paths)
+    return OpenedCampaign(
+        campaign=campaign,
+        state=state,
+        inventory=inventory,
+        paths=paths,
+        name_column_fallback=fallback,
+    )
 
 
-def _log_name_column_fallback(paths: CampaignPaths, requested: str, used: str) -> None:
-    """A campaign may name a column its inventory lacks: the only other one was taken."""
+def adopt_name_column(campaign: Campaign, inventory: Inventory, paths: CampaignPaths) -> str | None:
+    """A reloaded inventory may lack the column the campaign names: the only other one
+    was then read. Records it on `campaign` and in the logs, and returns it so the
+    operator can be told; `None` when the names come from the expected column."""
+    requested, used = campaign.naming.csv_column, inventory.name_column
+    if used.lower() in (requested.lower(), *NAME_ALIASES):
+        return None
+    campaign.naming.csv_column = used
     get_logger().warning("inventory: no column %r, names read from %r", requested, used)
     try:
         Journal(paths.logs_dir).log(
@@ -816,6 +828,171 @@ def _log_name_column_fallback(paths: CampaignPaths, requested: str, used: str) -
         )
     except OSError:
         get_logger().warning("inventory: fallback not written to the journal", exc_info=True)
+    return used
+
+
+# --- progress that never reached inventory.csv --------------------------------
+
+
+def backup_inventory(paths: CampaignPaths, fs: FileSystem, *, now: datetime) -> Path:
+    """Verified copy of `inventory.csv` to `BACKUP/`, to be made before overwriting a
+    version the application did not write."""
+    name = paths.inventory_csv.name
+    stem = f"{now.strftime('%Y%m%dT%H%M%S')}__{Path(name).stem}"
+    target = paths.backup_dir / f"{stem}{paths.inventory_csv.suffix}"
+    number = 1
+    while fs.exists(target):
+        number += 1
+        target = paths.backup_dir / f"{stem}__{number}{paths.inventory_csv.suffix}"
+    fs.copy_verified(paths.inventory_csv, target)
+    return target
+
+
+class Restored(NamedTuple):
+    missing: list[str]  # captured names whose row is gone
+    not_saved: bool  # nothing was written: the file could not be copied first
+
+
+def restore_unwritten(
+    inventory: Inventory,
+    state: ProjectState,
+    paths: CampaignPaths,
+    fs: FileSystem | None = None,
+) -> Restored:
+    """Puts the changes kept in `state.json` on the list as read from the file, then
+    writes it, after a copy of that file to `BACKUP/`."""
+    changes = state.unwritten_rows
+    if not changes:
+        return Restored([], False)
+    fs = fs or RealFileSystem()
+    try:
+        images = {p.stem for p in fs.list_dir(paths.raw_dir) if p.suffix.lower() != ".xmp"}
+    except OSError:
+        images = None
+    missing = inventory.apply_unwritten(changes, images)
+    applied = sorted(inventory.unwritten_rows())  # what now differs from the file
+    journal = Journal(paths.logs_dir)
+    try:
+        backup = backup_inventory(paths, fs, now=datetime.now()) if applied else None
+    except OSError as exc:
+        # No date matches this one: the next write raises E-13, and its "Overwrite"
+        # copies the file first.
+        inventory.file_mtime = -1.0
+        get_logger().warning("inventory: no copy, nothing written", exc_info=True)
+        _log_quietly(journal, "unwritten_not_saved", level="error", details={"error": str(exc)})
+        return Restored(missing, True)
+    try:
+        if applied:
+            inventory.save(paths.inventory_csv)
+        state.unwritten_rows = {}
+        save_state(state, paths.state_json)
+    except OSError:  # kept in memory and in state.json, written at the next occasion
+        get_logger().warning("inventory: unwritten rows not saved yet", exc_info=True)
+    details = {"rows": applied, "left": sorted(set(changes) - set(applied) - set(missing))}
+    if backup is not None:
+        details["backup"] = backup.name
+    _log_quietly(journal, "unwritten_restored", details=details)
+    if missing:
+        rows = {name: changes[name]["to"] for name in missing}
+        _log_quietly(journal, "unwritten_missing", level="warn", details={"rows": rows})
+    return Restored(missing, False)
+
+
+def _log_quietly(journal: Journal, action: str, **entry: Any) -> None:
+    try:
+        journal.log("CSV", action, **entry)
+    except OSError:
+        get_logger().warning("inventory: %s not written to the journal", action, exc_info=True)
+
+
+def _find_cursor(inventory: Inventory, context: dict[str, Any]) -> int:
+    """Where the next expected name now stands in a list that may have been edited.
+
+    The index is kept unless something shows that the row moved: its name found
+    elsewhere, or neighbouring names that moved.
+    """
+    names = [row[inventory.name_column] for row in inventory.rows]
+    position = {name: index for index, name in enumerate(names)}
+    name, status = context["name"], context["status"]
+    slot = position[name] if name in position else _slot_from_neighbours(position, context)
+    if slot < len(names) and (status == "done" or inventory.rows[slot][STATUS_COLUMN] == "todo"):
+        return slot
+    todo = [i for i, row in enumerate(inventory.rows) if row[STATUS_COLUMN] == "todo"]
+    after = next((i for i in todo if i >= slot), None)
+    if after is not None:
+        return after
+    # A finished list stays finished; a row skipped earlier is only taken back when the
+    # expected one is no longer to be done and nothing else follows.
+    return todo[0] if name and todo else len(names)
+
+
+def _slot_from_neighbours(position: dict[str, int], context: dict[str, Any]) -> int:
+    index = context["index"]
+    below = next(
+        ((n, position[name]) for n, name in enumerate(context["before"], 1) if name in position),
+        None,
+    )
+    above = next(
+        ((n, position[name]) for n, name in enumerate(context["after"], 1) if name in position),
+        None,
+    )
+    if below and above and above[1] <= below[1]:  # reordered: nothing to conclude
+        return index
+    if below:
+        offset, at = below
+        ceiling = above[1] - 1 if above else len(position) - 1
+        return min(at + offset, max(at + 1, ceiling))
+    if above:
+        offset, at = above
+        return max(0, at - offset)
+    return index
+
+
+def resume_inventory(
+    campaign: Campaign, inventory: Inventory, state: ProjectState, paths: CampaignPaths
+) -> Restored:
+    """At opening, once the lock is held: writes what was left unwritten, and finds the
+    next expected name again if the file was edited meanwhile."""
+    restored = restore_unwritten(inventory, state, paths)
+    context = state.cursor_row
+    # A record older than the cursor (written by another version) says nothing.
+    current = context is not None and context["index"] == state.csv_cursor
+    if campaign.naming.source != "idno" and current:
+        cursor = _find_cursor(inventory, context)
+        if cursor != state.csv_cursor:
+            state.csv_cursor = cursor
+            state.cursor_row = inventory.cursor_context(cursor)
+            try:
+                save_state(state, paths.state_json)
+            except OSError:
+                get_logger().warning("inventory: cursor not saved", exc_info=True)
+    inventory.cursor = state.csv_cursor
+    return restored
+
+
+def reload_inventory(
+    campaign: Campaign,
+    inventory: Inventory,
+    loaded: Inventory,
+    state: ProjectState,
+    paths: CampaignPaths,
+) -> Restored:
+    """Replaces the list, in place, with `loaded` (the operator's file). What the
+    application could not write is carried over, and the next expected name is found
+    again."""
+    context = inventory.cursor_context(state.csv_cursor)
+    state.unwritten_rows = inventory.unwritten_rows()
+    inventory.replace_content(loaded)
+    restored = restore_unwritten(inventory, state, paths)
+    if campaign.naming.source != "idno":
+        state.csv_cursor = _find_cursor(inventory, context)
+    inventory.cursor = state.csv_cursor
+    state.cursor_row = inventory.cursor_context(state.csv_cursor)
+    try:
+        save_state(state, paths.state_json)
+    except OSError:
+        get_logger().warning("inventory: cursor not saved", exc_info=True)
+    return restored
 
 
 # --- (de)serialization -------------------------------------------------------

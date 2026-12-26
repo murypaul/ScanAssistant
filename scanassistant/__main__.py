@@ -60,7 +60,13 @@ from scanassistant.i18n import (
 from scanassistant.imaging.decoders import default_decoder
 from scanassistant.journal import techlog
 from scanassistant.journal.journal import Journal
-from scanassistant.project.campaign import Campaign, OpenedCampaign, create_campaign, open_campaign
+from scanassistant.project.campaign import (
+    Campaign,
+    OpenedCampaign,
+    create_campaign,
+    open_campaign,
+    resume_inventory,
+)
 from scanassistant.project.campaign_copy import (
     DEFAULT_GROUPS,
     GROUPS,
@@ -162,6 +168,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     return run_gui()
 
 
+def _name_column_not_found(exc: ScanAssistantError) -> bool:
+    """Whether a CSV was refused for lack of a name column, not for what its rows hold."""
+    if not isinstance(exc, InvalidCsvError):
+        return False
+    problems = exc.details.get("problems", [])
+    return any(getattr(p, "key", "") == "msg.csv.no_name_column" for p in problems)
+
+
 def _run_create_campaign(args: argparse.Namespace) -> int:
     campaign = Campaign(name=args.name)
     campaign.capture.watched_folder = str(args.watched_folder)
@@ -173,7 +187,7 @@ def _run_create_campaign(args: argparse.Namespace) -> int:
         created = create_campaign(args.root, campaign, args.csv, has_header=not args.no_header)
     except ScanAssistantError as exc:
         print(t("cli.create_campaign_failed", error=str(exc)))
-        if isinstance(exc, InvalidCsvError) and not args.no_header:
+        if not args.no_header and _name_column_not_found(exc):
             print(t("cli.create_campaign_no_header_hint"))
         return 1
 
@@ -333,7 +347,16 @@ def _run_capture(args: argparse.Namespace) -> int:
         lock.release()
 
 
+def _restore_unwritten(opened: OpenedCampaign) -> None:
+    restored = resume_inventory(opened.campaign, opened.inventory, opened.state, opened.paths)
+    if restored.missing:
+        print(t("project.unwritten_missing", names=", ".join(restored.missing)), file=sys.stderr)
+    if restored.not_saved:
+        print(t("project.unwritten_not_saved"), file=sys.stderr)
+
+
 def _drive_capture(args: argparse.Namespace, opened: OpenedCampaign, *, lock: ProjectLock) -> int:
+    _restore_unwritten(opened)
     watched_folder = args.watched_folder or (
         Path(opened.campaign.capture.watched_folder)
         if opened.campaign.capture.watched_folder
@@ -372,7 +395,8 @@ def _drive_capture(args: argparse.Namespace, opened: OpenedCampaign, *, lock: Pr
             print(f"  - {localized(line)}")
         if report.failed_steps:
             print(t("capture.recovery_incomplete"), file=sys.stderr)
-    session.initial_scan()  # ignores pre-existing files by default
+    for event in session.initial_scan():  # ignores pre-existing files by default
+        _print_event(event)
 
     poll_interval = args.poll_interval or poll_interval_s(
         opened.campaign.capture.stabilization_delay_s
@@ -402,6 +426,7 @@ def _run_recenter(args: argparse.Namespace) -> int:
         print(t("cli.capture_open_failed", error=str(exc)))
         return 1
     try:
+        _restore_unwritten(opened)
         journal = Journal(opened.paths.logs_dir)
         decoder = default_decoder()
         settings = SessionSettings.from_config(load_config())

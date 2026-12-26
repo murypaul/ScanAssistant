@@ -704,6 +704,34 @@ _STRINGS: dict[str, str] = {
     ),
     "error.E-13": "L'inventaire a été modifié par un autre programme.",
     "error.E-14": "Campagne déjà ouverte (poste {host}, PID {pid}).",
+    "project.name_column_fallback": (
+        "Noms lus dans la colonne « {column} ». Si « {column} » est un nom et non un titre, "
+        "il manque dans la liste : vérifier avant la prise de vue."
+    ),
+    "project.csv_reload_failed": (
+        "inventory.csv non rechargé, ancienne liste gardée : {problem}\n"
+        "Corriger le fichier, puis Campagne > CSV > Recharger."
+    ),
+    "project.csv_export_failed": (
+        "CSV non exporté : {problem}\nCorriger, puis refaire Campagne > CSV > Exporter vers…"
+    ),
+    "project.export_failed": (
+        "Copie interrompue : {problem}\nLes fichiers de la campagne sont intacts. "
+        "Vérifier la destination, retirer un fichier copié en partie, puis Exporter."
+    ),
+    "project.reset_refused_csv_changed": (
+        "Remise à zéro non faite : inventory.csv a été modifié hors de l'application.\n"
+        "Campagne > CSV > Recharger, puis recommencer."
+    ),
+    "project.unwritten_not_saved": (
+        "inventory.csv non mis à jour : copie impossible dans BACKUP/.\n"
+        "Libérer de la place ou vérifier le dossier, puis Campagne > CSV > Recharger."
+    ),
+    "project.unwritten_missing": (
+        "Photographiés mais absents d'inventory.csv : {names}. "
+        "Non ajoutés ; fichiers gardés dans RAW/."
+    ),
+    "project.csv_file_missing": "le fichier n'est plus dans le dossier de la campagne",
     "project.foreign_lock": (
         "Campagne restée ouverte sur {host}. Vérifiez qu'elle y est fermée avant la prise de vue."
     ),

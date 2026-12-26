@@ -43,15 +43,25 @@ from scanassistant.gui.widgets.decimal_input import DecimalSpinBox
 from scanassistant.gui.widgets.export_queue_panel import ExportQueuePanel
 from scanassistant.gui.widgets.log_table import LogTableWidget
 from scanassistant.gui.widgets.naming_settings import NamingSettingsWidget
-from scanassistant.i18n import t
+from scanassistant.i18n import localized, t
 from scanassistant.imaging import framing
 from scanassistant.journal.journal import Journal
-from scanassistant.project.campaign import MODE_MASTER, Campaign, NamingConfig, save_campaign
-from scanassistant.project.errors import InvalidCampaignError
+from scanassistant.journal.techlog import get_logger
+from scanassistant.project.campaign import (
+    MODE_MASTER,
+    Campaign,
+    NamingConfig,
+    Restored,
+    adopt_name_column,
+    reload_inventory,
+    save_campaign,
+)
+from scanassistant.project.errors import InvalidCampaignError, InvalidCsvError
 from scanassistant.project.inventory import (
     STATUS_COLUMN,
     Inventory,
     export_inventory,
+    has_been_modified_externally,
     load_inventory,
 )
 from scanassistant.project.layout import CampaignPaths
@@ -67,6 +77,19 @@ def _naming_summary(naming: NamingConfig) -> dict[str, Any]:
         "idno_pattern": naming.idno_pattern,
         "chart_template": naming.chart_template,
     }
+
+
+_PROBLEMS_SHOWN = 3  # rows named in a refused reload, the rest counted
+
+
+def restored_notices(restored: Restored) -> list[str]:
+    """What putting the unwritten progress back on `inventory.csv` could not do."""
+    notices = []
+    if restored.missing:
+        notices.append(t("project.unwritten_missing", names=", ".join(restored.missing)))
+    if restored.not_saved:
+        notices.append(t("project.unwritten_not_saved"))
+    return notices
 
 
 class ProjectScreen(QWidget):
@@ -93,11 +116,21 @@ class ProjectScreen(QWidget):
         self.notice_label = QLabel()
         self.notice_label.setProperty("role", "warning")
         self.notice_label.setWordWrap(True)
+        self.notice_label.setTextFormat(Qt.TextFormat.PlainText)  # quotes file contents
         self.notice_label.setVisible(False)
+
+        # What the last action on this screen could not do, until it is done again.
+        self.action_notice_label = QLabel()
+        self.action_notice_label.setProperty("role", "warning")
+        self.action_notice_label.setWordWrap(True)
+        self.action_notice_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.action_notice_label.setVisible(False)
+        self._notice_source = ""
 
         self._tabs = QTabWidget()
         layout = QVBoxLayout(self)
         layout.addWidget(self.notice_label)
+        layout.addWidget(self.action_notice_label)
         layout.addWidget(self._tabs)
         layout.addWidget(self.start_capture_button)
 
@@ -130,6 +163,7 @@ class ProjectScreen(QWidget):
         self.journal = journal
         self.notice_label.setText(notice)
         self.notice_label.setVisible(bool(notice))
+        self._show_action_notice("")
         self._refresh_all()
 
     def refresh(self) -> None:
@@ -263,6 +297,12 @@ class ProjectScreen(QWidget):
         )
         if answer != QMessageBox.StandardButton.Yes:
             return
+        if self._inventory_changed_outside():
+            # The reset rewrites the file from the list in memory.
+            self._log("PROJECT", "reset_refused", level="warn", result="error")
+            self._show_action_notice(t("project.reset_refused_csv_changed"), "reset")
+            return
+        self._show_action_notice("")
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
             reset_campaign(self.paths, self.inventory, self.state, self.journal, RealFileSystem())
@@ -385,8 +425,15 @@ class ProjectScreen(QWidget):
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
             result = export_derivatives(self.paths, destination, layout=layout)
+        except Exception as exc:  # noqa: BLE001 — raised in a Qt slot, it would be lost
+            self._report_failure(
+                "PROJECT", "bulk_export_failed", "project.export_failed", exc, "copies"
+            )
+            return
         finally:
             QApplication.restoreOverrideCursor()
+        if self._notice_source == "copies":
+            self._show_action_notice("")
         self.journal.log(
             "PROJECT",
             "bulk_export",
@@ -1077,20 +1124,91 @@ class ProjectScreen(QWidget):
         self.csv_search_edit.selectAll()
 
     def reload_csv(self) -> None:
-        """Project ▸ CSV ▸ Reload (E-13)."""
+        """Project ▸ CSV ▸ Reload (E-13). A file that cannot be read leaves the list
+        as it was, and says why."""
         if self.campaign is None or self.paths is None or self.journal is None:
             return
-        self.inventory = load_inventory(self.paths.inventory_csv, self.campaign.naming.csv_column)
-        self.inventory.cursor = self.state.csv_cursor if self.state is not None else 0
-        self.journal.log("CSV", "external_reload")
+        if self.inventory is None or self.state is None:
+            return
+        try:
+            inventory = load_inventory(self.paths.inventory_csv, self.campaign.naming.csv_column)
+        except Exception as exc:  # noqa: BLE001 — raised in a Qt slot, it would be lost
+            self._report_failure("CSV", "reload_failed", "project.csv_reload_failed", exc, "reload")
+            return
+        # In place: the sessions built on this list must not keep the old one.
+        restored = reload_inventory(
+            self.campaign, self.inventory, inventory, self.state, self.paths
+        )
+        column = adopt_name_column(self.campaign, self.inventory, self.paths)
+        notices = []
+        if column is not None:
+            notices.append(t("project.name_column_fallback", column=column))
+        notices.extend(restored_notices(restored))
+        if notices:
+            self._show_action_notice("\n".join(notices), "reload")
+        elif self._notice_source != "copies":
+            self._show_action_notice("")
         self._refresh_csv()
+        self._log("CSV", "external_reload")
 
     def export_csv(self, destination: Path) -> None:
         """Project ▸ CSV ▸ Export to…"""
         if self.paths is None or self.journal is None:
             return
-        export_inventory(self.paths.inventory_csv, destination)
-        self.journal.log("CSV", "exported", details={"to": str(destination)})
+        try:
+            export_inventory(self.paths.inventory_csv, destination)
+        except Exception as exc:  # noqa: BLE001 — raised in a Qt slot, it would be lost
+            self._report_failure(
+                "CSV", "export_failed", "project.csv_export_failed", exc, "csv_export"
+            )
+            return
+        if self._notice_source == "csv_export":  # a notice left by a reload stays
+            self._show_action_notice("")
+        self._log("CSV", "exported", details={"to": str(destination)})
+
+    def _inventory_changed_outside(self) -> bool:
+        known = self.inventory.file_mtime
+        try:
+            return known is not None and has_been_modified_externally(
+                self.paths.inventory_csv, known
+            )
+        except OSError:
+            return False  # no file left to overwrite
+
+    def _show_action_notice(self, text: str, source: str = "") -> None:
+        self._notice_source = source if text else ""
+        self.action_notice_label.setText(text)
+        self.action_notice_label.setVisible(bool(text))
+
+    def _report_failure(
+        self, event_type: str, action: str, key: str, exc: Exception, source: str
+    ) -> None:
+        get_logger().warning("%s: %s", event_type, action, exc_info=exc)
+        self._log(
+            event_type,
+            action,
+            level="warn",
+            details={"error": f"{type(exc).__name__}: {exc}"},
+            result="error",
+        )
+        problem = str(exc) if source == "copies" else self._csv_problem(exc)
+        self._show_action_notice(t(key, problem=problem), source)
+
+    def _csv_problem(self, exc: Exception) -> str:
+        if isinstance(exc, InvalidCsvError):
+            problems = list(exc.details.get("problems", []))
+            shown = "; ".join(localized(p) for p in problems[:_PROBLEMS_SHOWN])
+            more = len(problems) - _PROBLEMS_SHOWN
+            return f"{shown} (+{more})" if more > 0 else shown
+        if isinstance(exc, FileNotFoundError) and not self.paths.inventory_csv.exists():
+            return t("project.csv_file_missing")
+        return str(exc)
+
+    def _log(self, event_type: str, action: str, **entry: Any) -> None:
+        try:
+            self.journal.log(event_type, action, **entry)
+        except OSError:
+            get_logger().warning("%s: %s not written to the journal", event_type, action)
 
     def _show_csv_context_menu(self, pos: QPoint) -> None:
         row = self.csv_table.currentRow()

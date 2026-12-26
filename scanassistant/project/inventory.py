@@ -8,8 +8,9 @@ import itertools
 import re
 import shutil
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from pathlib import Path
+from typing import Any
 
 from scanassistant.i18n import msg
 from scanassistant.project.errors import InvalidCsvError
@@ -22,6 +23,7 @@ MAX_NAME_LENGTH = 100  # default; operator-configurable (config.json:csv.max_nam
 MAX_NAME_LENGTH_CEILING = 300  # hard ceiling: config.py validates against this
 DELIMITER_CANDIDATES = (";", ",", "\t")
 
+_NEIGHBOURS = 5  # names kept on each side of the cursor
 _INVALID_CHARS_PATTERN = re.compile(r"[^A-Za-z0-9._-]")
 _TODO_STATUS_ALIASES = {"", "todo", "à faire", "a faire", "a_faire"}
 _DONE_STATUS_ALIASES = {"done", "fait"}
@@ -41,6 +43,100 @@ class Inventory:
     name_column: str
     delimiter: str
     cursor: int = 0
+    file_mtime: float | None = field(default=None, compare=False)
+    """Modification time of the file when these rows were last read from it or written
+    to it: a file that no longer has it was changed by another program."""
+    _written: dict[str, tuple[str, str]] = field(
+        default_factory=dict, init=False, compare=False, repr=False
+    )
+
+    def replace_content(self, other: Inventory) -> None:
+        """Takes the rows of a reload, in place: every holder of this inventory sees them."""
+        for attribute in fields(self):
+            setattr(self, attribute.name, getattr(other, attribute.name))
+
+    # --- progress not yet in the file ------------------------------------
+
+    def _progress(self) -> dict[str, tuple[str, str]]:
+        return {
+            row[self.name_column]: (
+                row.get(STATUS_COLUMN, "todo"),
+                row.get(SOURCE_FILE_COLUMN, ""),
+            )
+            for row in self.rows
+        }
+
+    def unwritten_rows(self) -> dict[str, dict[str, Any]]:
+        """What the application changed since the file was last read or written, by name.
+        `to`: `[status, source_file]` now, absent for a row it removed or renamed; `was`:
+        the same in the file; `row`: the other columns of a row the file never had."""
+        progress = self._progress()
+        managed = (self.name_column, STATUS_COLUMN, SOURCE_FILE_COLUMN)
+        changes: dict[str, dict[str, Any]] = {}
+        for row in self.rows:
+            name = row[self.name_column]
+            if name not in self._written:
+                others = {key: value for key, value in row.items() if key not in managed}
+                changes[name] = {"to": list(progress[name]), "row": others}
+            elif progress[name] != self._written[name]:
+                changes[name] = {"to": list(progress[name]), "was": list(self._written[name])}
+        for name, written in self._written.items():
+            if name not in progress:
+                changes[name] = {"was": list(written)}
+        return changes
+
+    def apply_unwritten(
+        self, changes: dict[str, dict[str, Any]], images: set[str] | None = None
+    ) -> list[str]:
+        """Puts those changes on a list read from the file. Returns the captured names
+        whose row is no longer there.
+
+        `images`: the names that have a file in `RAW/` (`None` when unknown): a name is
+        not marked as captured without one, nor its row removed with one. A row changed
+        to something else since is left as it is.
+        """
+        blank = ("todo", "")
+        missing = []
+        for name, change in changes.items():
+            target = tuple(change["to"]) if "to" in change else None
+            was = tuple(change.get("was", blank))
+            row = self.row(name)
+            current = self._progress()[name] if row is not None else None
+            if target is None:
+                if current in (was, blank) and (images is None or name not in images):
+                    self.remove_row(name)
+                continue
+            taken = target != blank
+            if taken and images is not None and name not in images:
+                continue
+            if "row" in change:
+                row = self._restore_row(name, change["row"])
+                current = self._progress()[name]
+            if row is None:
+                if taken:
+                    missing.append(name)
+                continue
+            if current in (was, target) or (taken and current == blank):
+                row[STATUS_COLUMN], row[SOURCE_FILE_COLUMN] = target
+        return missing
+
+    def _restore_row(self, name: str, values: dict[str, str]) -> dict[str, str]:
+        """The row of `name`, added at the end if there is none; `values` only fill
+        what is empty."""
+        for column in values:
+            if column not in self.fieldnames:
+                self.fieldnames.append(column)
+                for row in self.rows:
+                    row[column] = ""
+        row = self.row(name)
+        if row is None:
+            row = dict.fromkeys(self.fieldnames, "")
+            row[self.name_column] = name
+            row[STATUS_COLUMN] = "todo"
+            self.rows.append(row)
+        for column, value in values.items():
+            row[column] = row.get(column) or value
+        return row
 
     # --- cursor --------------------------------------------------------
 
@@ -48,6 +144,19 @@ class Inventory:
         if 0 <= self.cursor < len(self.rows):
             return self.cursor
         return None
+
+    def cursor_context(self, index: int) -> dict[str, Any]:
+        """What identifies the row at `index` in a list edited later: its name and status
+        (empty past the end) and the names around it, nearest first."""
+        names = [row[self.name_column] for row in self.rows]
+        inside = 0 <= index < len(names)
+        return {
+            "index": index,
+            "name": names[index] if inside else "",
+            "status": self.rows[index].get(STATUS_COLUMN, "todo") if inside else "",
+            "before": names[max(0, index - _NEIGHBOURS) : index][::-1],
+            "after": names[index + 1 : index + 1 + _NEIGHBOURS],
+        }
 
     def current_name(self) -> str | None:
         index = self.current_index()
@@ -202,6 +311,8 @@ class Inventory:
         writer.writeheader()
         writer.writerows(self.rows)
         atomic_write_text(path, buffer.getvalue())
+        self.file_mtime = _mtime(path)
+        self._written = self._progress()
 
 
 @dataclass
@@ -368,9 +479,14 @@ def load_inventory(path: Path, name_column: str) -> Inventory:
     live `csv.max_name_length` setting): every row here was already valid
     when written, under whatever setting was active then.
     """
-    return import_csv(
+    # Taken before reading: a change made during the read is then seen as one.
+    mtime = _mtime(path)
+    inventory = import_csv(
         path, name_column, max_name_length=MAX_NAME_LENGTH_CEILING, skip_managed_columns=True
     ).inventory
+    inventory.file_mtime = mtime
+    inventory._written = inventory._progress()
+    return inventory
 
 
 def export_inventory(inventory_path: Path, destination: Path) -> None:
@@ -384,6 +500,13 @@ def has_been_modified_externally(path: Path, known_mtime: float) -> bool:
 
 
 # --- internal helpers -------------------------------------------------------
+
+
+def _mtime(path: Path) -> float | None:
+    try:
+        return Path(path).stat().st_mtime
+    except OSError:
+        return None
 
 
 def validate_name(name: str, *, max_name_length: int = MAX_NAME_LENGTH) -> None:

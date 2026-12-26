@@ -128,6 +128,12 @@ class ProjectState(Persisted):
     file_marks: dict[str, dict[str, Any]] = field(default_factory=dict)
     # `master` mode: the frame proposed for the next image; omitted while unset.
     last_frame: LastFrameState | None = None
+    # Changes that could not be written to `inventory.csv` (changed by another
+    # program), as `Inventory.unwritten_rows` gives them; omitted while empty.
+    unwritten_rows: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # `Inventory.cursor_context` of `csv_cursor`, to find the row again in a file edited
+    # since; omitted until a cursor has been saved.
+    cursor_row: dict[str, Any] | None = None
 
 
 # Keys omitted from the file while at their default value, with that default.
@@ -136,6 +142,8 @@ _OMITTED_AT_DEFAULT: dict[str, Any] = {
     "chart_armed": False,
     "file_marks": {},
     "last_frame": None,
+    "unwritten_rows": {},
+    "cursor_row": None,
 }
 
 
@@ -174,7 +182,8 @@ _STATE_KEYS = frozenset(
     {
         "schema_version", "mode", "csv_cursor", "current_image", "export_queue",
         "ignored_files", "pause_queue", "error_images", "current_idno", "chart_armed",
-        "file_marks", "last_frame",
+        "file_marks", "last_frame", "unwritten_rows",
+        "cursor_row",
     }
 )  # fmt: skip
 
@@ -230,6 +239,8 @@ def _from_dict(data: dict[str, Any], reader: Reader | None = None) -> ProjectSta
         chart_armed=_typed(data, "chart_armed", bool, False),
         file_marks=_file_marks(data.get("file_marks", {})),
         last_frame=_last_frame(data.get("last_frame"), reader),
+        unwritten_rows=_unwritten_rows(data.get("unwritten_rows")),
+        cursor_row=_cursor_row(data.get("cursor_row")),
     )
     for key, value in data.items():
         if key not in _STATE_KEYS:
@@ -256,6 +267,41 @@ def _typed(data: dict[str, Any], key: str, kind: type, default: Any) -> Any:
     if not isinstance(value, kind):
         raise InvalidCampaignError(f"state.json {key}", msg("msg.value.type", kind=kind.__name__))
     return value
+
+
+def _unwritten_rows(value: Any) -> dict[str, dict[str, Any]]:
+    """A damaged entry is left aside: it must not stop the campaign from opening."""
+    if not isinstance(value, dict):
+        return {}
+    changes: dict[str, dict[str, Any]] = {}
+    for name, change in value.items():
+        if not isinstance(change, dict):
+            continue
+        entry: dict[str, Any] = {
+            key: change[key] for key in ("to", "was") if _progress_pair(change.get(key))
+        }
+        if not entry or ("to" in change and "to" not in entry):  # never read as a removal
+            continue
+        if isinstance(change.get("row"), dict):
+            entry["row"] = {str(k): str(v) for k, v in change["row"].items()}
+        changes[str(name)] = entry
+    return changes
+
+
+def _progress_pair(value: Any) -> bool:
+    return (
+        isinstance(value, list)
+        and len(value) == 2
+        and value[0] in ("todo", "done")
+        and isinstance(value[1], str)
+    )
+
+
+def _cursor_row(value: Any) -> dict[str, Any] | None:
+    kinds = {"index": int, "name": str, "status": str, "before": list, "after": list}
+    if isinstance(value, dict) and all(isinstance(value.get(k), t) for k, t in kinds.items()):
+        return value
+    return None
 
 
 def _file_marks(value: Any) -> dict[str, dict[str, Any]]:

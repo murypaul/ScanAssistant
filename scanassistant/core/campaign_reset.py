@@ -73,11 +73,13 @@ def reset_campaign(
     inventory.save(paths.inventory_csv)
 
     state.csv_cursor = 0
+    state.cursor_row = inventory.cursor_context(0)
     state.current_image = None
     state.export_queue = []
     state.ignored_files = []
     state.pause_queue = []
     state.error_images = []
+    state.unwritten_rows = {}
     save_state(state, paths.state_json)
 
     journal.log(
