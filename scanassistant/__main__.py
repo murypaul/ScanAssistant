@@ -72,7 +72,8 @@ from scanassistant.project.campaign_copy import (
     printable,
     run_copy,
 )
-from scanassistant.project.errors import ScanAssistantError
+from scanassistant.project.errors import InvalidCsvError, ScanAssistantError
+from scanassistant.project.inventory import NAME_ALIASES
 from scanassistant.project.layout import CampaignPaths
 from scanassistant.project.lock import ProjectLock, acquire_lock, live_holder, log_foreign_lock
 from scanassistant.utils import exitcode
@@ -94,6 +95,7 @@ def build_parser() -> argparse.ArgumentParser:
     create.add_argument("--watched-folder", required=True, type=Path)
     create.add_argument("--extensions", default=".nef", help="Comma-separated list, e.g. .nef,.cr2")
     create.add_argument("--no-verify-checksum", action="store_true")
+    create.add_argument("--no-header", action="store_true", help=t("cli.no_header_help"))
 
     capture = subparsers.add_parser("capture", help=t("cli.capture_help"))
     capture.add_argument("--project", required=True, type=Path)
@@ -166,13 +168,21 @@ def _run_create_campaign(args: argparse.Namespace) -> int:
     campaign.capture.extensions = [e.strip() for e in args.extensions.split(",") if e.strip()]
     campaign.capture.verify_checksum = not args.no_verify_checksum
 
+    requested = campaign.naming.csv_column
     try:
-        create_campaign(args.root, campaign, args.csv)
+        created = create_campaign(args.root, campaign, args.csv, has_header=not args.no_header)
     except ScanAssistantError as exc:
         print(t("cli.create_campaign_failed", error=str(exc)))
+        if isinstance(exc, InvalidCsvError) and not args.no_header:
+            print(t("cli.create_campaign_no_header_hint"))
         return 1
 
     print(t("cli.create_campaign_done", root=str(args.root)))
+    # A lone column is taken as the names whatever its title: from a file without a title
+    # line, its first name has just become that title. The command has no preview to show it.
+    column = created.inventory.name_column
+    if column.lower() not in (requested.lower(), *NAME_ALIASES):
+        print(t("cli.create_campaign_title_taken", column=column))
     return 0
 
 

@@ -27,9 +27,11 @@ from scanassistant.core.naming import (
 from scanassistant.i18n import msg
 from scanassistant.imaging import framing
 from scanassistant.journal.journal import Journal
+from scanassistant.journal.techlog import get_logger
 from scanassistant.project.errors import InvalidCampaignError, MissingInventoryError
 from scanassistant.project.inventory import (
     MAX_NAME_LENGTH,
+    NAME_ALIASES,
     SOURCE_FILE_COLUMN,
     STATUS_COLUMN,
     Inventory,
@@ -715,6 +717,9 @@ def create_campaign(
     `Inventory.save`), so reloading it later never needs this parameter.
 
     `max_name_length`: operator-configurable (config.json:csv.max_name_length).
+
+    `campaign.naming.csv_column` is set to the column the names were actually
+    read from, which every later reload of the inventory looks for.
     """
     campaign.validate()
     by_idno = campaign.naming.source == "idno"
@@ -731,6 +736,8 @@ def create_campaign(
             max_name_length=max_name_length,
         )
         inventory = imported.inventory
+        campaign.naming.csv_column = inventory.name_column
+        campaign.validate()  # before anything is written: an empty title is refused
 
     paths = create_campaign_tree(root)
     if campaign.mode == MODE_MASTER and campaign.master.assembly.enabled:
@@ -788,9 +795,27 @@ def open_campaign(root: Path) -> OpenedCampaign:
         ) from exc
     if not paths.inventory_csv.exists():
         raise MissingInventoryError(has_backup=paths.inventory_csv_bak.exists())
-    inventory = load_inventory(paths.inventory_csv, campaign.naming.csv_column)
+    requested = campaign.naming.csv_column
+    inventory = load_inventory(paths.inventory_csv, requested)
     inventory.cursor = state.csv_cursor
+    if inventory.name_column.lower() not in (requested.lower(), *NAME_ALIASES):
+        campaign.naming.csv_column = inventory.name_column
+        _log_name_column_fallback(paths, requested, inventory.name_column)
     return OpenedCampaign(campaign=campaign, state=state, inventory=inventory, paths=paths)
+
+
+def _log_name_column_fallback(paths: CampaignPaths, requested: str, used: str) -> None:
+    """A campaign may name a column its inventory lacks: the only other one was taken."""
+    get_logger().warning("inventory: no column %r, names read from %r", requested, used)
+    try:
+        Journal(paths.logs_dir).log(
+            "CSV",
+            "name_column_fallback",
+            level="warn",
+            details={"requested": requested, "used": used},
+        )
+    except OSError:
+        get_logger().warning("inventory: fallback not written to the journal", exc_info=True)
 
 
 # --- (de)serialization -------------------------------------------------------

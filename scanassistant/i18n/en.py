@@ -9,6 +9,12 @@ STRINGS: dict[str, str] = {
     "cli.capture_help": "Run a headless capture session against a watched folder (M2)",
     "cli.create_campaign_done": "Campaign created at {root}",
     "cli.create_campaign_failed": "Could not create the campaign: {error}",
+    "cli.no_header_help": "The CSV has no title line: its first line is a name",
+    "cli.create_campaign_no_header_hint": "First CSV line is a name? Add --no-header",
+    "cli.create_campaign_title_taken": (
+        'Warning: first CSV line "{column}" read as the column title, not as a name. '
+        "If it is a name, create again in a new --root with --no-header"
+    ),
     "cli.capture_missing_watched_folder": (
         "No watched folder: pass --watched-folder or set it in campaign.json"
     ),
@@ -1193,6 +1199,7 @@ STRINGS: dict[str, str] = {
     "msg.csv.too_long": "line {line}: name exceeds {max} characters: {name!r}",
     "msg.csv.invalid_characters": "line {line}: invalid characters in name: {name!r}",
     "msg.csv.duplicate": "line {line}: duplicate name {name!r} (first seen at line {first})",
+    "msg.csv.managed_column": "the column {column!r} is reserved, it cannot hold the names",
     "msg.csv.no_name_column": "no column matches {requested!r} or the known aliases {aliases}",
     # --- Names (CSV list and typed names) ---
     "msg.name.unknown": "Unknown inventory name: {name!r}",

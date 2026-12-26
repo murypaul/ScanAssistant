@@ -222,6 +222,7 @@ def import_csv(
     fix_invalid_characters: bool = True,
     has_header: bool = True,
     max_name_length: int = MAX_NAME_LENGTH,
+    skip_managed_columns: bool = False,
 ) -> ImportedInventory:
     """Imports an external CSV (also used to reload `inventory.csv`).
 
@@ -238,6 +239,9 @@ def import_csv(
     [10;MAX_NAME_LENGTH_CEILING]); `load_inventory()` below always passes the
     ceiling instead, so a reload never rejects a name that was valid at
     import time under a looser setting than whatever is configured now.
+
+    `skip_managed_columns`: reload only. The `status` and `source_file` columns
+    the application added do not count when looking for a lone name column.
     """
     raw = Path(source_path).read_bytes()
     text, warnings = _decode_csv_bytes(raw)
@@ -261,7 +265,14 @@ def import_csv(
         original_fieldnames = [name_column] + [f"column_{i}" for i in range(2, len(first_row) + 1)]
         data_rows = itertools.chain([(1, first_row)], enumerate(raw_reader, start=2))
 
-    resolved_name_column = _resolve_name_column(original_fieldnames, name_column)
+    managed = (STATUS_COLUMN, SOURCE_FILE_COLUMN)
+    candidates = original_fieldnames
+    if skip_managed_columns:
+        candidates = [f for f in original_fieldnames if f not in managed]
+    resolved_name_column = _resolve_name_column(candidates, name_column)
+    if resolved_name_column.lower() in managed:
+        # The application writes these columns: names held there would be overwritten.
+        raise InvalidCsvError([msg("msg.csv.managed_column", column=resolved_name_column)])
 
     problems: list[str] = []
     character_fixes: list[tuple[str, str]] = []
@@ -350,13 +361,16 @@ def import_csv(
 
 
 def load_inventory(path: Path, name_column: str) -> Inventory:
-    """Reloads `inventory.csv` for an already-created campaign (same rules as import).
+    """Reloads `inventory.csv` for an already-created campaign (same rules as import,
+    except that a single column besides the application's own is taken for the names).
 
     Always permissive on name length (`MAX_NAME_LENGTH_CEILING`, never the
     live `csv.max_name_length` setting): every row here was already valid
     when written, under whatever setting was active then.
     """
-    return import_csv(path, name_column, max_name_length=MAX_NAME_LENGTH_CEILING).inventory
+    return import_csv(
+        path, name_column, max_name_length=MAX_NAME_LENGTH_CEILING, skip_managed_columns=True
+    ).inventory
 
 
 def export_inventory(inventory_path: Path, destination: Path) -> None:

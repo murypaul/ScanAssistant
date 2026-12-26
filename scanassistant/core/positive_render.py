@@ -9,8 +9,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-import numpy as np
-
 from scanassistant.core.queue import ContentFrameOutcome, ExportContext
 from scanassistant.imaging import print_engine
 from scanassistant.imaging.geometry import FrameGeometry, apply_geometry
@@ -80,10 +78,13 @@ def render_positive_jpeg(
         size_mode=framing.size_mode,
         final_dimensions_px=final_dimensions_px,
     )
-    linear = geometry.pixels.astype(np.float64) / 65535.0
+    # Les codes 16 bits restent tels quels : le rendu les lit par tables, sans copie flottante.
+    linear = print_engine.linear_input(geometry.pixels)
+    frame_in_output = geometry.frame_in_output
+    del development, geometry  # le développement pleine image n'a plus d'usage
     result = print_engine.render_print_from_linear(
         linear,
-        geometry.frame_in_output,
+        frame_in_output,
         overrides=overrides,
         horizontal_flip=positive_cfg.horizontal_flip,
     )
@@ -101,7 +102,7 @@ def render_positive_jpeg(
         paths,
         name,
         linear,
-        geometry.frame_in_output,
+        frame_in_output,
         fingerprint,
         content_frame=fraction if automatic else None,
         content_mask_source=result.content_mask_source if automatic else None,

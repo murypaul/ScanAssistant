@@ -148,6 +148,9 @@ def save(
 ) -> None:
     """Downsamples and persists `linear`/`frame_in_output`, atomically.
 
+    `linear` is a float array in [0, 1] or the `uint16` codes of the
+    development (`code / 65535`); the entry written is the same for both.
+
     `content_frame` (x/y/w/h fractions of `linear`'s own width/height) and
     `content_mask_source` are the *automatic* content-frame detection the
     caller's own render already computed (GrabCut or the inset fallback) —
@@ -166,6 +169,8 @@ def save(
         height, width = linear.shape[:2]
         scale = min(1.0, _MAX_DIM / max(height, width))
         source = linear.astype(np.float32)
+        if linear.dtype == np.uint16:
+            source /= np.float32(65535.0)
         if scale < 1.0:
             small = cv2.resize(
                 source,

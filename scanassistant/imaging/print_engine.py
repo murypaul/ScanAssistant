@@ -13,10 +13,17 @@ new detector. No dependency on PySide6.
 
 `render_print_from_linear` is the core, directly testable on synthetic
 arrays; `render_print` is the thin RAW/geometry orchestration around it.
+
+The linear input is either a float array in [0, 1] or the 16-bit codes of
+the RAW development themselves (`uint16`, standing for `code / 65535`).
+With codes, a tone depends only on one of 65536 values per channel: it is
+computed once per value and looked up, instead of once per pixel, with the
+same result to the last bit.
 """
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -26,6 +33,7 @@ import numpy as np
 from scanassistant.imaging.content_framing import detect_content_frame
 from scanassistant.imaging.geometry import FrameGeometry, apply_geometry
 from scanassistant.imaging.raw import RawDecoder
+from scanassistant.journal.techlog import get_logger
 
 _REC709 = np.array([0.2126, 0.7152, 0.0722])
 _THRESHOLD = 1.0 / 65535.0  # guards log(0) on a pixel at or above Dmin
@@ -60,6 +68,13 @@ _DENSITY_PERCENTILE_HIGH = 99.5
 _BILATERAL_SIGMA_COLOR = 0.12
 _BILATERAL_SIGMA_SPACE = 15.0
 _BILATERAL_DETAIL_BOOST = 2.2
+
+# Every value a 16-bit code can stand for, and what GrabCut sees of each.
+_CODE_VALUES = np.arange(65536, dtype=np.float64) / 65535.0
+_CODE_PREVIEW8 = np.clip(np.sqrt(np.clip(_CODE_VALUES, 0, 1)) * 255, 0, 255).astype(np.uint8)
+# Table lookups run block by block: no full-size temporary array.
+_BLOCK_ROWS = 128
+_SUM_BLOCK = 1 << 16
 
 
 @dataclass(frozen=True)
@@ -155,14 +170,24 @@ def render_print(
         size_mode=size_mode,
         final_dimensions_px=final_dimensions_px,
     )
-    linear = geometry.pixels.astype(np.float64) / 65535.0
+    linear = linear_input(geometry.pixels)
+    frame_in_output = geometry.frame_in_output
+    del development, geometry  # the full RAW development is no longer needed
     return render_print_from_linear(
         linear,
-        geometry.frame_in_output,
+        frame_in_output,
         overrides=overrides,
         horizontal_flip=horizontal_flip,
         crop_to_content=crop_to_content,
     )
+
+
+def linear_input(pixels: np.ndarray) -> np.ndarray:
+    """A linear development, as `render_print_from_linear` takes it: 16-bit
+    codes are kept as they are, anything else is scaled to float [0, 1]."""
+    if pixels.dtype == np.uint16:
+        return pixels
+    return pixels.astype(np.float64) / 65535.0
 
 
 def render_print_from_linear(
@@ -176,7 +201,9 @@ def render_print_from_linear(
     cached_content_mask_source: str | None = None,
 ) -> PrintResult:
     """Core algorithm on an already linear, already geometry-cropped array
-    — `linear` is RGB, float64, [0, 1].
+    — `linear` is RGB, either float64 [0, 1] or `uint16` codes (module
+    docstring). Should the computation from codes fail, the same render is
+    done again from the float array, and the failure is logged.
 
     Any `overrides` field left `None` computes exactly as before (fully
     automatic); a set field short-circuits that group's own computation.
@@ -205,6 +232,36 @@ def render_print_from_linear(
     transform. Never mixed with the default: two different coordinate
     conventions for the same field would be a much worse trap than the
     extra parameter."""
+    options = {
+        "overrides": overrides,
+        "horizontal_flip": horizontal_flip,
+        "crop_to_content": crop_to_content,
+        "cached_content_frame": cached_content_frame,
+        "cached_content_mask_source": cached_content_mask_source,
+    }
+    if linear.dtype == np.uint16:
+        try:
+            return _render(linear, frame_in_output, **options)
+        except Exception:  # noqa: BLE001 — the float computation is the safe way out
+            get_logger().warning(
+                "positive: table computation failed, computing every pixel instead",
+                exc_info=True,
+            )
+        # Converted outside the handler: the failed attempt's arrays are released first.
+        linear = linear.astype(np.float64) / 65535.0
+    return _render(linear, frame_in_output, **options)
+
+
+def _render(
+    linear: np.ndarray,
+    frame_in_output: FrameGeometry,
+    *,
+    overrides: ManualPrintOverrides,
+    horizontal_flip: bool,
+    crop_to_content: bool,
+    cached_content_frame: tuple[float, float, float, float] | None,
+    cached_content_mask_source: str | None,
+) -> PrintResult:
     dmin = (
         np.array(overrides.dmin, dtype=np.float64)
         if overrides.dmin is not None
@@ -239,61 +296,10 @@ def render_print_from_linear(
         float(overrides.content_frame_angle_deg) if manual_rect is not None else 0.0
     )
 
-    density = np.log10(dmin[None, None, :] / np.maximum(linear, _THRESHOLD))
-    density = np.clip(density, 0.0, None)
-    dmax = max(float(np.percentile(density[mask], _DENSITY_PERCENTILE_HIGH)), 1e-3)
-    d_norm = np.clip(density / dmax, 0.0, 1.0)
+    tone = _tone_from_codes if linear.dtype == np.uint16 else _tone_from_float
+    toned = tone(linear, dmin, mask, overrides)
+    pixels16 = toned.pixels16
 
-    v = _film_curve(d_norm)
-
-    v_content = v[mask]
-    mean_before = float(np.mean(v_content))
-    low, high = np.percentile(v_content, [5.0, 95.0])
-    spread = max(high - low, 1e-3)
-    raw_contrast = _CONTRAST_TARGET_SPREAD / spread
-    if overrides.contrast is not None:
-        contrast = float(overrides.contrast)
-        flagged = False
-    else:
-        contrast = float(np.clip(raw_contrast, _CONTRAST_CAP_LOW, _CONTRAST_CAP_HIGH))
-        flagged = not (_CONTRAST_CAP_LOW <= raw_contrast <= _CONTRAST_CAP_HIGH)
-    v = np.clip(mean_before + (v - mean_before) * contrast, 0.0, 1.0)
-
-    mean_after_contrast = float(np.mean(v[mask]))
-    if overrides.exposure_shift is not None:
-        exposure_shift = float(overrides.exposure_shift)
-    else:
-        exposure_shift = _TARGET_MEAN - mean_after_contrast
-        flagged = flagged or abs(exposure_shift) > _EXPOSURE_SHIFT_FLAG
-    v = np.clip(v + exposure_shift, 0.0, 1.0)
-
-    # Paper black/soft-clip, per channel (R, G, B) — same order the darkroom
-    # print process itself follows (paper responds to the exposing light
-    # before any monochrome conversion exists to speak of) and what the
-    # normative spec for this engine describes: the whole paper model runs
-    # before the monochrome step below, not after.
-    paper_black = (
-        DEFAULT_PAPER_BLACK if overrides.paper_black is None else float(overrides.paper_black)
-    )
-    paper_soft_clip = (
-        DEFAULT_PAPER_SOFT_CLIP
-        if overrides.paper_soft_clip is None
-        else float(overrides.paper_soft_clip)
-    )
-    v = np.clip(v + paper_black, 0.0, None)
-    clipped = -(v - paper_soft_clip) / max(1e-6, 1.0 - paper_soft_clip)
-    above = v > paper_soft_clip
-    v = np.where(above, paper_soft_clip + (1 - np.exp(clipped)) * (1 - paper_soft_clip), v)
-    v = np.clip(v, 0.0, 1.0)
-
-    luminance = v @ _REC709
-
-    local_contrast_applied = False
-    if flagged:
-        luminance = _local_contrast_bilateral(luminance)
-        local_contrast_applied = True
-
-    pixels16 = np.clip(np.round(luminance * 65535.0), 0, 65535).astype(np.uint16)
     full_height, full_width = pixels16.shape[:2]
     if crop_to_content:
         cx, cy, cw, ch = content_frame
@@ -332,17 +338,230 @@ def render_print_from_linear(
     return PrintResult(
         pixels=pixels16,
         dmin=(float(dmin[0]), float(dmin[1]), float(dmin[2])),
-        dmax=dmax,
-        contrast=contrast,
-        raw_contrast=float(raw_contrast),
-        exposure_shift=float(exposure_shift),
-        flagged=flagged,
+        dmax=toned.dmax,
+        contrast=toned.contrast,
+        raw_contrast=float(toned.raw_contrast),
+        exposure_shift=float(toned.exposure_shift),
+        flagged=toned.flagged,
         content_mask_source=mask_source,
-        local_contrast_applied=local_contrast_applied,
+        local_contrast_applied=toned.flagged,
         content_frame=content_frame,
         support_shape=(linear.shape[0], linear.shape[1]),
         content_frame_angle_deg=content_frame_angle_deg,
     )
+
+
+@dataclass(frozen=True)
+class _Toned:
+    """Whole support frame, toned but neither cropped nor flipped."""
+
+    pixels16: np.ndarray
+    dmax: float
+    contrast: float
+    raw_contrast: float
+    exposure_shift: float
+    flagged: bool  # also means that local contrast was applied
+
+
+def _tone_from_float(
+    linear: np.ndarray, dmin: np.ndarray, mask: np.ndarray, overrides: ManualPrintOverrides
+) -> _Toned:
+    density = np.log10(dmin[None, None, :] / np.maximum(linear, _THRESHOLD))
+    density = np.clip(density, 0.0, None)
+    dmax = max(float(np.percentile(density[mask], _DENSITY_PERCENTILE_HIGH)), 1e-3)
+    d_norm = np.clip(density / dmax, 0.0, 1.0)
+
+    v = _film_curve(d_norm)
+
+    v_content = v[mask]
+    mean_before = float(np.mean(v_content))
+    low, high = np.percentile(v_content, [5.0, 95.0])
+    raw_contrast, contrast, flagged = _contrast_settings(low, high, overrides)
+    v = _apply_contrast(v, mean_before, contrast)
+
+    mean_after_contrast = float(np.mean(v[mask]))
+    exposure_shift, flagged = _exposure_settings(mean_after_contrast, flagged, overrides)
+
+    luminance = _expose_and_print(v, exposure_shift, overrides) @ _REC709
+    if flagged:
+        luminance = _local_contrast_bilateral(luminance)
+
+    return _Toned(_to_uint16(luminance), dmax, contrast, raw_contrast, exposure_shift, flagged)
+
+
+def _tone_from_codes(
+    codes: np.ndarray, dmin: np.ndarray, mask: np.ndarray, overrides: ManualPrintOverrides
+) -> _Toned:
+    """Same steps as `_tone_from_float`, on one (channel, code) table of
+    shape (3, 65536) instead of the image. The statistics read the table
+    through the codes found under `mask`."""
+    density = np.log10(dmin[:, None] / np.maximum(_CODE_VALUES[None, :], _THRESHOLD))
+    density = np.clip(density, 0.0, None)
+    if not np.isfinite(density).all():
+        raise ValueError(f"film base {dmin.tolist()} gives no finite density")
+    content = _ContentCodes(codes, mask)
+    counts = content.histograms()
+    dmax = max(_percentile_of_counts(density, counts, _DENSITY_PERCENTILE_HIGH), 1e-3)
+    d_norm = np.clip(density / dmax, 0.0, 1.0)
+
+    v = _film_curve(d_norm)
+
+    mean_before = content.mean(v)
+    low = _percentile_of_counts(v, counts, 5.0)
+    high = _percentile_of_counts(v, counts, 95.0)
+    raw_contrast, contrast, flagged = _contrast_settings(low, high, overrides)
+    v = _apply_contrast(v, mean_before, contrast)
+
+    mean_after_contrast = content.mean(v)
+    exposure_shift, flagged = _exposure_settings(mean_after_contrast, flagged, overrides)
+    v = _expose_and_print(v, exposure_shift, overrides)
+
+    pixels16 = np.empty(codes.shape[:2], dtype=np.uint16)
+    # Local contrast needs the whole luminance, in the precision the filter works in.
+    luminance32 = np.empty(codes.shape[:2], dtype=np.float32) if flagged else None
+    for rows in _row_blocks(codes.shape[0]):
+        block = codes[rows]
+        toned = np.empty(block.shape, dtype=np.float64)
+        for channel in range(3):
+            toned[..., channel] = v[channel].take(block[..., channel])
+        if luminance32 is None:
+            pixels16[rows] = _to_uint16(toned @ _REC709)
+        else:
+            luminance32[rows] = toned @ _REC709
+    if luminance32 is not None:
+        boosted = _boost_local_contrast(luminance32)
+        for rows in _row_blocks(codes.shape[0]):
+            pixels16[rows] = _to_uint16(boosted[rows].astype(np.float64))
+
+    return _Toned(pixels16, dmax, contrast, raw_contrast, exposure_shift, flagged)
+
+
+def _row_blocks(height: int) -> list[slice]:
+    return [slice(y, y + _BLOCK_ROWS) for y in range(0, height, _BLOCK_ROWS)]
+
+
+class _ContentCodes:
+    """The codes under a mask, read in row order without ever being copied
+    out all at once."""
+
+    def __init__(self, codes: np.ndarray, mask: np.ndarray) -> None:
+        self._codes = codes
+        self._mask = mask
+        per_row = np.count_nonzero(mask, axis=1)
+        self._before_row = np.concatenate(([0], np.cumsum(per_row)))
+        self.pixel_count = int(self._before_row[-1])
+        if self.pixel_count == 0:
+            raise ValueError("empty content mask")
+
+    def histograms(self) -> np.ndarray:
+        """(3, 65536) occurrences of each code under the mask."""
+        counts = np.zeros((3, 65536), dtype=np.int64)
+        for rows in _row_blocks(self._codes.shape[0]):
+            picked = self._codes[rows][self._mask[rows]]
+            for channel in range(3):
+                counts[channel] += np.bincount(picked[:, channel], minlength=65536)
+        return counts
+
+    def mean(self, table: np.ndarray) -> float:
+        """Exactly `np.mean` of the table values under the mask: a float sum
+        depends on the order of its terms, so this one follows NumPy's own
+        pairwise split, materializing one small run of values at a time."""
+        total = 3 * self.pixel_count
+        return float(self._sum(table, 0, total) / total)
+
+    def _sum(self, table: np.ndarray, start: int, length: int) -> np.float64:
+        if length <= _SUM_BLOCK:
+            return np.add.reduce(self._values(table, start, start + length))
+        half = length // 2
+        half -= half % 8
+        return self._sum(table, start, half) + self._sum(table, start + half, length - half)
+
+    def _values(self, table: np.ndarray, start: int, stop: int) -> np.ndarray:
+        """Table values `start` to `stop` of the (pixel, channel) sequence."""
+        first, end = start // 3, (stop + 2) // 3
+        top = int(np.searchsorted(self._before_row, first, side="right")) - 1
+        bottom = int(np.searchsorted(self._before_row, end, side="left"))
+        picked = self._codes[top:bottom][self._mask[top:bottom]]
+        offset = first - int(self._before_row[top])
+        picked = picked[offset : offset + end - first]
+        values = np.empty(picked.shape, dtype=np.float64)
+        for channel in range(3):
+            values[:, channel] = table[channel].take(picked[:, channel])
+        return values.reshape(-1)[start - 3 * first : stop - 3 * first]
+
+
+def _percentile_of_counts(values: np.ndarray, counts: np.ndarray, percent: float) -> float:
+    """Exactly `np.percentile` (linear interpolation) of the multiset holding
+    each of `values` as many times as `counts` says."""
+    order = np.argsort(values, axis=None, kind="stable")
+    ordered = values.reshape(-1)[order]
+    cumulated = np.cumsum(counts.reshape(-1)[order])
+    total = int(cumulated[-1])
+    position = (total - 1) * (percent / 100.0)
+    below = math.floor(position)
+    gamma = position - below
+    low, high = (
+        float(ordered[np.searchsorted(cumulated, min(rank, total - 1), side="right")])
+        for rank in (below, below + 1)
+    )
+    step = high - low
+    return high - step * (1 - gamma) if gamma >= 0.5 else low + step * gamma
+
+
+def _contrast_settings(
+    low: float, high: float, overrides: ManualPrintOverrides
+) -> tuple[float, float, bool]:
+    """`(raw_contrast, contrast, flagged)` from the content's 5th and 95th percentiles."""
+    spread = max(high - low, 1e-3)
+    raw_contrast = _CONTRAST_TARGET_SPREAD / spread
+    if overrides.contrast is not None:
+        return raw_contrast, float(overrides.contrast), False
+    contrast = float(np.clip(raw_contrast, _CONTRAST_CAP_LOW, _CONTRAST_CAP_HIGH))
+    flagged = not (_CONTRAST_CAP_LOW <= raw_contrast <= _CONTRAST_CAP_HIGH)
+    return raw_contrast, contrast, flagged
+
+
+def _apply_contrast(v: np.ndarray, mean_before: float, contrast: float) -> np.ndarray:
+    return np.clip(mean_before + (v - mean_before) * contrast, 0.0, 1.0)
+
+
+def _exposure_settings(
+    mean_after_contrast: float, flagged: bool, overrides: ManualPrintOverrides
+) -> tuple[float, bool]:
+    """`(exposure_shift, flagged)`."""
+    if overrides.exposure_shift is not None:
+        return float(overrides.exposure_shift), flagged
+    exposure_shift = _TARGET_MEAN - mean_after_contrast
+    return exposure_shift, bool(flagged or abs(exposure_shift) > _EXPOSURE_SHIFT_FLAG)
+
+
+def _expose_and_print(
+    v: np.ndarray, exposure_shift: float, overrides: ManualPrintOverrides
+) -> np.ndarray:
+    """Exposure shift, then paper black and soft clip.
+
+    Paper black/soft-clip apply per channel (R, G, B) — same order the
+    darkroom print process itself follows (paper responds to the exposing
+    light before any monochrome conversion exists to speak of): the whole
+    paper model runs before the monochrome step, not after."""
+    v = np.clip(v + exposure_shift, 0.0, 1.0)
+    paper_black = (
+        DEFAULT_PAPER_BLACK if overrides.paper_black is None else float(overrides.paper_black)
+    )
+    paper_soft_clip = (
+        DEFAULT_PAPER_SOFT_CLIP
+        if overrides.paper_soft_clip is None
+        else float(overrides.paper_soft_clip)
+    )
+    v = np.clip(v + paper_black, 0.0, None)
+    clipped = -(v - paper_soft_clip) / max(1e-6, 1.0 - paper_soft_clip)
+    above = v > paper_soft_clip
+    v = np.where(above, paper_soft_clip + (1 - np.exp(clipped)) * (1 - paper_soft_clip), v)
+    return np.clip(v, 0.0, 1.0)
+
+
+def _to_uint16(luminance: np.ndarray) -> np.ndarray:
+    return np.clip(np.round(luminance * 65535.0), 0, 65535).astype(np.uint16)
 
 
 def _softplus(x: np.ndarray, k: float) -> np.ndarray:
@@ -388,7 +607,40 @@ def _sample_dmin(linear: np.ndarray, frame: FrameGeometry) -> np.ndarray:
     mask = _ring_mask(linear.shape[:2], x, y, w, h)
     if mask.sum() < 100:
         mask = _rect_mask(linear.shape[:2], x, y, w, h)
+    if linear.dtype == np.uint16:
+        # One channel at a time: the same values as the float array, far less of it.
+        return np.array(
+            [
+                np.percentile(linear[..., c][mask] / 65535.0, 90, overwrite_input=True)
+                for c in range(3)
+            ]
+        )
     return np.percentile(linear[mask], 90, axis=0)
+
+
+def _preview8(linear: np.ndarray) -> np.ndarray:
+    """Gamma-encoded 8-bit view of the linear array, for GrabCut."""
+    if linear.dtype == np.uint16:
+        preview = np.empty(linear.shape, dtype=np.uint8)
+        for rows in _row_blocks(linear.shape[0]):
+            preview[rows] = _CODE_PREVIEW8.take(linear[rows])
+        return preview
+    return np.clip(np.sqrt(np.clip(linear, 0, 1)) * 255, 0, 255).astype(np.uint8)
+
+
+def _not_border(linear: np.ndarray, dmin: np.ndarray) -> np.ndarray:
+    """Pixels with a density above 0 in at least one channel."""
+    if linear.dtype == np.uint16:
+        dense = np.log10(dmin[:, None] / np.maximum(_CODE_VALUES[None, :], _THRESHOLD)) > 0.0
+        found = np.empty(linear.shape[:2], dtype=bool)
+        for rows in _row_blocks(linear.shape[0]):
+            block = linear[rows]
+            found[rows] = dense[0].take(block[..., 0])
+            found[rows] |= dense[1].take(block[..., 1])
+            found[rows] |= dense[2].take(block[..., 2])
+        return found
+    density = np.log10(dmin[None, None, :] / np.maximum(linear, _THRESHOLD))
+    return (density > 0.0).any(axis=-1)
 
 
 _DMIN_PICK_RADIUS_PX = 8
@@ -444,14 +696,11 @@ def _content_mask(
             x, y, w, h = cached_rect
             rect, source = cached_rect, cached_source or "grabcut"
         mask = _rect_mask(shape, x, y, w, h)
-        density = np.log10(dmin[None, None, :] / np.maximum(linear, _THRESHOLD))
-        not_border = (density > 0.0).any(axis=-1)
-        refined = mask & not_border
+        refined = mask & _not_border(linear, dmin)
         stats_mask = refined if refined.sum() >= 1000 else mask
         return stats_mask, source, rect
 
-    preview8 = np.clip(np.sqrt(np.clip(linear, 0, 1)) * 255, 0, 255).astype(np.uint8)
-    result = detect_content_frame(preview8, frame)
+    result = detect_content_frame(_preview8(linear), frame)
     source = None
     rect = None
     if result is not None:
@@ -468,9 +717,7 @@ def _content_mask(
         source = "inset_fallback"
         rect = (x, y, w, h)
 
-    density = np.log10(dmin[None, None, :] / np.maximum(linear, _THRESHOLD))
-    not_border = (density > 0.0).any(axis=-1)
-    refined = mask & not_border
+    refined = mask & _not_border(linear, dmin)
     # refinement too aggressive on a degenerate case: keep the coarse mask
     stats_mask = refined if refined.sum() >= 1000 else mask
     return stats_mask, source, rect
@@ -482,10 +729,16 @@ def _local_contrast_bilateral(luminance: np.ndarray) -> np.ndarray:
     contrast into a flat tile regardless of whether there's real detail to
     recover there, measured to turn a genuinely saturated black region
     into flat mid-grey)."""
-    luminance32 = luminance.astype(np.float32)
+    return _boost_local_contrast(luminance.astype(np.float32)).astype(np.float64)
+
+
+def _boost_local_contrast(luminance32: np.ndarray) -> np.ndarray:
+    """`_local_contrast_bilateral` in float32, overwriting its argument."""
     smooth = cv2.bilateralFilter(
         luminance32, d=0, sigmaColor=_BILATERAL_SIGMA_COLOR, sigmaSpace=_BILATERAL_SIGMA_SPACE
     )
-    detail = luminance32 - smooth
-    boosted = smooth + detail * _BILATERAL_DETAIL_BOOST
-    return np.clip(boosted, 0.0, 1.0).astype(np.float64)
+    boosted = luminance32
+    boosted -= smooth  # the detail layer
+    boosted *= _BILATERAL_DETAIL_BOOST
+    boosted += smooth
+    return np.clip(boosted, 0.0, 1.0, out=boosted)

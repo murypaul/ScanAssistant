@@ -17,6 +17,14 @@ _STRINGS: dict[str, str] = {
     "cli.capture_help": "Prise de vue sans interface sur un dossier surveillé",
     "cli.create_campaign_done": "Campagne créée : {root}",
     "cli.create_campaign_failed": "Campagne non créée : {error}",
+    "cli.no_header_help": "Le CSV n'a pas de ligne de titres : la première ligne est un nom",
+    "cli.create_campaign_no_header_hint": (
+        "La première ligne du CSV est un nom ? Ajouter --no-header"
+    ),
+    "cli.create_campaign_title_taken": (
+        "Attention : première ligne du CSV « {column} » lue comme titre de colonne, "
+        "pas comme nom. Si c'est un nom, recréer dans un nouveau --root avec --no-header"
+    ),
     "cli.capture_missing_watched_folder": (
         "Aucun dossier surveillé : ajoutez --watched-folder ou réglez-le dans campaign.json"
     ),
@@ -971,6 +979,7 @@ _STRINGS: dict[str, str] = {
     "msg.csv.too_long": "ligne {line} : nom de plus de {max} caractères : {name!r}",
     "msg.csv.invalid_characters": "ligne {line} : caractères interdits dans le nom : {name!r}",
     "msg.csv.duplicate": "ligne {line} : nom en double {name!r} (déjà ligne {first})",
+    "msg.csv.managed_column": "colonne {column!r} réservée, elle ne peut pas porter les noms",
     "msg.csv.no_name_column": "aucune colonne ne correspond à {requested!r} ni à {aliases}",
     # --- Names ---
     "msg.name.unknown": "Nom absent de l'inventaire : {name!r}",
