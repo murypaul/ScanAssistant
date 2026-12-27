@@ -346,6 +346,12 @@ class BookImages(QObject):
         if image is not None:
             self._store(new, image)
 
+    def clear(self) -> None:
+        """Une autre campagne ou une nouvelle prise : plus rien de ce qui a été lu ne vaut."""
+        for name in {*self._cache, *self._loading, *self._failures}:
+            self.forget(name)
+        self.ratio = None
+
     def stop(self) -> None:
         """Abandonne les lectures en attente ; le fil en cours finit sa vignette et s'arrête.
         L'écran rouvert les redemande."""

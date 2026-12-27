@@ -138,11 +138,16 @@ class BookCapture:
         self._journal("book_shot_cancelled", shot)
         self._persist()
 
-    def trigger_done(self, shot: Shot, files: list[Path] | None) -> None:
+    def trigger_done(
+        self, shot: Shot, files: list[Path] | None, *, present: frozenset[str] | None = None
+    ) -> None:
         """Réponse du boîtier à un déclenchement : les fichiers téléchargés.
 
         `[]` : échec ou rien reçu, la demande est abandonnée. `None` : le boîtier ne
         télécharge pas, le fichier viendra d'ailleurs.
+
+        `present` : noms du dossier surveillé quand le boîtier a répondu. Un fichier écrit
+        après, donc par la photo suivante d'une rafale, ne compte pas pour celle-ci.
         """
         if not isinstance(shot, Shot):
             return
@@ -156,7 +161,7 @@ class BookCapture:
             return
         if not any(_key(s) == _key(shot) for s in self._unbound()):
             return  # son fichier est déjà là
-        if self._has_arrived(shot):
+        if self._has_arrived(shot, present):
             return  # un fichier arrivé depuis la demande l'attend
         self._drop(shot, "camera")
         self._persist()
@@ -438,7 +443,7 @@ class BookCapture:
         except OSError:
             return []
 
-    def _has_arrived(self, shot: Shot) -> bool:
+    def _has_arrived(self, shot: Shot, present: frozenset[str] | None) -> bool:
         """Vrai si un fichier pas encore détecté revient à cette demande.
 
         Les fichiers nouveaux iront aux demandes dans leur ordre : la n-ième n'en a un
@@ -448,7 +453,11 @@ class BookCapture:
         unbound = self._unbound()
         known = self._present.get(_key(unbound[0]), set()) | set(state.file_marks)
         known |= {f.name for f in state.ignored_files}
-        new = [p for p in self._watched_files() if p.name not in known]
+        new = [
+            p.name
+            for p in self._watched_files()
+            if p.name not in known and (present is None or p.name in present)
+        ]
         return len(new) > [_key(s) for s in unbound].index(_key(shot))
 
     # --- nom et fin d'ingestion ---------------------------------------------------

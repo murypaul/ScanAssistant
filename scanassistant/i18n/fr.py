@@ -516,6 +516,59 @@ _STRINGS: dict[str, str] = {
     "book.key.right": "Droite",
     "book.key.enter": "Entrée",
     "book.key.escape": "Échap",
+    "book.shot_no_camera": (
+        "Boîtier non piloté (voir Préférences) : aucune photo demandée. Déclenchez au boîtier."
+    ),
+    "book.shot_not_connected": (
+        "Boîtier non détecté : branchez-le, allumez-le, puis {key}. Aucune page prise."
+    ),
+    "book.shot_no_cote": "Aucune cote : scannez-la ou tapez-la ({cote}), puis {key}.",
+    "book.shot_typing_cote": "Cote non validée : Entrée, puis {key}.",
+    "book.shot_bad_cote": "Cote refusée : corrigez-la ({cote}, puis Entrée), puis {key}.",
+    "book.shot_no_book": (
+        "Suite des pages illisible (book.json) : aucune photo demandée. Détail dans debug.log."
+    ),
+    "book.no_cote": "Cote ? ({key})",
+    "book.cote_placeholder": "Cote : scanner, ou {shortcut} pour taper",
+    "book.cote_tooltip": "Cote du livre photographié ({shortcut} pour la taper)",
+    "book.dropped": "Non enregistrée : {names} ({reason}). Clic sur la case vide, puis {key}.",
+    "book.dropped_next": "Non enregistrée : {names} ({reason}). Reprenez-la : {key}.",
+    "book.drop_camera": "rien reçu du boîtier",
+    "book.drop_timeout": "aucun fichier en 60 s",
+    "book.drop_operator": "abandonnée",
+    "book.drop_stopped": "prise arrêtée avant son arrivée",
+    "book.drop_restarted": "application arrêtée avant son arrivée",
+    "book.drop_not_ingested": "copie non vérifiée, fichier resté dans le dossier surveillé",
+    "book.and_more": " et {count} autres",
+    "book.leftover": (
+        "{count} fichier(s) non rangé(s) dans le dossier surveillé « {folder} » : reprenez les "
+        "pages manquantes, puis sortez ces fichiers du dossier."
+    ),
+    "book.rename_refused": "{old} garde son nom : renommage en {new} impossible.",
+    "book.name_taken": "{name} existait déjà : photo rangée sous {used}.",
+    "book.check_names": (
+        "{count} fichiers reçus pour {name} : vérifiez les noms (clic sur la page)."
+    ),
+    "book.number_too_long": "{name} : numéro de plus de {digits} chiffres, nom gardé entier.",
+    "book.loaded_backup": "book.json abîmé : copie de secours reprise.",
+    "book.loaded_rebuilt": (
+        "book.json perdu : pages reconstruites depuis RAW. Alertes et « plus tard » perdus."
+    ),
+    "book.loaded_repaired": (
+        "book.json accordé avec RAW : {added} vue(s) ajoutée(s), {missing} sans fichier."
+    ),
+    "book.loaded_lost": (
+        "{count} annotation(s) perdue(s) : vérifiez les alertes et les « plus tard »."
+    ),
+    "book.screen_error": "Écran Livre : {error}. La prise continue ; détail dans debug.log.",
+    "book.receiving_last": "Réception de la dernière photo avant l'arrêt…",
+    "book.inset_last": "Dernière : {name}",
+    "book.inset_chosen": "Choisie : {name}",
+    "book.swap_tooltip": "Échanger live view et photo ({key})",
+    "book.no_live": "Live view fermé : {key} pour l'ouvrir.",
+    "book.photo_unreadable": "{name} : aperçu illisible (fichier gardé dans RAW).",
+    "book.reject_not_shown": "Rejet de la dernière photo seulement : {key}, puis recommencez.",
+    "shortcuts_window.focus_cote": "Champ cote",
     "capture.preview_ready_next": "Prêt - suivant : {name}",
     "capture.preview_copying": "{name} - copie…",
     "capture.preview_processing": "{name} - traitement…",

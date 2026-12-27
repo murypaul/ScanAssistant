@@ -57,6 +57,7 @@ from scanassistant.gui.errors import format_business_error, format_critical
 from scanassistant.gui.exclusions import Activity, Request, reason_key, refused_by
 from scanassistant.gui.screens.campaign_copy import CampaignCopyScreen
 from scanassistant.gui.screens.capture import CaptureScreen
+from scanassistant.gui.screens.capture_book import BookCaptureScreen
 from scanassistant.gui.screens.capture_simple import SimpleCaptureScreen
 from scanassistant.gui.screens.check_frames import CheckFramesScreen
 from scanassistant.gui.screens.home import HomeScreen
@@ -237,7 +238,22 @@ class MainWindow(QMainWindow):
             camera_active=False,  # takes the camera when a `simple` capture starts
             highlight_clip_pct=context.config.thresholds.highlight_clip_pct,
         )
-        for screen in (self._full_capture_screen, self._simple_capture_screen):
+        self._book_capture_screen = BookCaptureScreen(
+            export_executor_factory=ThreadedExportExecutor,
+            shortcuts=self._shortcuts,
+            camera_config=context.config.camera,
+            persist_camera_config=lambda: save_config(context.config),
+            camera_trace=context.camera_trace,
+            camera_active=False,  # takes the camera when a book capture starts
+            highlight_clip_pct=context.config.thresholds.highlight_clip_pct,
+            brightness=context.config.ui.brightness,
+        )
+        self._capture_screens = (
+            self._full_capture_screen,
+            self._simple_capture_screen,
+            self._book_capture_screen,
+        )
+        for screen in self._capture_screens:
             screen.stopped.connect(self._on_capture_stopped)
             screen.queue_changed.connect(self._refresh_export_queue_panel)
             screen.queue_changed.connect(self._refresh_history_panel)
@@ -259,6 +275,7 @@ class MainWindow(QMainWindow):
         self._stack.addWidget(self.project_screen)
         self._stack.addWidget(self._full_capture_screen)
         self._stack.addWidget(self._simple_capture_screen)
+        self._stack.addWidget(self._book_capture_screen)
         self._stack.addWidget(self.positive_review_screen)
         self._stack.addWidget(self.check_frames_screen)
         if self._postprocessing_enabled():
@@ -1386,12 +1403,11 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, t("capture.cannot_start_title"), error)
             return
 
-        self.capture_screen = (
-            self._simple_capture_screen
-            if campaign.mode == MODE_SIMPLE
-            else self._full_capture_screen  # `master` uses the full screen too
-        )
-        for screen in (self._full_capture_screen, self._simple_capture_screen):
+        self.capture_screen = {
+            MODE_SIMPLE: self._simple_capture_screen,
+            MODE_BOOK: self._book_capture_screen,
+        }.get(campaign.mode, self._full_capture_screen)  # `master` uses the full screen too
+        for screen in self._capture_screens:
             if screen is not self.capture_screen:
                 screen.set_camera_active(False)
         self.capture_screen.set_camera_active(True)

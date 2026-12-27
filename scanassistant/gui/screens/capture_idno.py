@@ -347,6 +347,11 @@ class IdnoController(QObject):
 
     # --- focus and keys ------------------------------------------------------------
 
+    @property
+    def refused(self) -> bool:
+        """The last text given was refused and is still in the field."""
+        return self._refused
+
     def field_focused(self) -> bool:
         return self.by_idno and self.edit.hasFocus()
 

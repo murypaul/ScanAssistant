@@ -721,6 +721,53 @@ STRINGS: dict[str, str] = {
     "book.key.right": "Right",
     "book.key.enter": "Enter",
     "book.key.escape": "Esc",
+    "book.shot_no_camera": (
+        "Camera not driven (see Preferences): no photo asked. Fire it from the camera."
+    ),
+    "book.shot_not_connected": (
+        "Camera not detected: plug it in, switch it on, then {key}. No page used up."
+    ),
+    "book.shot_no_cote": "No call number: scan or type it ({cote}), then {key}.",
+    "book.shot_typing_cote": "Call number not validated: Enter, then {key}.",
+    "book.shot_bad_cote": "Call number refused: fix it ({cote}, then Enter), then {key}.",
+    "book.shot_no_book": ("Page sequence unreadable (book.json): no photo asked. See debug.log."),
+    "book.no_cote": "Call number? ({key})",
+    "book.cote_placeholder": "Call number: scan, or {shortcut} to type",
+    "book.cote_tooltip": "Call number of the book being photographed ({shortcut} to type it)",
+    "book.dropped": "Not saved: {names} ({reason}). Click the empty page, then {key}.",
+    "book.dropped_next": "Not saved: {names} ({reason}). Shoot it again: {key}.",
+    "book.drop_camera": "nothing received from the camera",
+    "book.drop_timeout": "no file within 60 s",
+    "book.drop_operator": "given up",
+    "book.drop_stopped": "capture stopped before it arrived",
+    "book.drop_restarted": "application stopped before it arrived",
+    "book.drop_not_ingested": "copy not verified, file left in the watched folder",
+    "book.and_more": " and {count} more",
+    "book.leftover": (
+        '{count} file(s) not stored in watched folder "{folder}": shoot the missing pages '
+        "again, then move these files out."
+    ),
+    "book.rename_refused": "{old} keeps its name: cannot rename it to {new}.",
+    "book.name_taken": "{name} already existed: photo stored as {used}.",
+    "book.check_names": "{count} files received for {name}: check the names (click the page).",
+    "book.number_too_long": "{name}: number longer than {digits} digits, name kept whole.",
+    "book.loaded_backup": "book.json damaged: backup copy used.",
+    "book.loaded_rebuilt": (
+        'book.json lost: pages rebuilt from RAW. Alerts and "later" marks are lost.'
+    ),
+    "book.loaded_repaired": (
+        "book.json matched with RAW: {added} view(s) added, {missing} without a file."
+    ),
+    "book.loaded_lost": '{count} note(s) lost: check the alerts and "later" marks.',
+    "book.screen_error": "Book screen: {error}. Capture goes on; see debug.log.",
+    "book.receiving_last": "Receiving the last photo before stopping…",
+    "book.inset_last": "Last: {name}",
+    "book.inset_chosen": "Chosen: {name}",
+    "book.swap_tooltip": "Swap live view and photo ({key})",
+    "book.no_live": "Live view closed: {key} to open it.",
+    "book.photo_unreadable": "{name}: preview unreadable (file kept in RAW).",
+    "book.reject_not_shown": "Only the last photo can be rejected: {key}, then try again.",
+    "shortcuts_window.focus_cote": "Call number field",
     "capture.preview_ready_next": "Ready — next: {name}",
     "capture.preview_copying": "{name} — copying…",
     "capture.preview_processing": "{name} — processing…",

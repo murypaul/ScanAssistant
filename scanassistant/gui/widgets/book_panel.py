@@ -153,6 +153,11 @@ class BookPanel(QWidget):
             get_logger().exception("book screen: refresh failed")
             self.failed.emit(str(error))
 
+    @property
+    def snapshot(self) -> BookSnapshot | None:
+        """Ce qui est affiché ; None avant le premier `refresh`."""
+        return self._snapshot
+
     def set_snapshot(self, snapshot: BookSnapshot) -> None:
         previous, self._snapshot = self._snapshot, snapshot
         self._forget_retaken(previous, snapshot)
@@ -249,7 +254,9 @@ class BookPanel(QWidget):
 
     def _forget_retaken(self, previous: BookSnapshot | None, snapshot: BookSnapshot) -> None:
         """Une vue de nouveau attendue, ou dont le nom a changé, est relue sur le disque."""
-        before = _names(previous)
+        # D'une cote à l'autre, les mêmes places portent d'autres photos : rien à reprendre.
+        same_cote = previous is not None and previous.idno == snapshot.idno
+        before = _names(previous) if same_cote else {}
         for ref, (name, pending) in _names(snapshot).items():
             old = before.get(ref)
             if pending:

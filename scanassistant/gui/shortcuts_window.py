@@ -133,7 +133,11 @@ def shortcut_columns(
             key = f"{key}  Shift+{key}"
         return Row(
             display_key(key) if key else t("shortcuts_window.unassigned"),
-            t(ACTION_LABEL_KEYS[context][action]),
+            t(
+                "shortcuts_window.focus_cote"
+                if mode == MODE_BOOK and action == "focus_idno"
+                else ACTION_LABEL_KEYS[context][action]
+            ),
             used(action) if context == CAPTURE else camera or action != "book_swap_view",
         )
 
