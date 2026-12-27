@@ -226,6 +226,7 @@ class MainWindow(QMainWindow):
             camera_trace=context.camera_trace,
             positive_finalize_workers=context.config.processing.positive_finalize_workers,
             highlight_clip_pct=context.config.thresholds.highlight_clip_pct,
+            veil_until_framed=context.config.ui.veil_until_framed,
         )
         self._simple_capture_screen = SimpleCaptureScreen(
             export_executor_factory=ThreadedExportExecutor,
@@ -823,6 +824,7 @@ class MainWindow(QMainWindow):
         if not dialog.camera_install_running():
             dialog.deleteLater()
         self._apply_shortcuts()
+        self._full_capture_screen.set_veil_until_framed(self.context.config.ui.veil_until_framed)
 
     def _apply_shortcuts(self) -> None:
         """Reloads `context.config.shortcuts` and re-applies every binding.
@@ -1242,7 +1244,10 @@ class MainWindow(QMainWindow):
             self.history_panel.clear_history()
             return
         self.history_panel.refresh(
-            session.session_history(), session.paths, session.campaign.exports.jpeg_positive.suffix
+            session.session_history(),
+            session.paths,
+            session.campaign.exports.jpeg_positive.suffix,
+            unseen=self.capture_screen.unseen_frames(),
         )
 
     def _on_history_image_activated(self, name: str) -> None:

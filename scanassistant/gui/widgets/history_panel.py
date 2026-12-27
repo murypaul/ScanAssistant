@@ -11,12 +11,15 @@ earlier in this sitting, not a project-wide gallery.
 
 from __future__ import annotations
 
+from collections.abc import Collection
+
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import QListWidget, QListWidgetItem, QWidget
 
 from scanassistant.core.session import SessionHistoryEntry
 from scanassistant.gui.widgets.thumbnail_grid import read_thumbnail
+from scanassistant.i18n import t
 from scanassistant.project.layout import CampaignPaths
 
 _THUMBNAIL_SIZE = 96
@@ -47,7 +50,12 @@ class HistoryPanel(QListWidget):
         self._thumbnail_loaded.clear()
 
     def refresh(
-        self, entries: list[SessionHistoryEntry], paths: CampaignPaths, positive_suffix: str
+        self,
+        entries: list[SessionHistoryEntry],
+        paths: CampaignPaths,
+        positive_suffix: str,
+        *,
+        unseen: Collection[str] = (),
     ) -> None:
         existing_names = {
             self.item(i).data(_NAME_ROLE)
@@ -62,6 +70,9 @@ class HistoryPanel(QListWidget):
             self.insertItem(0, item)  # most recently finalized on top
 
         for entry in entries:
+            self._mark(entry.name, entry.name in unseen)
+
+        for entry in entries:
             if entry.name in self._thumbnail_loaded:
                 continue
             pixmap = self._load_thumbnail(entry.name, paths, positive_suffix)
@@ -71,6 +82,16 @@ class HistoryPanel(QListWidget):
             if item is not None:
                 item.setIcon(QIcon(pixmap))
             self._thumbnail_loaded.add(entry.name)
+
+    def _mark(self, name: str, unseen: bool) -> None:
+        """Says, under the thumbnail, that the frame of this image was not seen."""
+        item = self._find_item(name)
+        if item is None:
+            return
+        text = f"{name}\n{t('history.frame_unseen')}" if unseen else name
+        if item.text() != text:
+            item.setText(text)
+            item.setToolTip(t("history.frame_unseen_tooltip", name=name) if unseen else name)
 
     def _find_item(self, name: str) -> QListWidgetItem | None:
         for i in range(self.count()):

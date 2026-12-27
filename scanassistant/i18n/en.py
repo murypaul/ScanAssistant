@@ -696,6 +696,12 @@ STRINGS: dict[str, str] = {
     "capture.confidence_impossible": "● IMPOSSIBLE {score}",
     "capture.confidence_manual": "● MANUAL",
     "capture.frame_detecting": "Detecting frame…",
+    "capture.frame_veil": "Detecting frame",
+    "capture.frame_late_title": "Frame not detected",
+    "capture.frame_late": "Detection is taking too long: press {key} to try again",
+    "history.frame_unseen": "Frame not seen",
+    "history.frame_unseen_tooltip": "{name}: left before its frame was found. Click to check it.",
+    "preferences.veil_until_framed": "Veil the photo until its frame is found",
     "capture.frame_square": "Square frame {side} px",
     "capture.cannot_start_title": "Cannot start capture",
     "capture.error_csv_exhausted": (

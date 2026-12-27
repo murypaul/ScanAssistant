@@ -183,8 +183,12 @@ class PreferencesDialog(QDialog):
         form = QFormLayout()
         form.addRow(t("preferences.language"), language_row)
 
+        self.veil_check = QCheckBox(t("preferences.veil_until_framed"))
+        self.veil_check.toggled.connect(self._on_veil_changed)
+
         layout = QVBoxLayout()
         layout.addWidget(self.reopen_last_check)
+        layout.addWidget(self.veil_check)
         layout.addLayout(form)
         layout.addStretch(1)
         widget = QWidget()
@@ -193,6 +197,10 @@ class PreferencesDialog(QDialog):
 
     def _on_language_chosen(self, index: int) -> None:
         self.context.config.ui.language = self.language_combo.itemData(index)
+        self._save()
+
+    def _on_veil_changed(self, checked: bool) -> None:
+        self.context.config.ui.veil_until_framed = bool(checked)
         self._save()
 
     def _on_reopen_last_changed(self, checked: bool) -> None:
@@ -619,6 +627,7 @@ class PreferencesDialog(QDialog):
     def _refresh_all(self) -> None:
         c = self.context.config
         self.reopen_last_check.setChecked(c.general.reopen_last)
+        self.veil_check.setChecked(c.ui.veil_until_framed)
         self.language_combo.setCurrentIndex(max(0, self.language_combo.findData(c.ui.language)))
         self.exiftool_edit.setText(c.paths.exiftool)
         self.drain_on_exit_check.setChecked(c.processing.drain_on_exit)

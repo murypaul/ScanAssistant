@@ -14,6 +14,11 @@ No separate "edit mode" — `frame_dragged` fires continuously while
 dragging (display-only, cheap), `frame_drag_finished` once, on release
 (the caller debounces the actual `apply_frame`/re-export from there,
 the same pattern as the `V`-key rotation debounce).
+
+A veil can cover the image (the photo only, not the margins around it) with a
+caption and animated dots, for a photo that is not ready to be judged yet. It
+is a child widget: its animation repaints it without recomposing the image,
+and it lets the mouse through.
 """
 
 from __future__ import annotations
@@ -21,12 +26,15 @@ from __future__ import annotations
 from dataclasses import replace
 
 import numpy as np
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, QVariantAnimation, Signal
 from PySide6.QtGui import (
     QColor,
+    QFont,
+    QFontMetrics,
     QImage,
     QMouseEvent,
     QPainter,
+    QPaintEvent,
     QPen,
     QPixmap,
     QResizeEvent,
@@ -53,6 +61,87 @@ _HALO_COLOR = QColor(0, 0, 0, 217)
 _GUIDE_COLOR = QColor(255, 255, 255, 215)
 _GUIDE_HALO_COLOR = QColor(0, 0, 0, 160)
 
+VEIL_OPACITY = 0.70
+_VEIL_COLOR = QColor(58, 61, 65)
+_VEIL_TEXT_COLOR = QColor(255, 255, 255)
+_VEIL_SHADOW_COLOR = QColor(0, 0, 0, 180)
+_VEIL_DOTS = 3
+_VEIL_DOTS_INTERVAL_MS = 400
+_VEIL_FADE_MS = 200
+
+
+class _Veil(QWidget):
+    """Voile gris posé sur la photo : texte centré, suivi de points qui avancent."""
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.text = ""
+        self.dots = 0
+        self._strength = 1.0  # below 1 while fading out
+        self.dots_timer = QTimer(self)
+        self.dots_timer.setInterval(_VEIL_DOTS_INTERVAL_MS)
+        self.dots_timer.timeout.connect(self._advance)
+        self._fade = QVariantAnimation(self)
+        self._fade.setDuration(_VEIL_FADE_MS)
+        self._fade.setStartValue(1.0)
+        self._fade.setEndValue(0.0)
+        self._fade.valueChanged.connect(self._set_strength)
+        self._fade.finished.connect(self.lift)
+        self.hide()
+
+    def cover(self, text: str) -> None:
+        self._fade.stop()
+        self.text = text
+        self.dots = 0
+        self._strength = 1.0
+        self.dots_timer.start()
+        self.show()
+        self.update()
+
+    def lift(self, *, fade: bool = False) -> None:
+        self.dots_timer.stop()
+        if fade and not self.isHidden():
+            self._fade.start()
+            return
+        self._fade.stop()
+        self.hide()
+
+    def _advance(self) -> None:
+        self.dots = (self.dots + 1) % (_VEIL_DOTS + 1)
+        self.update()
+
+    def _set_strength(self, value: float) -> None:
+        self._strength = float(value)
+        self.update()
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        painter = QPainter(self)
+        painter.setOpacity(self._strength)
+        color = QColor(_VEIL_COLOR)
+        color.setAlphaF(VEIL_OPACITY)
+        painter.fillRect(self.rect(), color)
+        font = QFont(self.font())
+        font.setWeight(QFont.Weight.DemiBold)
+        size = max(12, min(round(self.height() * 0.05), 30))
+        font.setPixelSize(size)
+        # The room of all the dots is reserved, so that the text never moves.
+        widest = self.text + "." * _VEIL_DOTS
+        room = self.width() * 0.92
+        width = QFontMetrics(font).horizontalAdvance(widest)
+        if width > room:
+            font.setPixelSize(max(8, int(size * room / width)))
+        metrics = QFontMetrics(font)
+        x = (self.width() - metrics.horizontalAdvance(widest)) / 2
+        baseline = (self.height() + metrics.ascent() - metrics.descent()) / 2
+        shown = self.text + "." * self.dots
+        painter.setFont(font)
+        painter.setPen(_VEIL_SHADOW_COLOR)
+        painter.drawText(QPointF(x + 1.5, baseline + 1.5), shown)
+        painter.setPen(_VEIL_TEXT_COLOR)
+        painter.drawText(QPointF(x, baseline), shown)
+        painter.end()
+
 
 class PreviewArea(QWidget):
     frame_dragged = Signal(object)  # FrameResult, continuously while dragging
@@ -75,6 +164,7 @@ class PreviewArea(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self._label)
+        self._veil = _Veil(self)
 
         self._base_pixmap: QPixmap | None = None
         self._frame: FrameResult | None = None
@@ -129,6 +219,20 @@ class PreviewArea(QWidget):
         self._label.setText("")
         self._compose()
 
+    def show_veil(self, text: str) -> None:
+        """Veils the image on screen; does nothing when none is shown. Any
+        other state (waiting, processing, message) lifts it at once."""
+        if self._pixmap is not None:
+            self._veil.cover(text)
+
+    def lift_veil(self, *, fade: bool = False) -> None:
+        self._veil.lift(fade=fade)
+
+    @property
+    def is_veiled(self) -> bool:
+        """True from `show_veil` until the veil is gone (fade included)."""
+        return not self._veil.isHidden()
+
     def set_frame_overlay(self, frame: FrameResult | None) -> None:
         """Frame overlay, colored by confidence level."""
         self._frame = frame
@@ -167,6 +271,7 @@ class PreviewArea(QWidget):
     # --- internals -----------------------------------------------------------
 
     def _set_text(self, text: str) -> None:
+        self._veil.lift()
         self._pixmap = None
         self._label.setPixmap(QPixmap())
         self._label.setText(text)
@@ -190,6 +295,13 @@ class PreviewArea(QWidget):
             Qt.TransformationMode.SmoothTransformation,
         )
         self._label.setPixmap(scaled)
+        # Where the centered label draws it (Qt halves each size before subtracting).
+        self._veil.setGeometry(
+            self.width() // 2 - scaled.width() // 2,
+            self.height() // 2 - scaled.height() // 2,
+            scaled.width(),
+            scaled.height(),
+        )
 
     def resizeEvent(self, event: QResizeEvent) -> None:
         super().resizeEvent(event)

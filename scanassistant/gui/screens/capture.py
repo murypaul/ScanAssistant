@@ -135,6 +135,8 @@ _PREVIEW_WORKER_SHUTDOWN_TIMEOUT_MS = 20000
 # are queued without one. Longer in a burst, where detections wait for each other.
 _HELD_FRAME_TIMEOUT_S = 30.0
 _HELD_FRAME_TIMEOUT_PER_IMAGE_S = 10.0
+# The veil over a photo never outlasts this, whatever became of its detection.
+_VEIL_TIMEOUT_S = 30.0
 # How long to wait, after the camera confirms a remote trigger fired, for the
 # resulting file to actually show up in the watched folder before flagging
 # E-22 (card full/missing) — generous compared to normal write+stabilization
@@ -390,6 +392,7 @@ class CaptureScreen(QWidget):
         camera_active: bool = True,
         positive_finalize_workers: int = 3,
         highlight_clip_pct: float | None = None,
+        veil_until_framed: bool = True,
     ) -> None:
         super().__init__(parent)
         self._camera_trace = camera_trace if camera_trace is not None else CameraTrace()
@@ -486,6 +489,14 @@ class CaptureScreen(QWidget):
         self.preview_area.frame_drag_finished.connect(self._on_frame_drag_finished)
         self.preview_area.point_picked.connect(self._on_white_balance_point_picked)
         self.preview_area.picking_cancel_requested.connect(self.toggle_white_balance_picker)
+        # The photo stays veiled until its frame is found, so it is not taken for ready.
+        self._veil_until_framed = veil_until_framed
+        self._veil_timer = QTimer(self)
+        self._veil_timer.setSingleShot(True)
+        self._veil_timer.timeout.connect(self._on_veil_timeout)
+        self._late_frame_warning: dict[str, object] | None = None
+        # Names whose frame the operator has not seen, by campaign (this run only).
+        self._unseen_frames_by_root: dict[Path, set[str]] = {}
 
         self.histogram_widget = HistogramWidget(parent=self)
         self.histogram_widget.set_clip_threshold(self._highlight_clip_pct / 100)
@@ -968,12 +979,14 @@ class CaptureScreen(QWidget):
         if not self._frame_pending or worker is None or name is None:
             return limit
         self._validate_when_framed = False  # leaving validates it anyway
+        unseen = self._frame_detecting  # on screen, its frame not yet drawn
         worker.delivered.wait(max(0.0, limit - time.monotonic()))
         if worker.result is None:
             get_logger().warning("leaving capture without the frame of %s", name)
             if self.session is not None and self._is_current_image(name):
                 self.session.give_up_frame(name)
                 self._tell_validated_before_frame(name, "leaving_capture")
+                self._mark_frame_unseen(name)
             return limit
         try:
             self._on_preview_ready(
@@ -981,6 +994,8 @@ class CaptureScreen(QWidget):
             )
         except Exception:
             get_logger().exception("applying the frame of %s on the way out failed", name)
+        if unseen:
+            self._mark_frame_unseen(name)
         return limit
 
     # --- exports held until their frame -----------------------------------------
@@ -1054,6 +1069,7 @@ class CaptureScreen(QWidget):
         if job is None or session is None:
             return
         name = job.held.assigned_name
+        self._mark_frame_unseen(name)
         try:
             if result is not None and result.frame is not None:
                 events = session.apply_held_frame(
@@ -1110,6 +1126,7 @@ class CaptureScreen(QWidget):
         """
         self._pump_timer.stop()
         limit = self._settle_pending_frame()
+        self._lift_veil()  # the screen stays up while the exports finish
         self._flush_pending_edits()  # never leave a rotation/crop edit un-exported
         if self.session is None:
             return 0
@@ -1585,9 +1602,44 @@ class CaptureScreen(QWidget):
         self._frame_detecting = True
         self._display_current_preview()
         self._update_confidence_label()
+        if self._veil_until_framed:
+            self.preview_area.show_veil(t("capture.frame_veil"))
+            self._veil_timer.start(round(_VEIL_TIMEOUT_S * 1000))
 
-    def _end_frame_wait(self) -> bool:
+    def set_veil_until_framed(self, enabled: bool) -> None:
+        self._veil_until_framed = enabled
+        if not enabled:
+            self._lift_veil()
+
+    def _lift_veil(self, *, fade: bool = False) -> None:
+        self._veil_timer.stop()
+        self.preview_area.lift_veil(fade=fade)
+
+    def _on_veil_timeout(self) -> None:
+        """A detection that never answers: the photo is shown, and said to be without frame."""
+        if not self.preview_area.is_veiled:
+            return
+        self._lift_veil()
+        name = self._loaded_preview_for
+        try:
+            get_logger().warning("frame of %s still not found: veil lifted", name)
+            if self.session is not None:
+                self.session.journal.log("CAPTURE", "frame_late", image=name, level="warn")
+        except Exception:
+            get_logger().exception("journaling the late frame of %s failed", name)
+        key = self._shortcuts[CAPTURE]["recompute_frame"]
+        self._late_frame_warning = {"message": t("capture.frame_late", key=key)}
+        self._show_warning_banner(t("capture.frame_late_title"), self._late_frame_warning)
+
+    def _clear_late_frame_warning(self) -> None:
+        late, self._late_frame_warning = self._late_frame_warning, None
+        if late is not None and self._last_warning is not None and self._last_warning[1] is late:
+            self._hide_warning_banner()
+
+    def _end_frame_wait(self, *, fade: bool = False) -> bool:
         """Stops waiting for a frame; True if a validation was waiting for it."""
+        self._lift_veil(fade=fade)
+        self._clear_late_frame_warning()
         asked = self._validate_when_framed
         self._frame_pending = False
         self._frame_detecting = False
@@ -1606,7 +1658,8 @@ class CaptureScreen(QWidget):
             return
         if not self._is_awaited(name, number):
             return
-        validate = self._end_frame_wait()
+        validate = self._end_frame_wait(fade=True)
+        self._mark_frame_seen(name)
         self._current_frame_result = result.frame
         self._current_preview_pixels = result.preview.pixels
         self._current_preview_scale_factor = result.preview.scale_factor
@@ -1621,6 +1674,8 @@ class CaptureScreen(QWidget):
         if result.frame is not None:
             self._apply_frame_result(name, journal_action, result.frame)
         if validate:
+            # Validated from under the wait: it leaves the screen with its frame unseen.
+            self._mark_frame_unseen(name)
             self.finalize_current()
 
     def _on_preview_failed(self, error: str, number: int) -> None:
@@ -1730,6 +1785,7 @@ class CaptureScreen(QWidget):
     ) -> None:
         if not self._is_awaited(name, number):
             return  # see `_on_preview_ready`
+        self._mark_frame_seen(name)
         self._current_preview_pixels = result.preview.pixels
         self._current_preview_scale_factor = result.preview.scale_factor
         self._current_reference_size = _reference_size(result.preview)
@@ -2711,6 +2767,20 @@ class CaptureScreen(QWidget):
     def session_history(self) -> list[SessionHistoryEntry]:
         return self.session.session_history() if self.session is not None else []
 
+    def unseen_frames(self) -> frozenset[str]:
+        """Images that left before their frame was shown."""
+        if self.session is None:
+            return frozenset()
+        return frozenset(self._unseen_frames_by_root.get(self.session.paths.root, ()))
+
+    def _mark_frame_unseen(self, name: str) -> None:
+        if self.session is not None:
+            self._unseen_frames_by_root.setdefault(self.session.paths.root, set()).add(name)
+
+    def _mark_frame_seen(self, name: str) -> None:
+        if self.session is not None:
+            self._unseen_frames_by_root.get(self.session.paths.root, set()).discard(name)
+
     def reopen_image_for_correction(self, name: str) -> None:
         """Reopens a finalized image from the history panel for correction.
 
@@ -2732,6 +2802,7 @@ class CaptureScreen(QWidget):
         self._dispatch(events)
         current = session.state.current_image
         assert current is not None
+        self._mark_frame_seen(name)
         self._master_preview_active = False
         if held:
             self._load_preview(current.assigned_name, current.extension)
