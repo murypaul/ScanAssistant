@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Concatenate, ParamSpec, TypeVar
 
 from scanassistant.core.assembly import AssemblyCoordinator, AssemblyTask
+from scanassistant.core.book_capture import BookCapture
 from scanassistant.core.coin_centering import (
     ACTION_CENTERED,
     GROWTH_TOLERANCE,
@@ -122,6 +123,7 @@ from scanassistant.metadata.xmp_sidecar import rename_in_raw_sidecar, render_raw
 from scanassistant.project.campaign import (
     IDNO_COLUMN,
     KIND_COLUMN,
+    MODE_BOOK,
     MODE_MASTER,
     Campaign,
     backup_inventory,
@@ -368,6 +370,8 @@ class CaptureSession:
         # Naming by idno (`naming.source == "idno"`); every attribute below is
         # unused for a CSV campaign, whose naming path is left untouched.
         self._by_idno = campaign.naming.source == "idno"
+        # `book` mode: names fixed at the trigger, one view at a time; None otherwise.
+        self.book = BookCapture(self) if campaign.mode == MODE_BOOK else None
         # Set by the interface: whether new photos start turned (`master`).
         self.turn_new_photos_180: Callable[[], bool] = lambda: False
         # `master`: side in pixels of the square frame of each inventory number, shared by
@@ -464,7 +468,11 @@ class CaptureSession:
         events: list[SessionEvent] = []
         deadline = self._new_deadline()
         events.extend(self._check_autosurveillance(now))
-        for monitor_event in self.monitor.tick(now):
+        monitor_events = self.monitor.tick(now)
+        if self.book is not None:
+            events.extend(self.book.tick(now))
+            monitor_events = self.book.ordered(monitor_events)
+        for monitor_event in monitor_events:
             events.extend(self._handle_monitor_event(monitor_event))
         events.extend(
             self._drain_pending_ingest(deadline, before_finalize_current=before_finalize_current)
@@ -1519,6 +1527,8 @@ class CaptureSession:
             )
 
         self._forget_positive_override(name)
+        if self.book is not None:
+            self.book.removed(name)
         self.journal.log(
             "REJECT",
             "rejected",
@@ -1858,6 +1868,8 @@ class CaptureSession:
             if (row or {}).get(KIND_COLUMN) == _CHART_KIND:
                 renamed_details["kind"] = _CHART_KIND
         self.journal.log("NAMING", "renamed", image=new_name, details=renamed_details)
+        if self.book is not None:
+            self.book.renamed(old_name, new_name)
         events.append(ImageRenamed(old=old_name, new=new_name))
 
         events.extend(self._save_inventory())
@@ -2659,6 +2671,8 @@ class CaptureSession:
         if mark is None:
             armed = self.state.chart_armed
             mark = {"idno": self.state.current_idno, "chart": armed}
+            if self.book is not None:
+                self.book.bind(path, mark)
             marks[path.name] = mark
             if armed:
                 self.state.chart_armed = False
@@ -2696,6 +2710,16 @@ class CaptureSession:
             chart = bool(mark.get("chart"))
             if not idno:
                 return events + self._waiting_for_idno(file), True
+            if self.book is not None:
+                stored, blocked = self.book.ingest(
+                    source_path,
+                    mark,
+                    deadline=deadline,
+                    before_finalize_current=before_finalize_current,
+                )
+                if not blocked:
+                    self._waiting_notified = {m for m in self._waiting_notified if m[0] != file}
+                return events + stored, blocked
             try:
                 name = self._name_for(idno, chart=chart, taken=self._taken_names())
             except NamingError as exc:
@@ -2755,6 +2779,8 @@ class CaptureSession:
         taken = self._taken_names()
         try:
             next_name = self._name_for(idno, chart=False, taken=taken)
+            if self.book is not None:
+                self.book.check_idno(idno)
         except NamingError as exc:
             return [self._name_refused(idno, exc)]
 
@@ -2773,6 +2799,8 @@ class CaptureSession:
             details["duration_ms"] = duration_ms
         self.journal.log("NAMING", "idno_set", details=details)
         events: list[SessionEvent] = [IdnoChanged(idno=idno, previous=previous)]
+        if self.book is not None:
+            self.book.idno_changed(previous)
 
         if naming.idno_pattern and re.fullmatch(naming.idno_pattern, idno) is None:
             self.journal.log(
@@ -2790,7 +2818,7 @@ class CaptureSession:
                 details={"code": "A-11", "idno": idno, "other": other},
             )
             events.append(WarningEvent(code="A-11", details={"idno": idno, "other": other}))
-        existing = self._series_names_of(idno, taken)
+        existing = [] if self.book is not None else self._series_names_of(idno, taken)
         if existing:
             self.journal.log(
                 "NAMING",
@@ -2839,6 +2867,8 @@ class CaptureSession:
                 except NamingError as exc:
                     problem = self._refusal_reason(exc)
                 existing = tuple(self._series_names_of(idno, taken))
+                if self.book is not None:
+                    next_name, existing = self.book.next_name(), ()
         except Exception:
             get_logger().exception("idno naming: idno_status raised unexpectedly")
             problem = msg("msg.internal_error")
@@ -3003,6 +3033,8 @@ class CaptureSession:
                 self._remove_inventory_row(name, cause="series_reset", save_events=events)
                 files = self._backup_matching_files(name)
                 self._forget_positive_override(name)
+                if self.book is not None:
+                    self.book.removed(name)
                 self.journal.log(
                     "NAMING",
                     "series_reset",
@@ -3373,6 +3405,8 @@ class CaptureSession:
         """
         process = process or set()
         events: list[SessionEvent] = []
+        if self.book is not None:
+            events.extend(self.book.recover())
         if self._csv_write_suspended:  # raised before anyone listened (crash recovery)
             events.append(CriticalError(code="E-13"))
         extensions = {e.lower() for e in self.campaign.capture.extensions}
@@ -3428,6 +3462,9 @@ class CaptureSession:
         on the next launch.
         """
         events = self.validate_current()
+        if self.book is not None:
+            self.book.drop_pending("stopped")
+            events.extend(self.book.events())
         events.extend(self._drain_exports(wait=wait_for_exports))
         self.state.mode = "preparation"
         self._persist_state()

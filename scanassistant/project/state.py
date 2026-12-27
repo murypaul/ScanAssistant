@@ -134,6 +134,11 @@ class ProjectState(Persisted):
     # `Inventory.cursor_context` of `csv_cursor`, to find the row again in a file edited
     # since; omitted until a cursor has been saved.
     cursor_row: dict[str, Any] | None = None
+    # `book` mode, both omitted while empty. `book_shots`: photos asked from the
+    # camera whose file is not detected yet, oldest first. `book_rename`: the
+    # renaming of a first view under way, to finish after a power cut.
+    book_shots: list[dict[str, Any]] = field(default_factory=list)
+    book_rename: dict[str, str] | None = None
 
 
 # Keys omitted from the file while at their default value, with that default.
@@ -144,6 +149,8 @@ _OMITTED_AT_DEFAULT: dict[str, Any] = {
     "last_frame": None,
     "unwritten_rows": {},
     "cursor_row": None,
+    "book_shots": [],
+    "book_rename": None,
 }
 
 
@@ -183,7 +190,7 @@ _STATE_KEYS = frozenset(
         "schema_version", "mode", "csv_cursor", "current_image", "export_queue",
         "ignored_files", "pause_queue", "error_images", "current_idno", "chart_armed",
         "file_marks", "last_frame", "unwritten_rows",
-        "cursor_row",
+        "cursor_row", "book_shots", "book_rename",
     }
 )  # fmt: skip
 
@@ -241,6 +248,8 @@ def _from_dict(data: dict[str, Any], reader: Reader | None = None) -> ProjectSta
         last_frame=_last_frame(data.get("last_frame"), reader),
         unwritten_rows=_unwritten_rows(data.get("unwritten_rows")),
         cursor_row=_cursor_row(data.get("cursor_row")),
+        book_shots=_book_shots(data.get("book_shots")),
+        book_rename=_book_rename(data.get("book_rename")),
     )
     for key, value in data.items():
         if key not in _STATE_KEYS:
@@ -302,6 +311,17 @@ def _cursor_row(value: Any) -> dict[str, Any] | None:
     if isinstance(value, dict) and all(isinstance(value.get(k), t) for k, t in kinds.items()):
         return value
     return None
+
+
+def _book_shots(value: Any) -> list[dict[str, Any]]:
+    return [e for e in value if isinstance(e, dict)] if isinstance(value, list) else []
+
+
+def _book_rename(value: Any) -> dict[str, str] | None:
+    if not isinstance(value, dict):
+        return None
+    entry = {k: v for k, v in value.items() if isinstance(v, str) and v}
+    return entry if {"idno", "old", "new"} <= entry.keys() else None
 
 
 def _file_marks(value: Any) -> dict[str, dict[str, Any]]:

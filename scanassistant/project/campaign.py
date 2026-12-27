@@ -62,9 +62,11 @@ MODE_FULL = "full"
 MODE_NEGATIVE = "negative"
 MODE_SIMPLE = "simple"
 MODE_MASTER = "master"
+MODE_BOOK = "book"
+BOOK_DIGITS = (3, 4)
 # `full` is the former spelling of `negative`: still read, and written back as
 # it was read. A new negative campaign is written `negative`.
-CAMPAIGN_MODES = (MODE_FULL, MODE_NEGATIVE, MODE_SIMPLE, MODE_MASTER)
+CAMPAIGN_MODES = (MODE_FULL, MODE_NEGATIVE, MODE_SIMPLE, MODE_MASTER, MODE_BOOK)
 
 
 def is_negative(mode: str) -> bool:
@@ -271,6 +273,11 @@ class ImagingConfig(Persisted):
 
 
 @dataclass
+class BookConfig(Persisted):
+    digits: int = BOOK_DIGITS[0]  # digits of a page number: 3, or 4 for a large register
+
+
+@dataclass
 class Campaign(Persisted):
     name: str
     schema_version: int = SCHEMA_VERSION
@@ -287,7 +294,7 @@ class Campaign(Persisted):
     # consistently. "master": TIFF + JPEG master of an object, no inversion,
     # square frame carried over from one image to the next. "full" is still
     # read as "negative" (see `CAMPAIGN_MODES`).
-    mode: str = MODE_NEGATIVE  # negative | simple | master (| full, read only)
+    mode: str = MODE_NEGATIVE  # negative | simple | master | book (| full, read only)
     equipment: EquipmentConfig = field(default_factory=EquipmentConfig)
     capture: CaptureConfig = field(default_factory=CaptureConfig)
     naming: NamingConfig = field(default_factory=NamingConfig)
@@ -298,6 +305,9 @@ class Campaign(Persisted):
     imaging: ImagingConfig = field(default_factory=ImagingConfig)
     # Written only when `mode` is "master" (`_to_dict`).
     master: MasterConfig = field(default_factory=MasterConfig)
+    # Written only when `mode` is "book" (`_to_dict`). "book": RAW only, like
+    # "simple", named page by page from the call number of the register.
+    book: BookConfig = field(default_factory=BookConfig)
 
     def validate(self) -> None:
         """Validates `campaign.json`. Raises `InvalidCampaignError` (E-10)."""
@@ -315,17 +325,32 @@ class Campaign(Persisted):
             )
         if self.mode == MODE_MASTER:
             _validate_master(self)
-        if self.mode == MODE_SIMPLE:
+        if self.mode == MODE_BOOK:
+            if self.naming.source != "idno":
+                raise InvalidCampaignError(
+                    "naming.source", msg("msg.book.idno_required", value=self.naming.source)
+                )
+            if type(self.book.digits) is not int or self.book.digits not in BOOK_DIGITS:
+                raise InvalidCampaignError(
+                    "book.digits",
+                    msg("msg.value.one_of_got", choices="3, 4", value=self.book.digits),
+                )
+        if self.mode in (MODE_SIMPLE, MODE_BOOK):
             if self.framing.enabled:
                 raise InvalidCampaignError(
-                    "framing.enabled", msg("msg.value.false_when_mode", mode="simple")
+                    "framing.enabled", msg("msg.value.false_when_mode", mode=self.mode)
                 )
             if (
                 self.exports.tiff.enabled
                 or self.exports.jpeg_master.enabled
                 or self.exports.jpeg_positive.enabled
             ):
-                raise InvalidCampaignError("exports", msg("msg.value.simple_no_exports"))
+                key = (
+                    "msg.book.no_exports"
+                    if self.mode == MODE_BOOK
+                    else "msg.value.simple_no_exports"
+                )
+                raise InvalidCampaignError("exports", msg(key))
 
         if self.capture.watch_mode not in {"auto", "native", "polling"}:
             raise InvalidCampaignError(
@@ -1061,6 +1086,8 @@ def _to_dict(campaign: Campaign) -> dict[str, Any]:
             data["naming"].pop(key, None)
     if campaign.mode != MODE_MASTER:
         data.pop("master", None)
+    if campaign.mode != MODE_BOOK:
+        data.pop("book", None)
     return data
 
 
@@ -1068,7 +1095,7 @@ _CAMPAIGN_KEYS = frozenset(
     {
         "name", "schema_version", "description", "created", "operator", "institution",
         "media_type", "negative_format", "mode", "equipment", "capture", "naming",
-        "framing", "exports", "iptc", "options", "imaging", "master",
+        "framing", "exports", "iptc", "options", "imaging", "master", "book",
     }
 )  # fmt: skip
 
@@ -1095,6 +1122,7 @@ def _from_dict(data: dict[str, Any], reader: Reader | None = None) -> Campaign:
             options=reader.build(OptionsConfig, data.get("options", {}), "options"),
             imaging=reader.build(ImagingConfig, data.get("imaging", {}), "imaging"),
             master=_master_from_dict(data.get("master", {}), reader),
+            book=reader.build(BookConfig, data.get("book", {}), "book"),
         )
     except KeyError as exc:
         raise InvalidCampaignError(

@@ -11,6 +11,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scanassistant.project.book_store import BookReport
 
 
 @dataclass(frozen=True)
@@ -165,6 +169,54 @@ class SeriesResetDone:
     files: int
 
 
+@dataclass(frozen=True)
+class BookShotSaved:
+    """`book` mode: the photo asked as `name` is now in RAW/."""
+
+    idno: str
+    name: str
+
+
+@dataclass(frozen=True)
+class BookShotDropped:
+    """`book` mode: a photo asked from the camera is given up, its place is free again."""
+
+    idno: str
+    name: str
+    reason: str  # camera | timeout | operator | stopped | restarted | not_ingested
+
+
+@dataclass(frozen=True)
+class BookRenameFailed:
+    """`book` mode: the first view keeps its name `old`."""
+
+    old: str
+    new: str
+
+
+@dataclass(frozen=True)
+class BookNameTaken:
+    """`book` mode: `name` already existed, the photo is stored as `used`."""
+
+    name: str
+    used: str
+
+
+@dataclass(frozen=True)
+class BookCheckNames:
+    """`book` mode: the camera sent `files` files for the single photo `name`."""
+
+    name: str
+    files: int
+
+
+@dataclass(frozen=True)
+class BookLoaded:
+    """`book` mode: `book.json` was rebuilt or repaired from RAW/."""
+
+    report: BookReport
+
+
 SessionEvent = (
     ImageDetected
     | ImageStabilized
@@ -186,5 +238,11 @@ SessionEvent = (
     | ChartArmedChanged
     | SeriesResetRequested
     | SeriesResetExpired
+    | BookShotSaved
+    | BookShotDropped
+    | BookRenameFailed
+    | BookNameTaken
+    | BookCheckNames
+    | BookLoaded
     | SeriesResetDone
 )

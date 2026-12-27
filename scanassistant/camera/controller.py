@@ -198,6 +198,7 @@ class CameraController:
         on_capture_triggered: Callable[[], None] | None = None,
         on_capture_downloaded: Callable[[list[Path]], None] | None = None,
         on_error: Callable[[CameraError], None] | None = None,
+        on_trigger_done: Callable[[object, list[Path] | None], None] | None = None,
         on_live_view_recovery: Callable[[int, int, str], None] | None = None,
         on_live_view_stopped: Callable[[str], None] | None = None,
         on_file_renamed: Callable[[str, str], None] | None = None,
@@ -240,6 +241,10 @@ class CameraController:
         self._on_capture_triggered = on_capture_triggered
         self._on_capture_downloaded = on_capture_downloaded
         self._on_error = on_error
+        self._on_trigger_done = on_trigger_done
+        # One token per queued trigger, handed back with what it downloaded.
+        self._trigger_tokens: deque[object] = deque()
+        self._downloaded: list[Path] | None = None
         self._on_live_view_recovery = on_live_view_recovery
         self._on_live_view_stopped = on_live_view_stopped
         self._on_file_renamed = on_file_renamed
@@ -306,7 +311,11 @@ class CameraController:
             self._zoom_level_pending = True
         self._commands.put(_Command.SET_LIVE_VIEW_ZOOM)
 
-    def trigger_capture(self) -> None:
+    def trigger_capture(self, token: object = None) -> None:
+        """Queues one shot. `on_trigger_done(token, files)` follows, once per call:
+        `files` downloaded (empty when the shot failed or brought nothing), None
+        when this controller downloads nothing."""
+        self._trigger_tokens.append(token)
         self._commands.put(_Command.TRIGGER_CAPTURE)
 
     def set_live_view_fps(self, fps: int | None) -> None:
@@ -481,7 +490,12 @@ class CameraController:
                     self._check_link(retry=zoom)
                 return live_view_active
             if command is _Command.TRIGGER_CAPTURE:
-                return self._handle_trigger(self._renew_if_gone(live_view_active))
+                token = self._trigger_tokens.popleft() if self._trigger_tokens else None
+                self._downloaded = []
+                try:
+                    return self._handle_trigger(self._renew_if_gone(live_view_active))
+                finally:
+                    self._notify(self._on_trigger_done, token, self._downloaded)
         except Exception as exc:  # defensive: a bug here must not kill the thread
             get_logger().warning("camera command %s crashed unexpectedly", command)
             self._report_fault(exc)
@@ -829,6 +843,7 @@ class CameraController:
         with self._download_folder_lock:
             folder = self._download_folder
         if folder is None:
+            self._downloaded = None
             return
         try:
             downloaded = self._backend.download_captured_files(folder)
@@ -842,6 +857,7 @@ class CameraController:
             return
         if skipped:
             self._emit_error(CODE_NOT_RAW_ONLY, {"reason": "non_raw_file", "files": skipped})
+        self._downloaded = list(downloaded)
         if not downloaded:
             # No exception, but nothing arrived either — the camera never
             # sent a FILE_ADDED event within the wait budget. Same

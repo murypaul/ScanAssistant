@@ -66,6 +66,18 @@ def reset_campaign(
             fs.remove(entry)
             deleted_count += 1
 
+    book_json = paths.root / "book.json"
+    if fs.exists(book_json):
+        # A book campaign names its images page by page: it restarts with an empty
+        # inventory, a copy of the former one going to the backup with `book.json`.
+        if fs.exists(paths.inventory_csv):
+            fs.copy_verified(paths.inventory_csv, backup_subdir / paths.inventory_csv.name)
+        for path in (book_json, paths.root / "book.json.bak"):
+            if fs.exists(path):
+                fs.rename(path, backup_subdir / path.name)
+        inventory.rows.clear()
+        state.file_marks = {}
+
     for row in inventory.rows:
         row[STATUS_COLUMN] = "todo"
         row[SOURCE_FILE_COLUMN] = ""
@@ -80,6 +92,8 @@ def reset_campaign(
     state.pause_queue = []
     state.error_images = []
     state.unwritten_rows = {}
+    state.book_shots = []
+    state.book_rename = None
     save_state(state, paths.state_json)
 
     journal.log(
