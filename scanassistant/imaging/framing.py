@@ -38,10 +38,14 @@ unresolved limitation rather than papered over.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 
 import cv2
 import numpy as np
+
+from scanassistant.journal.techlog import get_logger
 
 REDUCED_LONG_EDGE_PX = 1300  # `_DEFAULT_WORKING_LONG_EDGE_PX` — see `BUDGET_TIERS_S`
 _NEAR_EDGE_FRACTION_PCT = 1.0  # 1% of the long edge (c_rect, c_border)
@@ -95,6 +99,14 @@ BUDGET_TIERS_S: dict[float, tuple[int, int]] = {
     15.0: (2000, 12),
 }
 DEFAULT_BUDGET_S = 4.0
+
+# Early stop of GrabCut, on the default tier only (the one it was measured
+# on; lower iteration counts keep their fixed cost). A mask can stay still
+# for several iterations on a wrong solution and then flip, so a quiet mask
+# alone is not enough: the frame must also be confidently reliable and
+# unmoved.
+_EARLY_STOP_MAX_CHANGED_FRACTION = 0.0002
+_EARLY_STOP_MIN_CONFIDENCE = 0.95
 
 
 def budget_to_params(budget_s: float) -> tuple[int, int]:
@@ -184,24 +196,68 @@ def detect_frame(
         # anyway. Skipping straight there keeps worst-case latency bounded
         # without changing the outcome.
         return _impossible_result(width, height)
-    contour = _grabcut_contour_from_gray(gray, grabcut_iters)
-    if contour is None or cv2.contourArea(contour) <= 0:
-        return _impossible_result(width, height)
-
-    return _frame_from_contour(
-        contour,
-        small.shape[:2],
-        scale,
-        width,
-        height,
+    frame_of = partial(
+        _frame_from_contour,
+        small_shape=small.shape[:2],
+        scale=scale,
+        width=width,
+        height=height,
         margin_pct=margin_pct,
         max_deskew_deg=max_deskew_deg,
         reliable_threshold=reliable_threshold,
         review_threshold=review_threshold,
     )
+    settled = None
+    if (working_long_edge_px, grabcut_iters) == BUDGET_TIERS_S[DEFAULT_BUDGET_S]:
+        settled = _SettledFrame(frame_of)
+    contour = _grabcut_contour_from_gray(gray, grabcut_iters, settled)
+    if contour is None or cv2.contourArea(contour) <= 0:
+        return _impossible_result(width, height)
+
+    return frame_of(contour)
 
 
-def _grabcut_contour_from_gray(gray: np.ndarray, grabcut_iters: int) -> np.ndarray | None:
+class _SettledFrame:
+    """Dit, après chaque itération de GrabCut, si le cadre est acquis."""
+
+    def __init__(self, frame_of: Callable[[np.ndarray], FrameResult]) -> None:
+        self._frame_of = frame_of
+        self._previous: np.ndarray | None = None
+
+    def __call__(self, mask: np.ndarray) -> bool:
+        previous, self._previous = self._previous, mask.copy()
+        if previous is None:
+            return False
+        changed = np.mean((mask & 1) != (previous & 1))
+        if changed >= _EARLY_STOP_MAX_CHANGED_FRACTION:
+            return False
+        frame = self._frame(mask)
+        if frame is None or frame.level != RELIABLE:
+            return False
+        if frame.confidence < _EARLY_STOP_MIN_CONFIDENCE:
+            return False
+        before = self._frame(previous)
+        if before is None:
+            return False
+        edges = zip(_edges(frame), _edges(before), strict=True)
+        return all(abs(now - then) < 1 for now, then in edges)
+
+    def _frame(self, mask: np.ndarray) -> FrameResult | None:
+        contour = _largest_contour(mask)
+        if contour is None or cv2.contourArea(contour) <= 0:
+            return None
+        return self._frame_of(contour)
+
+
+def _edges(frame: FrameResult) -> tuple[int, int, int, int]:
+    return frame.x, frame.y, frame.x + frame.width, frame.y + frame.height
+
+
+def _grabcut_contour_from_gray(
+    gray: np.ndarray,
+    grabcut_iters: int,
+    settled: Callable[[np.ndarray], bool] | None = None,
+) -> np.ndarray | None:
     height, width = gray.shape[:2]
 
     margin_y = max(1, round(height * _OUTER_MARGIN_FRACTION))
@@ -223,10 +279,43 @@ def _grabcut_contour_from_gray(gray: np.ndarray, grabcut_iters: int) -> np.ndarr
     fgd_model = np.zeros((1, 65), np.float64)
     cv2.setRNGSeed(_GRABCUT_SEED)
     try:
-        cv2.grabCut(bgr, mask, None, bgd_model, fgd_model, grabcut_iters, cv2.GC_INIT_WITH_MASK)
+        if settled is None:
+            cv2.grabCut(bgr, mask, None, bgd_model, fgd_model, grabcut_iters, cv2.GC_INIT_WITH_MASK)
+        else:
+            _grabcut_until_settled(bgr, mask, bgd_model, fgd_model, grabcut_iters, settled)
     except cv2.error:
         return None
 
+    return _largest_contour(mask)
+
+
+def _grabcut_until_settled(
+    bgr: np.ndarray,
+    mask: np.ndarray,
+    bgd_model: np.ndarray,
+    fgd_model: np.ndarray,
+    grabcut_iters: int,
+    settled: Callable[[np.ndarray], bool],
+) -> None:
+    """GrabCut une itération à la fois : même masque qu'un seul appel de
+    `grabcut_iters`, avec la possibilité de s'arrêter avant."""
+    check: Callable[[np.ndarray], bool] | None = settled
+    mode = cv2.GC_INIT_WITH_MASK
+    for _ in range(grabcut_iters):
+        cv2.grabCut(bgr, mask, None, bgd_model, fgd_model, 1, mode)
+        mode = cv2.GC_EVAL
+        if check is None:
+            continue
+        try:
+            if check(mask):
+                return
+        except Exception:
+            # The check only saves time: without it, run every iteration.
+            get_logger(__name__).warning("early stop check failed", exc_info=True)
+            check = None
+
+
+def _largest_contour(mask: np.ndarray) -> np.ndarray | None:
     foreground = np.where((mask == cv2.GC_FGD) | (mask == cv2.GC_PR_FGD), 255, 0).astype(np.uint8)
     contours, _ = cv2.findContours(foreground, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
     return max(contours, key=cv2.contourArea) if contours else None
