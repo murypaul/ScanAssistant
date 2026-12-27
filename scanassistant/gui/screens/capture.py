@@ -14,7 +14,7 @@ from __future__ import annotations
 import contextlib
 import time
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -79,6 +79,7 @@ from scanassistant.core.session_factory import (
 )
 from scanassistant.gui.errors import format_critical, format_warning
 from scanassistant.gui.preview_worker import (
+    DetectionSlots,
     PreviewResult,
     PreviewWorker,
     wait_for_running_workers,
@@ -114,7 +115,7 @@ from scanassistant.project.campaign import MODE_MASTER, Campaign, save_campaign
 from scanassistant.project.errors import InvalidCampaignError
 from scanassistant.project.inventory import MAX_NAME_LENGTH, STATUS_COLUMN, Inventory
 from scanassistant.project.layout import CampaignPaths
-from scanassistant.project.state import FramingState, ProjectState
+from scanassistant.project.state import CurrentImageState, FramingState, ProjectState
 from scanassistant.watcher.stability import poll_interval_s
 
 _STATUS_MESSAGE_DURATION_MS = 5000
@@ -130,6 +131,12 @@ _FRAME_COMMIT_DELAY_MS = 2500
 # a still-running QThread; still bounded, not indefinite, in case a
 # detection genuinely hangs for an unrelated reason.
 _PREVIEW_WORKER_SHUTDOWN_TIMEOUT_MS = 20000
+# How long a validated image may keep its exports back for its frame; past it they
+# are queued without one. Longer in a burst, where detections wait for each other.
+_HELD_FRAME_TIMEOUT_S = 30.0
+_HELD_FRAME_TIMEOUT_PER_IMAGE_S = 10.0
+# The veil over a photo never outlasts this, whatever became of its detection.
+_VEIL_TIMEOUT_S = 30.0
 # How long to wait, after the camera confirms a remote trigger fired, for the
 # resulting file to actually show up in the watched folder before flagging
 # E-22 (card full/missing) — generous compared to normal write+stabilization
@@ -196,6 +203,31 @@ def _reference_size(preview: Preview) -> tuple[int, int]:
         preview.reference_width or round(preview.width * preview.scale_factor),
         preview.reference_height or round(preview.height * preview.scale_factor),
     )
+
+
+def _frame_record(frame: FrameResult, scale: float, journal_action: str) -> dict[str, object]:
+    """A detection result as the session records it, in reference pixels."""
+    if frame.level == IMPOSSIBLE and journal_action == "auto":
+        journal_action = "raw"
+    reference = _to_reference_space(frame, scale)
+    return {
+        "x": reference.x,
+        "y": reference.y,
+        "width": reference.width,
+        "height": reference.height,
+        "angle_deg": frame.angle_deg,
+        "confidence": frame.confidence,
+        "source": "raw" if frame.level == IMPOSSIBLE else "auto",
+        "journal_action": journal_action,
+        "components": {
+            "c_fill": frame.components.c_fill,
+            "c_rect": frame.components.c_rect,
+            "c_size": frame.components.c_size,
+            "c_border": frame.components.c_border,
+            "c_solidity": frame.components.c_solidity,
+        },
+        "level": frame.level,
+    }
 
 
 def _to_reference_space(frame: FrameResult, scale_factor: float) -> FrameResult:
@@ -314,6 +346,16 @@ def _canonical_point_from_display(
     return canonical.x, canonical.y
 
 
+@dataclass
+class _HeldFrame:
+    """The detection still running for an image already validated."""
+
+    held: CurrentImageState
+    worker: PreviewWorker
+    journal_action: str
+    deadline: float
+
+
 class _CameraBridge(QObject):
     """`CameraController`'s callbacks fire on its own background thread —
     this relays them as Signals, which Qt delivers safely to the Qt thread
@@ -350,6 +392,7 @@ class CaptureScreen(QWidget):
         camera_active: bool = True,
         positive_finalize_workers: int = 3,
         highlight_clip_pct: float | None = None,
+        veil_until_framed: bool = True,
     ) -> None:
         super().__init__(parent)
         self._camera_trace = camera_trace if camera_trace is not None else CameraTrace()
@@ -386,6 +429,10 @@ class CaptureScreen(QWidget):
         self._positive_finalize_workers = positive_finalize_workers
         self._preview_worker: PreviewWorker | None = None
         self._preview_journal_action = "auto"
+        self._detection_slots = DetectionSlots()
+        # By load number, negative for a detection started for a held image alone.
+        self._held_frames: dict[int, _HeldFrame] = {}
+        self._held_number = 0
         # Each load of a preview takes a new number: what an earlier one still
         # delivers afterwards is dropped.
         self._load_number = 0
@@ -442,6 +489,14 @@ class CaptureScreen(QWidget):
         self.preview_area.frame_drag_finished.connect(self._on_frame_drag_finished)
         self.preview_area.point_picked.connect(self._on_white_balance_point_picked)
         self.preview_area.picking_cancel_requested.connect(self.toggle_white_balance_picker)
+        # The photo stays veiled until its frame is found, so it is not taken for ready.
+        self._veil_until_framed = veil_until_framed
+        self._veil_timer = QTimer(self)
+        self._veil_timer.setSingleShot(True)
+        self._veil_timer.timeout.connect(self._on_veil_timeout)
+        self._late_frame_warning: dict[str, object] | None = None
+        # Names whose frame the operator has not seen, by campaign (this run only).
+        self._unseen_frames_by_root: dict[Path, set[str]] = {}
 
         self.histogram_widget = HistogramWidget(parent=self)
         self.histogram_widget.set_clip_threshold(self._highlight_clip_pct / 100)
@@ -835,6 +890,9 @@ class CaptureScreen(QWidget):
             self._camera_config is not None and self._camera_config.rotate_photos_180
         )
         self.idno.configure(campaign.naming.source == "idno")
+        # Before recovery, which validates the image a crash left under review.
+        self.session.awaits_frames = campaign.framing.enabled and campaign.mode != MODE_MASTER
+        self._held_frames.clear()
         recovery_failed = False
         if was_stale:
             report = perform_crash_recovery(self.session)
@@ -851,6 +909,7 @@ class CaptureScreen(QWidget):
         self._stabilizing.clear()
         self._loaded_preview_for = None
         self._refresh_banner()
+        self._follow_held_frames()  # exports a crash left waiting for their frame
         self._refresh_preview_state()
         if self._camera_controller is not None:
             if self._renew_camera_session:
@@ -872,7 +931,7 @@ class CaptureScreen(QWidget):
 
     def stop(self, *, wait_for_exports: bool = True) -> None:
         self._pump_timer.stop()
-        self._settle_pending_frame()
+        limit = self._settle_pending_frame()
         self._flush_pending_edits()  # never leave a rotation/crop edit un-exported
         if self.session is not None:
             # `session.stop()` itself calls `validate_current()` internally
@@ -883,7 +942,12 @@ class CaptureScreen(QWidget):
             # that entry entirely: its exports still run (validated all the
             # same), but it would silently vanish from the carried-forward
             # history the next time capture mode opens.
-            self._dispatch(self.session.stop(wait_for_exports=wait_for_exports))
+            self._dispatch(
+                self.session.stop(
+                    wait_for_exports=wait_for_exports,
+                    before_drain=lambda: self._settle_held_frames(limit),
+                )
+            )
             self._session_history_by_root[self.session.paths.root] = self.session.session_history()
             if wait_for_exports:
                 self.session.shutdown_executors()  # releases the background thread(s), if any
@@ -891,6 +955,7 @@ class CaptureScreen(QWidget):
             # daemon thread dies with the process, whatever it was still
             # writing is safely re-run from the untouched RAW next launch.
         self.session = None
+        self._held_frames.clear()
         self._end_frame_wait()
         self.idno.reset_series_banner()
         self._pending_conflict = None
@@ -907,24 +972,151 @@ class CaptureScreen(QWidget):
             if self.live_view_widget is not None:
                 self.live_view_widget.set_live(False)
 
-    def _settle_pending_frame(self) -> None:
-        """Before leaving capture mode: the image at hand is validated on the way
-        out, so it first gets the frame still being computed."""
+    def _settle_pending_frame(self) -> float:
+        """Before leaving capture mode: held images, then the one at hand (validated
+        on the way out), get the frame still being computed.
+
+        Returns the time limit of the whole wait."""
+        limit = time.monotonic() + _PREVIEW_WORKER_SHUTDOWN_TIMEOUT_MS / 1000
+        self._settle_held_frames(limit)
         worker = self._preview_worker
         name = self._loaded_preview_for
         if not self._frame_pending or worker is None or name is None:
-            return
+            return limit
         self._validate_when_framed = False  # leaving validates it anyway
-        worker.delivered.wait(_PREVIEW_WORKER_SHUTDOWN_TIMEOUT_MS / 1000)
+        unseen = self._frame_detecting  # on screen, its frame not yet drawn
+        worker.delivered.wait(max(0.0, limit - time.monotonic()))
         if worker.result is None:
             get_logger().warning("leaving capture without the frame of %s", name)
-            return
+            if self.session is not None and self._is_current_image(name):
+                self.session.give_up_frame(name)
+                self._tell_validated_before_frame(name, "leaving_capture")
+                self._mark_frame_unseen(name)
+            return limit
         try:
             self._on_preview_ready(
                 worker.result, name, self._preview_journal_action, self._load_number
             )
         except Exception:
             get_logger().exception("applying the frame of %s on the way out failed", name)
+        if unseen:
+            self._mark_frame_unseen(name)
+        return limit
+
+    # --- exports held until their frame -----------------------------------------
+
+    def _hold_preview_worker(self, name: str) -> None:
+        """The image at hand was validated while its frame was being computed: the
+        same detection now serves its exports."""
+        held = self.session.held_export(name) if self.session is not None else None
+        worker = self._preview_worker
+        if held is None or worker is None:
+            return  # no worker left: `_follow_held_frames` starts one
+        self._held_frames[self._load_number] = _HeldFrame(
+            held, worker, self._preview_journal_action, self._held_deadline()
+        )
+
+    def _held_deadline(self) -> float:
+        ahead = len(self._held_frames)
+        return time.monotonic() + max(
+            _HELD_FRAME_TIMEOUT_S, _HELD_FRAME_TIMEOUT_PER_IMAGE_S * (ahead + 1)
+        )
+
+    def _follow_held_frames(self) -> None:
+        """One detection for each held image; drops those no longer wanted or too long."""
+        session = self.session
+        if session is None:
+            return
+        waiting = list(session.state.held_exports)
+        for number, job in list(self._held_frames.items()):
+            if not any(job.held is held for held in waiting):
+                del self._held_frames[number]  # reopened or moved to backup
+                job.worker.cancel()
+            elif time.monotonic() > job.deadline:
+                job.worker.cancel()
+                self._deliver_held_frame(number, None, reason="timeout")
+        for held in list(session.state.held_exports):
+            if not any(job.held is held for job in self._held_frames.values()):
+                try:
+                    self._detect_held_frame(held)
+                except Exception:
+                    self._report_held_failure(held.assigned_name)
+
+    def _detect_held_frame(self, held: CurrentImageState) -> None:
+        """For a held image whose preview was never loaded (restart, several files at once)."""
+        session = self.session
+        worker = PreviewWorker(
+            session.paths.raw_dir / f"{held.assigned_name}{held.extension}",
+            self._decoder,
+            session.campaign.framing,
+            user_wb=session.campaign.imaging.white_balance,
+            slots=self._detection_slots,
+        )
+        self._held_number -= 1
+        number = self._held_number
+        worker.succeeded.connect(lambda result, i=number: self._on_held_frame(i, result))
+        worker.failed.connect(lambda _error, i=number: self._on_held_frame(i, None))
+        worker.finished.connect(worker.deleteLater)
+        worker.finished.connect(lambda w=worker: self._clear_preview_worker(w))
+        self._held_frames[number] = _HeldFrame(held, worker, "auto", self._held_deadline())
+        worker.start()
+
+    def _on_held_frame(self, number: int, result: PreviewResult | None) -> None:
+        if shiboken6.isValid(self):
+            self._deliver_held_frame(number, result)
+
+    def _deliver_held_frame(
+        self, number: int, result: PreviewResult | None, *, reason: str = "detection_failed"
+    ) -> None:
+        """Gives a held image its frame, or queues its exports without it."""
+        job = self._held_frames.pop(number, None)
+        session = self.session
+        if job is None or session is None:
+            return
+        name = job.held.assigned_name
+        self._mark_frame_unseen(name)
+        try:
+            if result is not None and result.frame is not None:
+                events = session.apply_held_frame(
+                    job.held,
+                    **_frame_record(result.frame, result.preview.scale_factor, job.journal_action),
+                )
+            else:
+                bare = job.held.framing.width <= 0
+                events = session.release_held_exports(job.held)
+                if events is not None and bare:
+                    self._tell_validated_before_frame(name, reason)
+            if events:
+                self._dispatch(events)
+        except Exception:
+            self._report_held_failure(name)
+
+    def _report_held_failure(self, name: str) -> None:
+        """Still held: tried again at the next tick."""
+        get_logger().exception("releasing the exports of %s failed", name)
+        try:
+            self.session.journal.log(
+                "SYSTEM",
+                "error",
+                image=name,
+                level="error",
+                details={"code": _CODE_PUMP_FAILED, "action": "held_exports"},
+                result="error",
+            )
+        except Exception:
+            get_logger().exception("journaling the failure of %s failed", name)
+        message = {"message": t("capture.held_export_failed", name=name)}
+        self._show_warning_banner(_CODE_PUMP_FAILED, message)
+
+    def _settle_held_frames(self, limit: float) -> None:
+        """Waits, up to `limit`, for the frames of held images, oldest first."""
+        try:
+            self._follow_held_frames()
+            for number, job in list(self._held_frames.items()):
+                job.worker.delivered.wait(max(0.0, limit - time.monotonic()))
+                self._deliver_held_frame(number, job.worker.result, reason="leaving_capture")
+        except Exception:
+            get_logger().exception("settling the held frames on the way out failed")
 
     # --- non-blocking shutdown (drain_on_exit) ----------------------------------
 
@@ -938,11 +1130,17 @@ class CaptureScreen(QWidget):
         Returns the number of exports still pending right after submission.
         """
         self._pump_timer.stop()
-        self._settle_pending_frame()
+        limit = self._settle_pending_frame()
+        self._lift_veil()  # the screen stays up while the exports finish
         self._flush_pending_edits()  # never leave a rotation/crop edit un-exported
         if self.session is None:
             return 0
-        self._dispatch(self.session.stop(wait_for_exports=False))
+        self._dispatch(
+            self.session.stop(
+                wait_for_exports=False,
+                before_drain=lambda: self._settle_held_frames(limit),
+            )
+        )
         return len(self.session.export_queue)
 
     def poll_export_progress(self) -> int:
@@ -968,6 +1166,7 @@ class CaptureScreen(QWidget):
             if wait_for_exports:
                 self.session.shutdown_executors()
             self.session = None
+        self._held_frames.clear()
         self._end_frame_wait()
         self.idno.reset_series_banner()
         self._pending_conflict = None
@@ -999,6 +1198,11 @@ class CaptureScreen(QWidget):
             return
         self._pump_crash_logged = False
         self._dispatch(events)
+        try:
+            self._follow_held_frames()
+        except Exception:
+            self._handle_pump_crash()
+            return
         self._refresh_banner()
         self._refresh_preview_state()
         self._refresh_reference_coin()
@@ -1138,13 +1342,18 @@ class CaptureScreen(QWidget):
             self._set_status(t("capture.status_export_done", name=event.name))
         elif isinstance(event, ImageStateChanged) and event.new == "VALIDATED":
             if self._frame_pending and event.name == self._loaded_preview_for:
-                self._tell_validated_before_frame(event.name)
+                self._hold_preview_worker(event.name)
 
-    def _tell_validated_before_frame(self, name: str) -> None:
-        """The next shot never waits for a frame, but the image that went without
-        one is named, with what to do."""
+    def _tell_validated_before_frame(self, name: str, reason: str) -> None:
+        """The image that went without its frame is named, with what to do."""
         try:
-            self.session.journal.log("CAPTURE", "validated_before_frame", image=name, level="warn")
+            self.session.journal.log(
+                "CAPTURE",
+                "validated_before_frame",
+                image=name,
+                level="warn",
+                details={"reason": reason},
+            )
         except Exception:
             get_logger().exception("journaling the missing frame of %s failed", name)
         message = t(
@@ -1279,6 +1488,7 @@ class CaptureScreen(QWidget):
         self._loaded_preview_for = None
         self._current_frame_result = None
         self._end_frame_wait()
+        self._cancel_superseded_detection()
         self.histogram_widget.set_pixels(None)
         self._reset_highlights()
         if self._stabilizing:
@@ -1306,6 +1516,7 @@ class CaptureScreen(QWidget):
         self._load_number += 1
         number = self._load_number
         self._end_frame_wait()
+        self._cancel_superseded_detection()
         self._update_confidence_label()
         self._reset_highlights()
         self.preview_area.show_processing(name)
@@ -1324,6 +1535,7 @@ class CaptureScreen(QWidget):
             user_wb=self.session.campaign.imaging.white_balance,
             measure_highlights=True,
             find_coin=self._is_master and self.session.campaign.master.auto_center,
+            slots=self._detection_slots,
         )
         worker.highlights_measured.connect(
             lambda stats, n=name: self._on_highlights_measured(stats, n)
@@ -1334,6 +1546,8 @@ class CaptureScreen(QWidget):
         # was already loaded in the meantime, that field would have changed
         # and the (stale) result would otherwise land on the wrong image.
         self._frame_pending = worker.detects_frame
+        if self._frame_pending:
+            self.session.expect_frame(name)
         worker.preview_ready.connect(
             lambda result, n=name, i=number: self._on_preview_before_frame(result, n, i)
         )
@@ -1349,19 +1563,35 @@ class CaptureScreen(QWidget):
         self._preview_journal_action = journal_action
         worker.start()
 
+    def _cancel_superseded_detection(self) -> None:
+        """A detection still waiting its turn for a result nobody will use is skipped."""
+        worker = self._preview_worker
+        if worker is not None and not any(j.worker is worker for j in self._held_frames.values()):
+            worker.cancel()
+
     def _clear_preview_worker(self, worker: PreviewWorker) -> None:
         # `deleteLater` (connected alongside this) only runs once the event
         # loop gets to it — `self._preview_worker` must stop pointing at the
         # worker the instant it actually finishes, not after, or a shutdown
         # check landing in between would touch an already-deleted C++ object.
+        if not shiboken6.isValid(self):
+            return
+        for number, job in list(self._held_frames.items()):
+            if job.worker is worker:  # ended without delivering anything
+                self._deliver_held_frame(number, worker.result)
         if self._preview_worker is worker:
             self._preview_worker = None
-            if shiboken6.isValid(self) and self._frame_pending:
+            if self._frame_pending:
                 # Ended without delivering anything: stop waiting, keep the image.
                 get_logger().error("preview worker ended without a result")
+                self._give_up_current_frame()
                 if self._end_frame_wait():
                     self._set_status(self._validation_dropped_text())
                 self._update_confidence_label()
+
+    def _give_up_current_frame(self) -> None:
+        if self.session is not None and self._loaded_preview_for is not None:
+            self.session.give_up_frame(self._loaded_preview_for)
 
     def _is_awaited(self, name: str, number: int) -> bool:
         """True while what load `number` delivers is still about the image at hand."""
@@ -1377,9 +1607,44 @@ class CaptureScreen(QWidget):
         self._frame_detecting = True
         self._display_current_preview()
         self._update_confidence_label()
+        if self._veil_until_framed:
+            self.preview_area.show_veil(t("capture.frame_veil"))
+            self._veil_timer.start(round(_VEIL_TIMEOUT_S * 1000))
 
-    def _end_frame_wait(self) -> bool:
+    def set_veil_until_framed(self, enabled: bool) -> None:
+        self._veil_until_framed = enabled
+        if not enabled:
+            self._lift_veil()
+
+    def _lift_veil(self, *, fade: bool = False) -> None:
+        self._veil_timer.stop()
+        self.preview_area.lift_veil(fade=fade)
+
+    def _on_veil_timeout(self) -> None:
+        """A detection that never answers: the photo is shown, and said to be without frame."""
+        if not self.preview_area.is_veiled:
+            return
+        self._lift_veil()
+        name = self._loaded_preview_for
+        try:
+            get_logger().warning("frame of %s still not found: veil lifted", name)
+            if self.session is not None:
+                self.session.journal.log("CAPTURE", "frame_late", image=name, level="warn")
+        except Exception:
+            get_logger().exception("journaling the late frame of %s failed", name)
+        key = self._shortcuts[CAPTURE]["recompute_frame"]
+        self._late_frame_warning = {"message": t("capture.frame_late", key=key)}
+        self._show_warning_banner(t("capture.frame_late_title"), self._late_frame_warning)
+
+    def _clear_late_frame_warning(self) -> None:
+        late, self._late_frame_warning = self._late_frame_warning, None
+        if late is not None and self._last_warning is not None and self._last_warning[1] is late:
+            self._hide_warning_banner()
+
+    def _end_frame_wait(self, *, fade: bool = False) -> bool:
         """Stops waiting for a frame; True if a validation was waiting for it."""
+        self._lift_veil(fade=fade)
+        self._clear_late_frame_warning()
         asked = self._validate_when_framed
         self._frame_pending = False
         self._frame_detecting = False
@@ -1393,9 +1658,13 @@ class CaptureScreen(QWidget):
         # — rescue in particular can run a second or more — finished; the worker
         # outlives it by design (never destroyed while running), and the image
         # may have changed (validated/rejected) meanwhile.
+        if shiboken6.isValid(self) and number in self._held_frames:
+            self._deliver_held_frame(number, result)  # already validated
+            return
         if not self._is_awaited(name, number):
             return
-        validate = self._end_frame_wait()
+        validate = self._end_frame_wait(fade=True)
+        self._mark_frame_seen(name)
         self._current_frame_result = result.frame
         self._current_preview_pixels = result.preview.pixels
         self._current_preview_scale_factor = result.preview.scale_factor
@@ -1410,11 +1679,18 @@ class CaptureScreen(QWidget):
         if result.frame is not None:
             self._apply_frame_result(name, journal_action, result.frame)
         if validate:
+            # Validated from under the wait: it leaves the screen with its frame unseen.
+            self._mark_frame_unseen(name)
             self.finalize_current()
 
     def _on_preview_failed(self, error: str, number: int) -> None:
+        if shiboken6.isValid(self) and number in self._held_frames:
+            self._deliver_held_frame(number, None)
+            return
         if not shiboken6.isValid(self) or number != self._load_number:
             return  # see `_on_preview_ready`
+        if self._frame_pending:
+            self._give_up_current_frame()
         validate = self._end_frame_wait()
         self._update_confidence_label()
         self.preview_area.show_message(t("capture.preview_unavailable", error=error))
@@ -1478,6 +1754,7 @@ class CaptureScreen(QWidget):
         self._load_number += 1
         number = self._load_number
         self._end_frame_wait()
+        self._cancel_superseded_detection()
         self._update_confidence_label()
         self._reset_highlights()
         raw_path = self.session.paths.raw_dir / f"{name}{extension}"
@@ -1513,6 +1790,7 @@ class CaptureScreen(QWidget):
     ) -> None:
         if not self._is_awaited(name, number):
             return  # see `_on_preview_ready`
+        self._mark_frame_seen(name)
         self._current_preview_pixels = result.preview.pixels
         self._current_preview_scale_factor = result.preview.scale_factor
         self._current_reference_size = _reference_size(result.preview)
@@ -1614,29 +1892,11 @@ class CaptureScreen(QWidget):
         session = self.session
         if session is None:
             return
-        if frame.level == IMPOSSIBLE and journal_action == "auto":
-            journal_action = "raw"
-        reference = _to_reference_space(frame, self._current_preview_scale_factor)
         events: list[SessionEvent] = []
         with contextlib.suppress(IllegalTransitionError):
             events = session.apply_frame(
                 name,
-                x=reference.x,
-                y=reference.y,
-                width=reference.width,
-                height=reference.height,
-                angle_deg=frame.angle_deg,
-                confidence=frame.confidence,
-                source="raw" if frame.level == IMPOSSIBLE else "auto",
-                journal_action=journal_action,
-                components={
-                    "c_fill": frame.components.c_fill,
-                    "c_rect": frame.components.c_rect,
-                    "c_size": frame.components.c_size,
-                    "c_border": frame.components.c_border,
-                    "c_solidity": frame.components.c_solidity,
-                },
-                level=frame.level,
+                **_frame_record(frame, self._current_preview_scale_factor, journal_action),
             )
         self._dispatch(events)
 
@@ -2271,6 +2531,7 @@ class CaptureScreen(QWidget):
         if self.session is None:
             return
         if self.session.paused:
+            self._flush_pending_edits()  # resuming may validate the image at hand
             self._dispatch(self.session.resume())
         else:
             self.session.pause()
@@ -2511,6 +2772,20 @@ class CaptureScreen(QWidget):
     def session_history(self) -> list[SessionHistoryEntry]:
         return self.session.session_history() if self.session is not None else []
 
+    def unseen_frames(self) -> frozenset[str]:
+        """Images that left before their frame was shown."""
+        if self.session is None:
+            return frozenset()
+        return frozenset(self._unseen_frames_by_root.get(self.session.paths.root, ()))
+
+    def _mark_frame_unseen(self, name: str) -> None:
+        if self.session is not None:
+            self._unseen_frames_by_root.setdefault(self.session.paths.root, set()).add(name)
+
+    def _mark_frame_seen(self, name: str) -> None:
+        if self.session is not None:
+            self._unseen_frames_by_root.get(self.session.paths.root, set()).discard(name)
+
     def reopen_image_for_correction(self, name: str) -> None:
         """Reopens a finalized image from the history panel for correction.
 
@@ -2520,6 +2795,7 @@ class CaptureScreen(QWidget):
         session = self.session
         if session is None:
             return
+        held = session.held_export(name) is not None  # its frame is still to come
         try:
             events = session.reopen_for_correction(name)
         except IllegalTransitionError:
@@ -2531,8 +2807,14 @@ class CaptureScreen(QWidget):
         self._dispatch(events)
         current = session.state.current_image
         assert current is not None
+        self._mark_frame_seen(name)
         self._master_preview_active = False
-        self._load_preview_known_frame(current.assigned_name, current.extension, current.framing)
+        if held:
+            self._load_preview(current.assigned_name, current.extension)
+        else:
+            self._load_preview_known_frame(
+                current.assigned_name, current.extension, current.framing
+            )
         self._refresh_banner()
         self._set_status(t("capture.status_reopened", name=name))
 

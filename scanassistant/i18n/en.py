@@ -793,6 +793,9 @@ STRINGS: dict[str, str] = {
     "capture.status_validation_dropped": "Not validated: press {key} again",
     "capture.frame_missed_title": "Frame not detected",
     "capture.frame_missed": "{name} saved without its frame: reopen it, then press {key}",
+    "capture.held_export_failed": (
+        "{name} not exported yet, RAW safe. Project > Statistics > Completeness check"
+    ),
     "capture.status_reopened": "Reopened {name} for correction",
     "capture.status_reopen_busy": "Finalize or reject the current image before reopening another",
     "capture.status_unknown_name": "Unknown or already-used name: {name}",
@@ -817,6 +820,12 @@ STRINGS: dict[str, str] = {
     "capture.confidence_impossible": "● IMPOSSIBLE {score}",
     "capture.confidence_manual": "● MANUAL",
     "capture.frame_detecting": "Detecting frame…",
+    "capture.frame_veil": "Detecting frame",
+    "capture.frame_late_title": "Frame not detected",
+    "capture.frame_late": "Detection is taking too long: press {key} to try again",
+    "history.frame_unseen": "Frame not seen",
+    "history.frame_unseen_tooltip": "{name}: left before its frame was found. Click to check it.",
+    "preferences.veil_until_framed": "Veil the photo until its frame is found",
     "capture.frame_square": "Square frame {side} px",
     "capture.cannot_start_title": "Cannot start capture",
     "capture.error_csv_exhausted": (

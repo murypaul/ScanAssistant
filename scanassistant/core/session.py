@@ -345,6 +345,11 @@ class CaptureSession:
         self._pending_ingest: deque[Path] = deque()
         self._conflict: _PendingConflict | None = None
         self._export_tracker = ExportTracker()
+        # Set by an interface that detects frames: an image validated before its frame
+        # keeps its exports back (`state.held_exports`) until the frame is given.
+        self.awaits_frames = False
+        self._expected_frames: set[str] = set()  # a detection is running for them
+        self._frameless: set[str] = set()  # none will come: exported as they are
         # The positives screen asks for exports and collects them from its own threads.
         self._exports_lock = threading.RLock()
         self._exhaustion_signaled = False
@@ -659,6 +664,8 @@ class CaptureSession:
             return events
 
         events.extend(self._finalize_previous(before_finalize_current))
+        self._expected_frames.discard(name)
+        self._frameless.discard(name)
 
         if assignment is not None:
             self.inventory.add_row(
@@ -848,6 +855,10 @@ class CaptureSession:
         """Snapshot of the current image for export — see `ExportTask`."""
         current = self.state.current_image
         assert current is not None and current.assigned_name == name
+        return self._export_context(current)
+
+    def _export_context(self, current: CurrentImageState) -> ExportContext:
+        name = current.assigned_name
         framing = current.framing
         idno, chart = self._idno_of(name)
         return ExportContext(
@@ -1450,15 +1461,139 @@ class CaptureSession:
         events: list[SessionEvent] = [
             ImageStateChanged(name=name, previous="IN_REVIEW", new="VALIDATED")
         ]
-        self._enqueue_exports(name)
-        events.extend(self._drain_exports(self._new_deadline()))
-        self._mark_completed_if_ready(name, events)
+        if self._must_hold_exports(current):
+            self.state.held_exports.append(current)
+            self._export_tracker.release(name)
+            self._export_tracker.validated(name)  # waited for, until released
+            self.journal.log("CAPTURE", "exports_held", image=name)
+        else:
+            self._enqueue_exports(name)
+            events.extend(self._drain_exports(self._new_deadline()))
+            self._mark_completed_if_ready(name, events)
+        self._expected_frames.discard(name)
+        self._frameless.discard(name)
 
         self._record_session_history(current)
         self.state.current_image = None
         events.extend(self._resume_if_correction_auto_paused())
         if has_row:
             events.extend(self._save_inventory())
+        self._persist_state()
+        return events
+
+    # --- exports held until the frame is found ---------------------------------
+
+    def expect_frame(self, name: str) -> None:
+        """A frame is being detected for `name`: validated meanwhile, it waits for it."""
+        self._frameless.discard(name)
+        self._expected_frames.add(name)
+
+    def give_up_frame(self, name: str) -> None:
+        """No frame will come for `name`: it is exported as it is."""
+        self._expected_frames.discard(name)
+        self._frameless.add(name)
+
+    def _must_hold_exports(self, current: CurrentImageState) -> bool:
+        name = current.assigned_name
+        if not self.awaits_frames or name in self._frameless:
+            return False
+        return current.framing.width <= 0 or name in self._expected_frames
+
+    def held_export(self, name: str) -> CurrentImageState | None:
+        return next((e for e in self.state.held_exports if e.assigned_name == name), None)
+
+    def _is_held(self, image: CurrentImageState) -> bool:
+        """This very image, not a later one that took its name."""
+        return any(e is image for e in self.state.held_exports)
+
+    def _unhold(self, image: CurrentImageState) -> None:
+        self.state.held_exports = [e for e in self.state.held_exports if e is not image]
+
+    def _drop_held_exports(self, name: str, reason: str) -> None:
+        """The files of `name` move away: nothing of its own is left to export."""
+        for image in list(self.state.held_exports):
+            if fold_name(image.assigned_name) != fold_name(name):
+                continue
+            self._unhold(image)
+            self._export_tracker.release(image.assigned_name)
+            self.journal.log(
+                "CAPTURE",
+                "held_exports_dropped",
+                image=image.assigned_name,
+                level="warn",
+                details={"reason": reason},
+            )
+
+    @_exports_held
+    def apply_held_frame(
+        self,
+        held: CurrentImageState,
+        *,
+        x: int,
+        y: int,
+        width: int,
+        height: int,
+        angle_deg: float,
+        confidence: float,
+        source: str,
+        journal_action: str,
+        components: dict[str, float] | None = None,
+        level: str | None = None,
+    ) -> list[SessionEvent] | None:
+        """Records the frame of an already validated image, then queues its exports.
+
+        `None` if `held` is no longer waiting (reopened, moved to backup): the frame
+        is dropped.
+        """
+        if not self._is_held(held):
+            return None
+        framing = FramingState(
+            x=x,
+            y=y,
+            width=width,
+            height=height,
+            angle_deg=angle_deg,
+            confidence=confidence,
+            source=source,
+        )
+        held.framing = framing
+        held.content_framing = None
+        self._journal_frame(held.assigned_name, journal_action, framing, components)
+        events: list[SessionEvent] = [
+            FramingApplied(
+                name=held.assigned_name, source=source, level=level, confidence=confidence
+            )
+        ]
+        events.extend(self._queue_held_exports(held))
+        return events
+
+    @_exports_held
+    def release_held_exports(self, held: CurrentImageState) -> list[SessionEvent] | None:
+        """Queues the exports of `held` with the frame it has, possibly none (the
+        whole picture). `None` if it is no longer waiting."""
+        if not self._is_held(held):
+            return None
+        return self._queue_held_exports(held)
+
+    def _queue_held_exports(self, held: CurrentImageState) -> list[SessionEvent]:
+        name = held.assigned_name
+        if not self.fs.exists(self.paths.raw_dir / f"{name}{held.extension}"):
+            self._drop_held_exports(name, "raw_missing")
+            self._persist_state()
+            return []
+        events: list[SessionEvent] = []
+        self._record_session_history(held)
+        kinds = [kind for kind in EXPORT_TASK_KINDS if self._export_enabled(kind)]
+        if kinds:
+            self._queue_exports(name, kinds, self._export_context(held))
+            self._export_tracker.validated(name)
+        else:
+            self._export_tracker.release(name)
+            events.append(ImageStateChanged(name=name, previous="VALIDATED", new="COMPLETED"))
+        # Taken off the list only once its tasks are queued: a crash never loses both.
+        self._unhold(held)
+        self._persist_state()
+        events.extend(self._drain_exports(self._new_deadline()))
         self._persist_state()
         return events
 
@@ -1670,6 +1805,7 @@ class CaptureSession:
         suffix: nothing is overwritten and the move never fails on it.
         Returns the names the files carry in `BACKUP/`."""
         self._assembly.drop_of(name, "moved_to_backup")
+        self._drop_held_exports(name, "moved_to_backup")
         stamp = self._now_wall.now().strftime("%Y%m%dT%H%M%S")
         wanted: list[tuple[Path, Path]] = []
         for image_file in self._image_files(name, include_raw=True):
@@ -1846,6 +1982,10 @@ class CaptureSession:
                 self.journal.log("CSV", "row_added_live", details={"name": new_name})
 
         current.assigned_name = new_name
+        if old_name in self._frameless:
+            self._frameless.discard(old_name)
+            self._frameless.add(new_name)
+        self._expected_frames.discard(old_name)
         if exports_were_ready:
             self._export_tracker.mark_ready(new_name)
         # The new name may be a face of its idno (a reverse renamed into place).
@@ -2091,21 +2231,10 @@ class CaptureSession:
         # cropping — cleared until the export queued at validate time
         # recomputes it.
         current.content_framing = None
-        details: dict[str, object] = {
-            "x": x,
-            "y": y,
-            "width": width,
-            "height": height,
-            "angle_deg": angle_deg,
-            "confidence": confidence,
-        }
-        if square:
-            details["side_px"] = width
-        if components:
-            details["components"] = components
-        if details_extra:
-            details.update(details_extra)
-        self.journal.log("FRAMING", journal_action, image=name, details=details)
+        self._expected_frames.discard(name)
+        extra: dict[str, object] = {"side_px": width} if square else {}
+        extra.update(details_extra or {})
+        self._journal_frame(name, journal_action, current.framing, components, extra)
 
         events: list[SessionEvent] = [
             FramingApplied(name=name, source=source, level=level, confidence=confidence)
@@ -2113,6 +2242,28 @@ class CaptureSession:
 
         self._persist_state()
         return events
+
+    def _journal_frame(
+        self,
+        name: str,
+        journal_action: str,
+        framing: FramingState,
+        components: dict[str, float] | None,
+        extra: dict[str, object] | None = None,
+    ) -> None:
+        details: dict[str, object] = {
+            "x": framing.x,
+            "y": framing.y,
+            "width": framing.width,
+            "height": framing.height,
+            "angle_deg": framing.angle_deg,
+            "confidence": framing.confidence,
+        }
+        if components:
+            details["components"] = components
+        if extra:
+            details.update(extra)
+        self.journal.log("FRAMING", journal_action, image=name, details=details)
 
     def master_square(
         self, image_size: tuple[int, int], *, initial: bool = False
@@ -2941,6 +3092,7 @@ class CaptureSession:
                 return msg("msg.reset.file_waiting")
         busy = {fold_name(e.name) for e in self.export_queue.to_state_entries()}
         busy |= {fold_name(n) for n in self._export_tracker.awaiting()}
+        busy |= {fold_name(e.assigned_name) for e in self.state.held_exports}
         if folded & busy:
             return msg("msg.reset.exports_pending")
         return None
@@ -3344,6 +3496,14 @@ class CaptureSession:
             self.pause()
             self._correction_auto_paused = True
 
+        held = self.held_export(entry.name)
+        if held is not None:
+            # Taken back before its frame was found: validating it again decides.
+            self._unhold(held)
+            self._export_tracker.release(entry.name)
+            self.expect_frame(entry.name)
+        elif entry.framing.width <= 0:
+            self.give_up_frame(entry.name)  # already saved without its frame
         self.state.current_image = CurrentImageState(
             assigned_name=entry.name,
             source_file=entry.source_file,
@@ -3448,7 +3608,9 @@ class CaptureSession:
         self._persist_state()
         return events
 
-    def stop(self, *, wait_for_exports: bool = True) -> list[SessionEvent]:
+    def stop(
+        self, *, wait_for_exports: bool = True, before_drain: Callable[[], None] | None = None
+    ) -> list[SessionEvent]:
         """Exits capture mode / clean shutdown: finalizes the current image.
 
         `wait_for_exports=True` (default) fully drains the export queue,
@@ -3465,6 +3627,8 @@ class CaptureSession:
         if self.book is not None:
             self.book.drop_pending("stopped")
             events.extend(self.book.events())
+        if before_drain is not None:
+            before_drain()  # exports still held can be released, and waited for too
         events.extend(self._drain_exports(wait=wait_for_exports))
         self.state.mode = "preparation"
         self._persist_state()

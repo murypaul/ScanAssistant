@@ -78,6 +78,8 @@ class UiConfig(Persisted):
     stitching_views_folder: str = ""
     # Shows the Post-processing mode (stitching). No control in Preferences; read at startup.
     show_postprocessing: bool = False
+    # Capture: the photo stays under a veil until its frame is found.
+    veil_until_framed: bool = True
 
 
 @dataclass
@@ -641,7 +643,12 @@ _OMITTED_AT_DEFAULT_CAMERA_KEYS = (
 
 _OMITTED_AT_DEFAULT_THRESHOLDS_KEYS = ("highlight_clip_pct",)
 
-_OMITTED_AT_DEFAULT_UI_KEYS = ("equal_margins", "stitching_views_folder", "show_postprocessing")
+_OMITTED_AT_DEFAULT_UI_KEYS = (
+    "equal_margins",
+    "stitching_views_folder",
+    "show_postprocessing",
+    "veil_until_framed",
+)
 
 
 # Centering symbols that 1.25.0 refuses, at the price of not starting: written

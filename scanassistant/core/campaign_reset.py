@@ -88,6 +88,7 @@ def reset_campaign(
     state.cursor_row = inventory.cursor_context(0)
     state.current_image = None
     state.export_queue = []
+    state.held_exports = []
     state.ignored_files = []
     state.pause_queue = []
     state.error_images = []

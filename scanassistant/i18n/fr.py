@@ -594,6 +594,9 @@ _STRINGS: dict[str, str] = {
     "capture.status_validation_dropped": "Non validée : appuyez de nouveau sur {key}",
     "capture.frame_missed_title": "Cadre non détecté",
     "capture.frame_missed": "{name} enregistrée sans cadre : rouvrez-la puis appuyez sur {key}",
+    "capture.held_export_failed": (
+        "{name} pas encore exportée, RAW intact. Campagne > Statistiques > Vérifier les fichiers"
+    ),
     "capture.status_reopened": "{name} rouverte pour correction",
     "capture.status_reopen_busy": "Validez ou rejetez l'image en cours avant d'en rouvrir une",
     "capture.status_unknown_name": "Nom inconnu ou déjà utilisé : {name}",
@@ -619,6 +622,12 @@ _STRINGS: dict[str, str] = {
     "capture.confidence_review": "● À VÉRIFIER {score}",
     "capture.confidence_impossible": "● IMPOSSIBLE {score}",
     "capture.confidence_manual": "● MANUEL",
+    "capture.frame_veil": "Détection du cadre",
+    "capture.frame_late_title": "Cadre non détecté",
+    "capture.frame_late": "Détection trop longue : appuyez sur {key} pour relancer",
+    "history.frame_unseen": "Cadre non vu",
+    "history.frame_unseen_tooltip": "{name} : partie avant son cadre. Cliquez pour vérifier.",
+    "preferences.veil_until_framed": "Photo voilée tant que le cadre n'est pas détecté",
     "capture.frame_detecting": "Détection du cadre…",
     "capture.frame_square": "Cadre carré {side} px",
     "capture.cannot_start_title": "Prise de vue impossible",

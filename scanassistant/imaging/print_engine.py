@@ -68,6 +68,13 @@ _DENSITY_PERCENTILE_HIGH = 99.5
 _BILATERAL_SIGMA_COLOR = 0.12
 _BILATERAL_SIGMA_SPACE = 15.0
 _BILATERAL_DETAIL_BOOST = 2.2
+# How far the filter reads around a pixel (OpenCV's own radius when `d` is 0).
+_BILATERAL_RADIUS = max(1, round(_BILATERAL_SIGMA_SPACE * 1.5))
+# OpenCV filters one band of rows per thread; on bands under about 200 rows its
+# float result differs in the last bits, so a filtered zone is never that short.
+_FILTER_ROWS_PER_THREAD = 256
+# Rows and columns a cubic resampling reads around a source position.
+_CUBIC_MARGIN = 2
 
 # Every value a 16-bit code can stand for, and what GrabCut sees of each.
 _CODE_VALUES = np.arange(65536, dtype=np.float64) / 65535.0
@@ -296,8 +303,11 @@ def _render(
         float(overrides.content_frame_angle_deg) if manual_rect is not None else 0.0
     )
 
+    zone = _local_contrast_zone(
+        linear.shape[:2], content_frame, content_frame_angle_deg, crop_to_content
+    )
     tone = _tone_from_codes if linear.dtype == np.uint16 else _tone_from_float
-    toned = tone(linear, dmin, mask, overrides)
+    toned = tone(linear, dmin, mask, overrides, zone)
     pixels16 = toned.pixels16
 
     full_height, full_width = pixels16.shape[:2]
@@ -309,11 +319,9 @@ def _render(
             # around the crop's own center so the crop becomes axis-aligned
             # in the rotated result, then take the same (cx, cy, cw, ch)
             # slice — center-preserving, so it's still exactly this rect.
-            center = (cx + cw / 2, cy + ch / 2)
-            matrix = cv2.getRotationMatrix2D(center, content_frame_angle_deg, 1.0)
             pixels16 = cv2.warpAffine(
                 pixels16,
-                matrix,
+                _deskew_matrix(content_frame, content_frame_angle_deg),
                 (full_width, full_height),
                 flags=cv2.INTER_CUBIC,
                 borderMode=cv2.BORDER_REPLICATE,
@@ -353,7 +361,8 @@ def _render(
 
 @dataclass(frozen=True)
 class _Toned:
-    """Whole support frame, toned but neither cropped nor flipped."""
+    """Whole support frame, toned but neither cropped nor flipped. When local
+    contrast was applied, only the zone it was asked for holds the image."""
 
     pixels16: np.ndarray
     dmax: float
@@ -363,8 +372,62 @@ class _Toned:
     flagged: bool  # also means that local contrast was applied
 
 
+def _deskew_matrix(content_frame: tuple[int, int, int, int], angle_deg: float) -> np.ndarray:
+    x, y, w, h = content_frame
+    return cv2.getRotationMatrix2D((x + w / 2, y + h / 2), angle_deg, 1.0)
+
+
+def _local_contrast_zone(
+    shape: tuple[int, int],
+    content_frame: tuple[int, int, int, int],
+    angle_deg: float,
+    crop_to_content: bool,
+) -> tuple[slice, slice]:
+    """(rows, columns) local contrast has to be computed on for every output
+    pixel to be what filtering the whole support frame would give: the pixels
+    the final crop reads, plus the filter radius, within the frame."""
+    height, width = shape
+    whole = slice(0, height), slice(0, width)
+    if not crop_to_content:
+        return whole
+    x, y, w, h = content_frame
+    # `indices` follows the final crop's own slicing, whatever the rectangle.
+    top, bottom, _ = slice(y, y + h).indices(height)
+    left, right, _ = slice(x, x + w).indices(width)
+    if bottom <= top or right <= left:
+        return whole
+    if angle_deg != 0.0:
+        # The crop is read from the rotated image: find where it comes from.
+        inverse = cv2.invertAffineTransform(_deskew_matrix(content_frame, angle_deg))
+        corners = np.array(
+            [(cx, cy, 1) for cx in (left, right - 1) for cy in (top, bottom - 1)], dtype=np.float64
+        )
+        source_x, source_y = inverse @ corners.T
+        top, bottom = _resampled_range(source_y, height)
+        left, right = _resampled_range(source_x, width)
+    top, bottom = max(0, top - _BILATERAL_RADIUS), min(height, bottom + _BILATERAL_RADIUS)
+    left, right = max(0, left - _BILATERAL_RADIUS), min(width, right + _BILATERAL_RADIUS)
+    min_rows = _FILTER_ROWS_PER_THREAD * max(1, cv2.getNumThreads())
+    if bottom - top < min_rows:
+        top = max(0, min(top, height - min_rows))
+        bottom = min(height, max(bottom, top + min_rows))
+    return slice(top, bottom), slice(left, right)
+
+
+def _resampled_range(positions: np.ndarray, size: int) -> tuple[int, int]:
+    """[start, stop) of the source indices read to resample at `positions`;
+    positions outside the image read its edge."""
+    start = min(max(math.floor(positions.min()) - _CUBIC_MARGIN, 0), size - 1)
+    stop = min(max(math.ceil(positions.max()) + _CUBIC_MARGIN + 1, start + 1), size)
+    return start, stop
+
+
 def _tone_from_float(
-    linear: np.ndarray, dmin: np.ndarray, mask: np.ndarray, overrides: ManualPrintOverrides
+    linear: np.ndarray,
+    dmin: np.ndarray,
+    mask: np.ndarray,
+    overrides: ManualPrintOverrides,
+    zone: tuple[slice, slice],
 ) -> _Toned:
     density = np.log10(dmin[None, None, :] / np.maximum(linear, _THRESHOLD))
     density = np.clip(density, 0.0, None)
@@ -384,13 +447,17 @@ def _tone_from_float(
 
     luminance = _expose_and_print(v, exposure_shift, overrides) @ _REC709
     if flagged:
-        luminance = _local_contrast_bilateral(luminance)
+        luminance[zone] = _local_contrast_bilateral(luminance[zone])
 
     return _Toned(_to_uint16(luminance), dmax, contrast, raw_contrast, exposure_shift, flagged)
 
 
 def _tone_from_codes(
-    codes: np.ndarray, dmin: np.ndarray, mask: np.ndarray, overrides: ManualPrintOverrides
+    codes: np.ndarray,
+    dmin: np.ndarray,
+    mask: np.ndarray,
+    overrides: ManualPrintOverrides,
+    zone: tuple[slice, slice],
 ) -> _Toned:
     """Same steps as `_tone_from_float`, on one (channel, code) table of
     shape (3, 65536) instead of the image. The statistics read the table
@@ -416,22 +483,24 @@ def _tone_from_codes(
     exposure_shift, flagged = _exposure_settings(mean_after_contrast, flagged, overrides)
     v = _expose_and_print(v, exposure_shift, overrides)
 
-    pixels16 = np.empty(codes.shape[:2], dtype=np.uint16)
-    # Local contrast needs the whole luminance, in the precision the filter works in.
-    luminance32 = np.empty(codes.shape[:2], dtype=np.float32) if flagged else None
-    for rows in _row_blocks(codes.shape[0]):
-        block = codes[rows]
+    # Zeros rather than leftover memory: outside the zone nothing is written.
+    pixels16 = np.zeros(codes.shape[:2], dtype=np.uint16)
+    source, target = (codes[zone], pixels16[zone]) if flagged else (codes, pixels16)
+    # Local contrast needs the luminance of the zone, in the precision the filter works in.
+    luminance32 = np.empty(source.shape[:2], dtype=np.float32) if flagged else None
+    for rows in _row_blocks(source.shape[0]):
+        block = source[rows]
         toned = np.empty(block.shape, dtype=np.float64)
         for channel in range(3):
             toned[..., channel] = v[channel].take(block[..., channel])
         if luminance32 is None:
-            pixels16[rows] = _to_uint16(toned @ _REC709)
+            target[rows] = _to_uint16(toned @ _REC709)
         else:
             luminance32[rows] = toned @ _REC709
     if luminance32 is not None:
         boosted = _boost_local_contrast(luminance32)
-        for rows in _row_blocks(codes.shape[0]):
-            pixels16[rows] = _to_uint16(boosted[rows].astype(np.float64))
+        for rows in _row_blocks(source.shape[0]):
+            target[rows] = _to_uint16(boosted[rows].astype(np.float64))
 
     return _Toned(pixels16, dmax, contrast, raw_contrast, exposure_shift, flagged)
 

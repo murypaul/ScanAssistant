@@ -87,6 +87,7 @@ def perform_crash_recovery(session: CaptureSession) -> RecoveryReport:
     # with a context it can't find if no FRAMING event has been logged yet
     # for this image (the normal case right after ingestion).
     already_handled = {finalized} if finalized else set()
+    already_handled |= {e.assigned_name for e in session.state.held_exports}
     journal_entries = _attempt(
         session, failed, "journal", lambda: read_journal_entries(session.paths, session.fs), []
     )
