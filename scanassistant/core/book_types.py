@@ -58,6 +58,8 @@ class Shot:
     # Première vue d'une page ou d'une pièce, à renommer parce qu'une seconde arrive :
     # (ancien nom, nouveau nom), par exemple ("X-045", "X-045-001").
     rename_first: tuple[str, str] | None = None
+    # Un numéro demande plus de chiffres que prévu : le nom est entier, à signaler.
+    over_limit: bool = False
 
 
 @dataclass(frozen=True)
@@ -138,6 +140,7 @@ class BookSnapshot:
     later_page: int | None = None  # « Page N plus tard » ; None : « Pièce plus tard »
     later_cancels: bool = False  # « Annuler plus tard »
     alert_on: bool = False  # la vue visée porte une alerte : « Retirer l'alerte »
+    over_limit: bool = False  # la prochaine photo dépasse le nombre de chiffres prévu
 
 
 class BookActions(Protocol):
