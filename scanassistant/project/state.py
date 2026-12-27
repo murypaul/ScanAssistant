@@ -134,6 +134,9 @@ class ProjectState(Persisted):
     # `Inventory.cursor_context` of `csv_cursor`, to find the row again in a file edited
     # since; omitted until a cursor has been saved.
     cursor_row: dict[str, Any] | None = None
+    # Images validated before their frame was found: their exports are not queued
+    # yet. Omitted while empty.
+    held_exports: list[CurrentImageState] = field(default_factory=list)
 
 
 # Keys omitted from the file while at their default value, with that default.
@@ -144,6 +147,7 @@ _OMITTED_AT_DEFAULT: dict[str, Any] = {
     "last_frame": None,
     "unwritten_rows": {},
     "cursor_row": None,
+    "held_exports": [],
 }
 
 
@@ -183,7 +187,7 @@ _STATE_KEYS = frozenset(
         "schema_version", "mode", "csv_cursor", "current_image", "export_queue",
         "ignored_files", "pause_queue", "error_images", "current_idno", "chart_armed",
         "file_marks", "last_frame", "unwritten_rows",
-        "cursor_row",
+        "cursor_row", "held_exports",
     }
 )  # fmt: skip
 
@@ -193,32 +197,7 @@ def _from_dict(data: dict[str, Any], reader: Reader | None = None) -> ProjectSta
     current_image_data = data.get("current_image")
     current_image = None
     if isinstance(current_image_data, dict):
-        framing_data = current_image_data.get("framing", {})
-        content_framing_data = current_image_data.get("content_framing")
-        content_framing = (
-            reader.build(ContentFramingState, content_framing_data, "current_image.content_framing")
-            if isinstance(content_framing_data, dict)
-            else None
-        )
-        current_image = CurrentImageState(
-            assigned_name=current_image_data["assigned_name"],
-            source_file=current_image_data.get("source_file", ""),
-            extension=current_image_data.get("extension", ""),
-            state=current_image_data.get("state", "IN_REVIEW"),
-            rotation_deg=current_image_data.get(
-                "rotation_deg",
-                # Reads a state.json written before the orientation -> rotation_deg
-                # migration: "vertical" becomes a 90° rotation, "horizontal" 0°.
-                90 if current_image_data.get("orientation") == "vertical" else 0,
-            ),
-            framing=reader.build(FramingState, framing_data, "current_image.framing"),
-            content_framing=content_framing,
-            exports=current_image_data.get("exports", {}),
-        )
-        for key, value in current_image_data.items():
-            if key not in _CURRENT_IMAGE_KEYS:
-                current_image.unknown_fields[key] = value
-                reader.report(f"current_image.{key}")
+        current_image = _current_image(current_image_data, reader, "current_image")
     state = ProjectState(
         schema_version=data.get("schema_version", SCHEMA_VERSION),
         mode=data.get("mode", "preparation"),
@@ -241,12 +220,56 @@ def _from_dict(data: dict[str, Any], reader: Reader | None = None) -> ProjectSta
         last_frame=_last_frame(data.get("last_frame"), reader),
         unwritten_rows=_unwritten_rows(data.get("unwritten_rows")),
         cursor_row=_cursor_row(data.get("cursor_row")),
+        held_exports=_held_exports(data.get("held_exports"), reader),
     )
     for key, value in data.items():
         if key not in _STATE_KEYS:
             state.unknown_fields[key] = value
             reader.report(key)
     return state
+
+
+def _current_image(data: dict[str, Any], reader: Reader, key_path: str) -> CurrentImageState:
+    content_framing_data = data.get("content_framing")
+    content_framing = (
+        reader.build(ContentFramingState, content_framing_data, f"{key_path}.content_framing")
+        if isinstance(content_framing_data, dict)
+        else None
+    )
+    image = CurrentImageState(
+        assigned_name=data["assigned_name"],
+        source_file=data.get("source_file", ""),
+        extension=data.get("extension", ""),
+        state=data.get("state", "IN_REVIEW"),
+        rotation_deg=data.get(
+            "rotation_deg",
+            # Reads a state.json written before the orientation -> rotation_deg
+            # migration: "vertical" becomes a 90° rotation, "horizontal" 0°.
+            90 if data.get("orientation") == "vertical" else 0,
+        ),
+        framing=reader.build(FramingState, data.get("framing", {}), f"{key_path}.framing"),
+        content_framing=content_framing,
+        exports=data.get("exports", {}),
+    )
+    for key, value in data.items():
+        if key not in _CURRENT_IMAGE_KEYS:
+            image.unknown_fields[key] = value
+            reader.report(f"{key_path}.{key}")
+    return image
+
+
+def _held_exports(value: Any, reader: Reader) -> list[CurrentImageState]:
+    """A damaged entry is left aside: it must not stop the campaign from opening."""
+    if not isinstance(value, list):
+        return []
+    held: list[CurrentImageState] = []
+    for entry in value:
+        if isinstance(entry, dict) and isinstance(entry.get("assigned_name"), str):
+            try:
+                held.append(_current_image(entry, reader, "held_exports[]"))
+            except (TypeError, ValueError, KeyError):
+                continue
+    return held
 
 
 def _last_frame(value: Any, reader: Reader) -> LastFrameState | None:

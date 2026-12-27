@@ -9,11 +9,17 @@ detected, the image is delivered first and the frame afterwards, since
 detection takes far longer than reading the image. When asked, it then
 measures the clipped highlights on the RAW mosaic and delivers that apart,
 so the preview never waits for it.
+
+Detections of images already left behind go on to the end, since their exports
+need the frame: `DetectionSlots` bounds how many run at once.
 """
 
 from __future__ import annotations
 
 import threading
+from collections import deque
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -36,6 +42,58 @@ class PreviewResult:
     # (or when it failed: `coin_error` says why).
     coin: CoinDetection | None = None
     coin_error: str = ""
+
+
+# A single detection is mostly one core: two side by side cost little, so the image at
+# hand does not wait for the previous one; a burst beyond that queues up.
+_DETECTIONS_AT_ONCE = 2
+_SLOT_WAIT_S = 30.0
+
+
+class DetectionSlots:
+    """Au plus `size` détections à la fois, servies dans l'ordre des demandes."""
+
+    def __init__(self, size: int = _DETECTIONS_AT_ONCE, max_wait_s: float = _SLOT_WAIT_S) -> None:
+        self._size = size
+        self._max_wait_s = max_wait_s
+        self._changed = threading.Condition()
+        self._waiting: deque[object] = deque()
+        self._running = 0
+
+    @contextmanager
+    def turn(self, cancelled: threading.Event) -> Iterator[bool]:
+        """Vrai quand la détection peut partir, faux si elle n'est plus voulue.
+
+        Une détection qui ne finit pas ne retient pas les autres au-delà de l'attente
+        maximale : elles partent alors quand même.
+        """
+        ticket = object()
+        with self._changed:
+            self._waiting.append(ticket)
+            self._changed.wait_for(
+                lambda: (
+                    cancelled.is_set()
+                    or (self._waiting[0] is ticket and self._running < self._size)
+                ),
+                timeout=self._max_wait_s,
+            )
+            self._waiting.remove(ticket)
+            granted = not cancelled.is_set()
+            if granted:
+                self._running += 1
+            self._changed.notify_all()
+        try:
+            yield granted
+        finally:
+            if granted:
+                with self._changed:
+                    self._running -= 1
+                    self._changed.notify_all()
+
+    def wake(self) -> None:
+        """Fait revoir leur tour aux détections en attente."""
+        with self._changed:
+            self._changed.notify_all()
 
 
 def wait_for_running_workers(timeout_ms: int) -> None:
@@ -69,6 +127,7 @@ class PreviewWorker(kept_thread.KeptThread):
         user_wb: list[float] | None = None,
         measure_highlights: bool = False,
         find_coin: bool = False,
+        slots: DetectionSlots | None = None,
     ) -> None:
         super().__init__(parent)
         self._path = path
@@ -85,6 +144,14 @@ class PreviewWorker(kept_thread.KeptThread):
         # event loop; `delivered` is set once it is there, or once it failed.
         self.result: PreviewResult | None = None
         self.delivered = threading.Event()
+        self._slots = slots
+        self._cancelled = threading.Event()
+
+    def cancel(self) -> None:
+        """Skips a detection that has not started: nobody wants its frame."""
+        self._cancelled.set()
+        if self._slots is not None:
+            self._slots.wake()
 
     @property
     def detects_frame(self) -> bool:
@@ -96,7 +163,12 @@ class PreviewWorker(kept_thread.KeptThread):
             frame = None
             if self.detects_frame:
                 self.preview_ready.emit(PreviewResult(preview=preview, frame=None))
-                frame = self._detect_frame(preview)
+                slot = self._slots.turn(self._cancelled) if self._slots else nullcontext(True)
+                with slot as wanted:
+                    if not wanted:
+                        self.delivered.set()
+                        return
+                    frame = self._detect_frame(preview)
         except Exception as exc:  # unreadable/corrupt RAW (E-05)
             self.delivered.set()
             self.failed.emit(str(exc))

@@ -669,6 +669,9 @@ STRINGS: dict[str, str] = {
     "capture.status_validation_dropped": "Not validated: press {key} again",
     "capture.frame_missed_title": "Frame not detected",
     "capture.frame_missed": "{name} saved without its frame: reopen it, then press {key}",
+    "capture.held_export_failed": (
+        "{name} not exported yet, RAW safe. Project > Statistics > Completeness check"
+    ),
     "capture.status_reopened": "Reopened {name} for correction",
     "capture.status_reopen_busy": "Finalize or reject the current image before reopening another",
     "capture.status_unknown_name": "Unknown or already-used name: {name}",

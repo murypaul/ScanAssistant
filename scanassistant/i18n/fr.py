@@ -464,6 +464,9 @@ _STRINGS: dict[str, str] = {
     "capture.status_validation_dropped": "Non validée : appuyez de nouveau sur {key}",
     "capture.frame_missed_title": "Cadre non détecté",
     "capture.frame_missed": "{name} enregistrée sans cadre : rouvrez-la puis appuyez sur {key}",
+    "capture.held_export_failed": (
+        "{name} pas encore exportée, RAW intact. Campagne > Statistiques > Vérifier les fichiers"
+    ),
     "capture.status_reopened": "{name} rouverte pour correction",
     "capture.status_reopen_busy": "Validez ou rejetez l'image en cours avant d'en rouvrir une",
     "capture.status_unknown_name": "Nom inconnu ou déjà utilisé : {name}",
