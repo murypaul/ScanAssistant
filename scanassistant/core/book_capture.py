@@ -20,6 +20,8 @@ from scanassistant.core.book_names import build_name, parse_name
 from scanassistant.core.book_types import BookActions, Item, Shot, ViewRef
 from scanassistant.core.events import (
     BookCheckNames,
+    BookExtraFiles,
+    BookFilesLeft,
     BookLoaded,
     BookNameTaken,
     BookRenameFailed,
@@ -43,6 +45,8 @@ if TYPE_CHECKING:
 
 # Sans fichier ni nouvelle demande pendant ce délai, les demandes en attente sont abandonnées.
 NO_FILE_TIMEOUT_S = 60.0
+# Un fichier détecté et absent depuis ce délai ne reviendra pas : sa demande est abandonnée.
+VANISHED_AFTER_S = 5.0
 
 
 def _pack(shot: Shot) -> dict[str, Any]:
@@ -94,6 +98,9 @@ class BookCapture:
         self._reported: set[str] = set()
         self._present: dict[tuple[str, ViewRef], set[str]] = {}  # fichiers là à la demande
         self._renames: list[tuple[str, str]] = []  # renommés avant le chargement des cotes
+        self._firing: set[tuple[str, ViewRef]] = set()  # boîtier pas encore répondu
+        self._held_since: float | None = None
+        self._missing: dict[str, float] = {}  # fichiers détectés puis introuvables
 
     # --- façade de l'écran ------------------------------------------------------
 
@@ -124,6 +131,7 @@ class BookCapture:
             self._report("book_request", exc)
             return None
         self._present[_key(shot)] = {p.name for p in self._watched_files()}
+        self._firing.add(_key(shot))
         self.session.state.book_shots.append(_pack(shot))
         self._activity = None
         self._journal("book_shot_requested", shot, {"idno": shot.idno})
@@ -132,6 +140,7 @@ class BookCapture:
 
     def cancel_shot(self, shot: Shot) -> None:
         """La demande n'a pas été envoyée au boîtier : sa place redevient libre."""
+        self._firing.discard(_key(shot))
         if not self._forget_pending(shot):
             return  # déjà reçue
         self._call(lambda books: books.cancel_shot(shot))
@@ -152,11 +161,13 @@ class BookCapture:
         if not isinstance(shot, Shot):
             return
         self._activity = None
+        self._firing.discard(_key(shot))
         if files and len(files) > 1:
-            self._journal(
-                "book_extra_files", shot, {"files": [p.name for p in files]}, level="warn"
-            )
-            self._outbox.append(BookCheckNames(shot.name, len(files)))
+            try:
+                self._set_aside(shot, [p.name for p in files])
+            except Exception as exc:
+                self._report("book_extra", exc, key=shot.name)
+        self._release_held()
         if files is None or files:
             return
         if not any(_key(s) == _key(shot) for s in self._unbound()):
@@ -168,6 +179,7 @@ class BookCapture:
 
     def drop_pending(self, reason: str = "operator") -> None:
         """Abandonne les demandes dont aucun fichier n'est arrivé."""
+        self._firing.clear()
         shots = self._unbound()
         for shot in shots:
             self._drop(shot, reason)
@@ -206,6 +218,8 @@ class BookCapture:
         try:
             self._finish_interrupted()
             self._finish_rename()
+            self._drop_vanished(now)
+            self._expire_held(now)
             if not self.session.state.book_shots:
                 self._activity = None
             elif self._activity is None:
@@ -247,9 +261,15 @@ class BookCapture:
             if shot is None:
                 if not mark.get("idno"):
                     return  # attend une cote
+                if self._firing:
+                    # Toutes les demandes sont servies et le boîtier n'a pas répondu :
+                    # fichier en trop possible, la réponse le dira.
+                    mark["held"] = True
+                    return
                 shot = self._book(str(mark["idno"])).request_shot()
                 self._journal("book_shot_at_detection", shot, {"file": path.name})
             mark.update(idno=shot.idno, chart=False, shot=_pack(shot))
+            mark.pop("held", None)
             self._activity = None
         except Exception as exc:
             self._report("book_bind", exc, key=path.name)
@@ -319,6 +339,13 @@ class BookCapture:
         intent = self.session.state.book_rename
         if intent is not None and intent["old"] == name:
             self.session.state.book_rename = None
+        # La vue refusée ne sera plus renommée par la photo qui devait le faire.
+        state = self.session.state
+        entries = [*state.book_shots, *(m.get("shot") for m in state.file_marks.values())]
+        for entry in entries:
+            rename = entry.get("rename_first") if isinstance(entry, dict) else None
+            if rename and rename[0] == name:
+                entry["rename_first"] = None
         self._call(lambda books: books.view_removed(name))
 
     def renamed(self, old: str, new: str) -> None:
@@ -338,6 +365,119 @@ class BookCapture:
         except Exception as exc:
             self._report("book_idno", exc)
         _ = self.actions
+
+    def left_on_card(self, names: list[str], error: str = "", *, keep: bool = False) -> None:
+        """Photos annoncées par le boîtier et jamais téléchargées. `keep` (arrêt de la
+        prise) : à redire à la prochaine reprise."""
+        journal = self.session.journal
+        if error:
+            details: dict[str, object] = {"error": error}
+            journal.log("SYSTEM", "camera_queue_unread", level="warn", details=details)
+        if not names:
+            return
+        get_logger().warning("book: left on the camera card: %s", ", ".join(names))
+        journal.log("FILE", "left_on_card", level="warn", details={"files": list(names)})
+        self._outbox.append(BookFilesLeft(tuple(names)))
+        if keep:
+            self.session.state.book_left_on_card.extend(names)
+            self._persist()
+
+    def take_left_on_card(self) -> list[str]:
+        """Noms gardés par un arrêt, à dire une fois."""
+        names = self.session.state.book_left_on_card
+        if names:
+            self.session.state.book_left_on_card = []
+            self._persist()
+        return names
+
+    # --- fichiers en trop ou disparus ------------------------------------------
+
+    def _set_aside(self, shot: Shot, names: list[str]) -> None:
+        """Plusieurs fichiers pour un déclenchement : un seul prend la page, les autres
+        restent dans le dossier surveillé."""
+        session = self.session
+        state = session.state
+        keeper = names[0]
+        for name in names:
+            bound = _unpack(state.file_marks.get(name, {}).get("shot"))
+            if bound is not None and _key(bound) == _key(shot):
+                keeper = name
+                break
+        left: list[str] = []
+        restored: list[dict[str, Any]] = []
+        for name in names:
+            path = session.monitor.folder / name
+            if name == keeper or not session.fs.exists(path):
+                continue
+            stat = session.fs.stat(path)
+            mark = state.file_marks.pop(name, {})
+            if isinstance(mark.get("shot"), dict):
+                restored.append(mark["shot"])  # demande d'une autre photo : rendue à sa file
+            state.ignored_files.append(IgnoredFile(name, stat.size, stat.mtime, "extra"))
+            if path in session._pending_ingest:
+                session._pending_ingest.remove(path)
+            left.append(name)
+        state.book_shots[:0] = restored
+        self._journal(
+            "book_extra_files", shot, {"files": names, "kept": keeper, "left": left}, level="warn"
+        )
+        if left:
+            self._outbox.append(BookExtraFiles(shot.name, keeper, tuple(left)))
+        else:
+            self._outbox.append(BookCheckNames(shot.name, len(names)))
+        self._persist()
+
+    def _release_held(self) -> None:
+        """Plus de réponse attendue : un fichier retenu est une photo de plus."""
+        if self._firing:
+            return
+        folder = self.session.monitor.folder
+        for file, mark in list(self.session.state.file_marks.items()):
+            if mark.get("held"):
+                self.bind(folder / file, mark)
+
+    def _expire_held(self, now: float) -> None:
+        if not any(m.get("held") for m in self.session.state.file_marks.values()):
+            self._held_since = None
+            return
+        if self._held_since is None:
+            self._held_since = now
+        elif now - self._held_since >= NO_FILE_TIMEOUT_S:
+            self._firing.clear()
+        self._release_held()
+
+    def _drop_vanished(self, now: float) -> None:
+        """Fichier détecté, ni dans le dossier surveillé ni dans RAW/ : page à reprendre."""
+        session = self.session
+        state = session.state
+        bound = [
+            (file, shot)
+            for file, mark in state.file_marks.items()
+            if (shot := _unpack(mark.get("shot"))) is not None
+        ]
+        if not bound:
+            self._missing.clear()
+            return
+        try:  # un dossier illisible ne prouve rien
+            present = {p.name for p in session.fs.list_dir(session.monitor.folder)}
+            stored = {p.name for p in session.fs.list_dir(session.paths.raw_dir)}
+        except OSError:
+            self._missing.clear()
+            return
+        for file, shot in bound:
+            if file in present or f"{shot.name}{Path(file).suffix}" in stored:
+                self._missing.pop(file, None)
+                continue
+            if now - self._missing.setdefault(file, now) < VANISHED_AFTER_S:
+                continue
+            del self._missing[file]
+            del state.file_marks[file]
+            path = session.monitor.folder / file
+            if path in session._pending_ingest:
+                session._pending_ingest.remove(path)
+            self._call(lambda books, shot=shot: books.cancel_shot(shot))
+            self._dropped(shot, "vanished")
+            self._persist()
 
     # --- cotes et book.json ---------------------------------------------------------
 

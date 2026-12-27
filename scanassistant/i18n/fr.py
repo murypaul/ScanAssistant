@@ -539,6 +539,15 @@ _STRINGS: dict[str, str] = {
     "book.drop_stopped": "prise arrêtée avant son arrivée",
     "book.drop_restarted": "application arrêtée avant son arrivée",
     "book.drop_not_ingested": "copie non vérifiée, fichier resté dans le dossier surveillé",
+    "book.drop_vanished": "fichier disparu du dossier surveillé",
+    "book.extra_files": (
+        "{name} : plusieurs fichiers pour une photo. {kept} rangé, {left} resté dans le dossier "
+        "surveillé. Le bon n'est pas connu : vérifiez la page."
+    ),
+    "book.left_on_card": (
+        "Resté sur la carte de l'appareil : {names}. "
+        "Photo non demandée ou arrivée trop tard : vérifiez la dernière page."
+    ),
     "book.and_more": " et {count} autres",
     "book.leftover": (
         "{count} fichier(s) non rangé(s) dans le dossier surveillé « {folder} » : reprenez les "

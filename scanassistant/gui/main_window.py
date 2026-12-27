@@ -1582,6 +1582,7 @@ class MainWindow(QMainWindow):
         self._unwire_capture_actions()
         self._refresh_history_panel()
         self.project_screen.refresh()
+        self.project_screen.show_capture_notice(self.capture_screen.take_stop_notice())
         self._show_project()
 
     # --- full screen -------------------------------------------------------

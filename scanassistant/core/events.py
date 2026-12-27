@@ -211,6 +211,23 @@ class BookCheckNames:
 
 
 @dataclass(frozen=True)
+class BookExtraFiles:
+    """`book` mode: one shot brought several files. `kept` took the photo `name`,
+    `left` stay in the watched folder; which one is right cannot be told."""
+
+    name: str
+    kept: str
+    left: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class BookFilesLeft:
+    """`book` mode: photos announced by the camera and left on its card."""
+
+    names: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class BookLoaded:
     """`book` mode: `book.json` was rebuilt or repaired from RAW/."""
 
@@ -243,6 +260,8 @@ SessionEvent = (
     | BookRenameFailed
     | BookNameTaken
     | BookCheckNames
+    | BookExtraFiles
+    | BookFilesLeft
     | BookLoaded
     | SeriesResetDone
 )

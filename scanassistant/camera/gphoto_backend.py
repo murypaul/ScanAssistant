@@ -102,6 +102,13 @@ _NIKON_IDENTITY_PREFIX = "04b0:"
 _DRAIN_POLL_MS = 300
 _DRAIN_MAX_S = 1.5
 
+# Emptying the event queue before a shot: waits for nothing new, and is bounded
+# whatever the camera keeps sending.
+_STALE_POLL_MS = 1
+_STALE_MAX_S = 1.0
+_STALE_MAX_EVENTS = 500
+_STALE_BUSY_PAUSE_S = 0.1
+
 # A JPEG or TIFF is never downloaded into the watched folder: the card keeps it
 # (`capturetarget=card`) and the operator is told the body is not on RAW only.
 _NON_RAW_SUFFIXES = frozenset({".jpg", ".jpeg", ".jpe", ".tif", ".tiff"})
@@ -468,6 +475,37 @@ class GphotoCameraBackend:
         try:
             with self._command("trigger_capture"):
                 camera.trigger_capture(self._context)
+        except gphoto2.GPhoto2Error as exc:
+            _raise_for_gphoto_error(exc)
+
+    def discard_pending_events(self, left: list[str]) -> None:
+        """Empties the events already waiting on the camera. A RAW announced there was
+        not asked by the shot to come: its name is added to `left`, the file is neither
+        downloaded nor deleted."""
+        camera = self._require_camera()
+        deadline = time.monotonic() + _STALE_MAX_S
+        try:
+            with self._command("empty event queue"):
+                for _ in range(_STALE_MAX_EVENTS):
+                    try:
+                        event_type, event_data = camera.wait_for_event(
+                            _STALE_POLL_MS, self._context
+                        )
+                    except gphoto2.GPhoto2Error as exc:
+                        if not _is_busy(exc) or time.monotonic() >= deadline:
+                            raise
+                        time.sleep(_STALE_BUSY_PAUSE_S)
+                        continue
+                    if event_type == gphoto2.GP_EVENT_TIMEOUT:
+                        return
+                    if event_type == gphoto2.GP_EVENT_FILE_ADDED:
+                        if Path(event_data.name).suffix.lower() in _NON_RAW_SUFFIXES:
+                            get_logger().info("camera file %s left on the card", event_data.name)
+                        else:
+                            left.append(event_data.name)
+                    if time.monotonic() >= deadline:
+                        break
+            get_logger().warning("camera events still waiting: the queue was not emptied")
         except gphoto2.GPhoto2Error as exc:
             _raise_for_gphoto_error(exc)
 

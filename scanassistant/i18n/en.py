@@ -742,6 +742,14 @@ STRINGS: dict[str, str] = {
     "book.drop_stopped": "capture stopped before it arrived",
     "book.drop_restarted": "application stopped before it arrived",
     "book.drop_not_ingested": "copy not verified, file left in the watched folder",
+    "book.drop_vanished": "file gone from the watched folder",
+    "book.extra_files": (
+        "{name}: several files for one shot. {kept} stored, {left} left in the watched folder. "
+        "Which is right is not known: check the page."
+    ),
+    "book.left_on_card": (
+        "Left on the camera card: {names}. Not asked for, or arrived too late: check the last page."
+    ),
     "book.and_more": " and {count} more",
     "book.leftover": (
         '{count} file(s) not stored in watched folder "{folder}": shoot the missing pages '

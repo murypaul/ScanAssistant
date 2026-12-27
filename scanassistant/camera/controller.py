@@ -179,6 +179,7 @@ class _Command(Enum):
     CONNECT = auto()
     RECONNECT = auto()
     DISCONNECT = auto()
+    CHECK_CARD = auto()
     START_LIVE_VIEW = auto()
     STOP_LIVE_VIEW = auto()
     SET_LIVE_VIEW_ZOOM = auto()
@@ -202,6 +203,7 @@ class CameraController:
         on_live_view_recovery: Callable[[int, int, str], None] | None = None,
         on_live_view_stopped: Callable[[str], None] | None = None,
         on_file_renamed: Callable[[str, str], None] | None = None,
+        on_files_left: Callable[[list[str], bool, str], None] | None = None,
         trace: CameraTrace | None = None,
     ) -> None:
         self._backend = backend
@@ -242,6 +244,7 @@ class CameraController:
         self._on_capture_downloaded = on_capture_downloaded
         self._on_error = on_error
         self._on_trigger_done = on_trigger_done
+        self._on_files_left = on_files_left
         # One token per queued trigger, handed back with what it downloaded.
         self._trigger_tokens: deque[object] = deque()
         self._downloaded: list[Path] | None = None
@@ -317,6 +320,27 @@ class CameraController:
         when this controller downloads nothing."""
         self._trigger_tokens.append(token)
         self._commands.put(_Command.TRIGGER_CAPTURE)
+
+    def check_card(self) -> None:
+        """Looks for a photo announced by the camera and never downloaded.
+        `on_files_left(names, True, error)` follows, even with nothing found."""
+        self._commands.put(_Command.CHECK_CARD)
+
+    def _report_left(self, asked: bool) -> None:
+        """Empties the camera's event queue; never raises, a shot goes on without it."""
+        discard = getattr(self._backend, "discard_pending_events", None)
+        left: list[str] = []
+        error = ""
+        if discard is not None and self._connected:
+            try:
+                discard(left)
+            except Exception as exc:
+                error = f"{type(exc).__name__}: {exc}"
+                get_logger().warning("could not empty the camera event queue: %s", error)
+        if left:
+            get_logger().warning("left on the camera card: %s", ", ".join(left))
+        if asked or left or error:
+            self._notify(self._on_files_left, left, asked, error)
 
     def set_live_view_fps(self, fps: int | None) -> None:
         with self._fps_lock:
@@ -489,11 +513,18 @@ class CameraController:
                     self._zoom_active = None if taken is False else level
                     self._check_link(retry=zoom)
                 return live_view_active
+            if command is _Command.CHECK_CARD:
+                self._report_left(asked=True)
+                return live_view_active
             if command is _Command.TRIGGER_CAPTURE:
                 token = self._trigger_tokens.popleft() if self._trigger_tokens else None
                 self._downloaded = []
                 try:
-                    return self._handle_trigger(self._renew_if_gone(live_view_active))
+                    # A token marks a shot whose file is bound to a name: nothing
+                    # older may come with it.
+                    return self._handle_trigger(
+                        self._renew_if_gone(live_view_active), check_card=token is not None
+                    )
                 finally:
                     self._notify(self._on_trigger_done, token, self._downloaded)
         except Exception as exc:  # defensive: a bug here must not kill the thread
@@ -788,7 +819,7 @@ class CameraController:
                 return False
         return False
 
-    def _handle_trigger(self, live_view_active: bool) -> bool:
+    def _handle_trigger(self, live_view_active: bool, *, check_card: bool = False) -> bool:
         """Returns the live-view-active state to carry forward — a real
         trigger, confirmed in real use, leaves the camera's own live-view
         feed stale (frames keep arriving without error, but the image
@@ -802,6 +833,8 @@ class CameraController:
             return live_view_active
         self._operation = "trigger capture"
         self._release_later()
+        if check_card:
+            self._report_left(asked=False)
         for delay in _TRIGGER_RETRY_DELAYS_S:
             try:
                 self._backend.trigger_capture()

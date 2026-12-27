@@ -1220,6 +1220,11 @@ class ProjectScreen(QWidget):
         except OSError:
             return False  # no file left to overwrite
 
+    def show_capture_notice(self, text: str) -> None:
+        """What leaving capture has to say; another notice is not erased by an empty one."""
+        if text or self._notice_source == "capture":
+            self._show_action_notice(text, "capture")
+
     def _show_action_notice(self, text: str, source: str = "") -> None:
         self._notice_source = source if text else ""
         self.action_notice_label.setText(text)

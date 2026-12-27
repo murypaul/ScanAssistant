@@ -745,6 +745,7 @@ class CaptureScreen(QWidget):
             on_live_view_stopped=bridge.liveViewStopped.emit,
             on_file_renamed=bridge.fileRenamed.emit,
             on_trigger_done=self._on_camera_trigger_done,
+            on_files_left=self._on_camera_files_left,
             trace=self._camera_trace,
         )
         self._camera_controller.set_live_view_fps(camera_config.live_view_fps)
@@ -791,6 +792,14 @@ class CaptureScreen(QWidget):
     def _on_camera_trigger_done(self, token: object, files: list[Path] | None) -> None:
         """End of one shot, on the camera thread: for a screen that fixes names at
         the trigger."""
+
+    def _on_camera_files_left(self, names: list[str], asked: bool, error: str) -> None:
+        """Photos left on the card, on the camera thread: for a screen that fixes
+        names at the trigger."""
+
+    def take_stop_notice(self) -> str:
+        """What the last stop has to say once capture is left."""
+        return ""
 
     def set_camera_active(self, active: bool) -> None:
         """Only one capture screen at a time holds the camera: a second session

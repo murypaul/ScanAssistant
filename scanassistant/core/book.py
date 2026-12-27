@@ -627,7 +627,7 @@ class Book:
                 page=item.page,
                 piece=item.piece,
                 number=view.number,
-                name=view.name,
+                name=self._redo_name(item, record, view),
                 double=view.double,
             )
         )
@@ -640,6 +640,19 @@ class Book:
         self._gesture = self._selected = self._view = None
         self._jump = None
         self._changed()
+
+    def _redo_name(self, item: Item, record: ItemRecord, view: ViewRecord) -> str:
+        """Une première vue refusée, alors qu'une autre existe ou est attendue, se
+        reprend sous le nom numéroté : la photo qui devait la renommer ne le fera plus."""
+        plain = build_name(self.base, item.page, item.piece, digits=self.digits)
+        if view.number != 1 or fold_name(view.name) != fold_name(plain) or not record.views:
+            return view.name
+        target = build_name(self.base, item.page, item.piece, 1, self.digits)
+        for pending in self.record.pending:
+            if pending.renames_first and (pending.page, pending.piece) == (item.page, item.piece):
+                pending.renames_first = False
+                self._names.release(target)
+        return view.name if self._names.used(target) else target
 
     # --- gestes (BookActions) ----------------------------------------------------
 

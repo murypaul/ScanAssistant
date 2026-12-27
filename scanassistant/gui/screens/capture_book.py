@@ -42,6 +42,8 @@ from scanassistant.core.book_types import (
 )
 from scanassistant.core.events import (
     BookCheckNames,
+    BookExtraFiles,
+    BookFilesLeft,
     BookLoaded,
     BookNameTaken,
     BookRenameFailed,
@@ -83,6 +85,7 @@ _LARGE_CACHE_BYTES = 48 * 1024 * 1024
 # Leaving capture waits this long at most for a shot the camera is still sending.
 _STOP_WAIT_S = 12.0
 _STOP_STEP_S = 0.1
+_CARD_WAIT_S = 3.0  # the camera answers at once when it has nothing else to do
 _BANNER_WIDTH_CHARS = 120
 _NAMES_IN_BANNER = 3
 _INSET_MARGIN_PX = 8
@@ -128,6 +131,13 @@ def _empty_snapshot(name: str) -> BookSnapshot:
         can_piece=False,
         can_later=False,
     )
+
+
+def _shown_names(names: list[str]) -> str:
+    shown = ", ".join(names[:_NAMES_IN_BANNER])
+    if len(names) > _NAMES_IN_BANNER:
+        shown += t("book.and_more", count=len(names) - _NAMES_IN_BANNER)
+    return shown
 
 
 class _BookActions:
@@ -270,6 +280,9 @@ class BookCaptureScreen(CaptureScreen):
         self._other_warning = ""
         self._told: list[str] = []  # lines of the banner of this screen, while shown
         self._carried: dict[Path, list[str]] = {}  # given up by a stop, told at the next start
+        self._left: deque[tuple[list[str], bool, str]] = deque()  # from the camera thread
+        self._card_asked = False
+        self._stop_notice = ""
         self._prefer_live = True
         self._syncing = False
         self._grid = False
@@ -411,6 +424,10 @@ class BookCaptureScreen(CaptureScreen):
         if carried:
             self._drops += [(name, "stopped") for name in carried]
         self._safely("leftover", self._tell_leftover)
+        self._stop_notice = ""
+        left = session.book.take_left_on_card()
+        if left:
+            self._notices.append(t("book.left_on_card", names=_shown_names(left)))
         _ = session.book.actions  # loads book.json now: what it lost is told at the start
         self._dirty = True
         self._dispatch(session.book.events())
@@ -458,6 +475,27 @@ class BookCaptureScreen(CaptureScreen):
         session = self.session
         if session is None or session.book is None or self._camera_controller is None:
             return
+        self._receive_last_shot()
+        self._check_card()
+
+    def _check_card(self) -> None:
+        """A last photo that arrived too late is still on the card: it must be known."""
+        if not self._camera_controller.is_connected():
+            return
+        self._card_asked = True
+        self._camera_controller.check_card()
+        deadline = time.perf_counter() + _CARD_WAIT_S
+        while True:
+            self._drain_files_left()  # shot answers keep their own path
+            if not self._card_asked or time.perf_counter() >= deadline:
+                break
+            time.sleep(_STOP_STEP_S / 10)
+        if self._card_asked:
+            get_logger().warning("book screen: card not checked at stop")
+            self._card_asked = False
+
+    def _receive_last_shot(self) -> None:
+        session = self.session
         if session.paused or not session.book.pending():
             return  # a paused file keeps its name and is stored at the next start
         self.status_label.setText(t("book.receiving_last"))
@@ -576,7 +614,36 @@ class BookCaptureScreen(CaptureScreen):
             except RuntimeError:  # the screen is being destroyed
                 get_logger().warning("book screen: shot answered after the screen closed")
 
+    def take_stop_notice(self) -> str:
+        notice, self._stop_notice = self._stop_notice, ""
+        return notice
+
+    def _on_camera_files_left(self, names: list[str], asked: bool, error: str) -> None:
+        # Camera thread: queued like the shot answers.
+        self._left.append((names, asked, error))
+        if self._bridge is not None:
+            try:
+                self._bridge.triggerDone.emit(None, None)
+            except RuntimeError:  # the screen is being destroyed
+                get_logger().warning("book screen: card answered after the screen closed")
+
+    def _card_answered(self, names: list[str], asked: bool, error: str) -> None:
+        if asked:
+            self._card_asked = False
+        session = self.session
+        if session is None or session.book is None:
+            return
+        session.book.left_on_card(names, error, keep=asked)
+        if asked and names:
+            self._stop_notice = t("book.left_on_card", names=_shown_names(names))
+        self._dispatch(session.book.events())
+
+    def _drain_files_left(self) -> None:
+        while self._left:
+            self._safely("card", self._card_answered, *self._left.popleft())
+
     def _drain_trigger_done(self) -> None:
+        self._drain_files_left()
         while self._done:
             self._safely("trigger_done", self._trigger_answered, *self._done.popleft())
 
@@ -622,6 +689,17 @@ class BookCaptureScreen(CaptureScreen):
             self._notices.append(t("book.name_taken", name=event.name, used=event.used))
         elif isinstance(event, BookCheckNames):
             self._notices.append(t("book.check_names", name=event.name, count=event.files))
+        elif isinstance(event, BookExtraFiles):
+            self._notices.append(
+                t(
+                    "book.extra_files",
+                    name=event.name,
+                    kept=event.kept,
+                    left=_shown_names(list(event.left)),
+                )
+            )
+        elif isinstance(event, BookFilesLeft):
+            self._notices.append(t("book.left_on_card", names=_shown_names(list(event.names))))
         elif isinstance(event, BookLoaded):
             self._notices.extend(_load_notices(event))
         elif isinstance(event, ImageRenamed):
@@ -660,9 +738,7 @@ class BookCaptureScreen(CaptureScreen):
 
     def _drop_notice(self, reason: str) -> str:
         names = [name for name, why in self._drops if why == reason]
-        shown = ", ".join(names[:_NAMES_IN_BANNER])
-        if len(names) > _NAMES_IN_BANNER:
-            shown += t("book.and_more", count=len(names) - _NAMES_IN_BANNER)
+        shown = _shown_names(names)
         snapshot = self.panel.snapshot
         is_next = snapshot is not None and names == [snapshot.next_name]
         return t(
