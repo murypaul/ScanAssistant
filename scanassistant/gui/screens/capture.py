@@ -366,6 +366,7 @@ class _CameraBridge(QObject):
     frameReady = Signal(object)  # LiveViewFrame
     captureTriggered = Signal()
     captureDownloaded = Signal(object)  # list[Path]
+    filesComplete = Signal(object)  # list[tuple[Path, int, float]]
     fileRenamed = Signal(str, str)
     errorOccurred = Signal(object)  # CameraError
     liveViewRecovery = Signal(int, int, str)  # attempt, total, reason
@@ -728,6 +729,7 @@ class CaptureScreen(QWidget):
         bridge.frameReady.connect(self._on_camera_frame)
         bridge.captureTriggered.connect(self._on_camera_capture_triggered)
         bridge.captureDownloaded.connect(self._on_camera_capture_downloaded)
+        bridge.filesComplete.connect(self._on_camera_files_complete)
         bridge.fileRenamed.connect(self._on_camera_file_renamed)
         bridge.errorOccurred.connect(self._on_camera_error)
         bridge.liveViewRecovery.connect(self._on_camera_live_view_recovery)
@@ -740,6 +742,7 @@ class CaptureScreen(QWidget):
             on_frame=bridge.frameReady.emit,
             on_capture_triggered=bridge.captureTriggered.emit,
             on_capture_downloaded=bridge.captureDownloaded.emit,
+            on_files_complete=bridge.filesComplete.emit,
             on_error=bridge.errorOccurred.emit,
             on_live_view_recovery=bridge.liveViewRecovery.emit,
             on_live_view_stopped=bridge.liveViewStopped.emit,
@@ -2682,9 +2685,19 @@ class CaptureScreen(QWidget):
                 details={"camera_name": original, "saved_as": saved},
             )
 
+    def _on_camera_files_complete(self, files: list[tuple[Path, int, float]]) -> None:
+        """Files downloaded whole: taken at once, without the stabilization wait
+        nor the next pump."""
+        if self.session is None:
+            return
+        for path, size, mtime in files:
+            self.session.monitor.declare_complete(path, size, mtime)
+        if self._pump_timer.isActive():
+            QTimer.singleShot(0, self, self._pump)
+
     def _on_camera_capture_downloaded(self, paths: list[Path]) -> None:
         # No status/banner update here: the folder monitor picks up these
-        # same files off disk within one poll tick and drives the normal
+        # same files off disk and drives the normal
         # detection path (which is what clears the capture-trigger
         # deadline) — this is purely so a look at the log confirms the
         # tethered download itself, not just the ingest that follows it.

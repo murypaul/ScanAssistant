@@ -218,6 +218,7 @@ class FakeCameraBackend:
         self.triggered_count = 0
         self.frames_read = 0
         self.downloaded_files: list[Path] = []
+        self._complete: list[tuple[Path, int, float]] = []
         self.zoom_level_requests: list[int] = []
         self.present = True  # what `camera_present` answers: False simulates an unplugged body
         self.stop_live_view_calls = 0
@@ -300,8 +301,14 @@ class FakeCameraBackend:
             path = destination_dir / name
             path.write_bytes(b"fake-raw-data")
             written.append(path)
+            stat = path.stat()
+            self._complete.append((path, stat.st_size, stat.st_mtime))
         self.downloaded_files.extend(written)
         return written
+
+    def take_complete_files(self) -> list[tuple[Path, int, float]]:
+        complete, self._complete = self._complete, []
+        return complete
 
     def skipped_files(self) -> list[str]:
         return list(self._skipped)

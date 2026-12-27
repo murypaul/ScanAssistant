@@ -70,20 +70,18 @@ _CONNECT_RETRY_DELAYS_S: tuple[float | None, ...] = (0.5, 1.0, 2.0, None)
 # firmware's busy window.
 _TRIGGER_RETRY_DELAYS_S: tuple[float | None, ...] = (0.5, 1.0, 2.0, None)
 
-# Real-use report (2026-08-13): the automatic post-trigger live-view
-# restart below (`stop_live_view()` + `start_live_view()`, added to
-# replicate an operator's own L,L toggle) started leaving every capture's
-# feed frozen after a stop-capture/relaunch cycle, while the manual L,L
-# toggle kept unsticking it reliably every time in the same session. The
-# one known asymmetry between the two is timing: a human naturally leaves
-# a beat between the two presses, long enough for the mirror/exposure to
-# actually settle after the real shot; the automatic version used to fire
-# immediately once the post-trigger download wait returned. This mirrors
-# the exact failure this same restart was reverted for once before (see
-# git history on `_handle_trigger`) — reintroducing the delay it was
-# implicitly relying on, this time explicitly, instead of leaning on
-# `_download_after_trigger()`'s own wait to happen to be long enough.
+# After a shot the live view is closed and opened again: on the D750 the frames
+# can keep arriving while the image no longer changes. The restart follows the
+# download at once, which is when a new image was observed on the camera, and
+# waits for the last shot when several are queued. Should the image still not
+# change (same JPEG for this long and at least this many frames: the camera
+# repeats an image up to 3 times at high zoom, and for about half a second
+# during an exposure), live view is restarted once more with a pause between
+# closing and opening, as a manual close and reopen does; then the recovery
+# below takes over.
 _LIVE_VIEW_RESTART_DELAY_S = 1.5
+_FROZEN_IMAGE_AFTER_S = 2.0
+_FROZEN_IMAGE_MIN_FRAMES = 8
 
 _LIVE_VIEW_POLL_INTERVAL_S = 0.01  # while live view is on, between frame attempts
 
@@ -204,6 +202,7 @@ class CameraController:
         on_live_view_stopped: Callable[[str], None] | None = None,
         on_file_renamed: Callable[[str, str], None] | None = None,
         on_files_left: Callable[[list[str], bool, str], None] | None = None,
+        on_files_complete: Callable[[list[tuple[Path, int, float]]], None] | None = None,
         trace: CameraTrace | None = None,
     ) -> None:
         self._backend = backend
@@ -245,6 +244,7 @@ class CameraController:
         self._on_error = on_error
         self._on_trigger_done = on_trigger_done
         self._on_files_left = on_files_left
+        self._on_files_complete = on_files_complete
         # One token per queued trigger, handed back with what it downloaded.
         self._trigger_tokens: deque[object] = deque()
         self._downloaded: list[Path] | None = None
@@ -268,6 +268,11 @@ class CameraController:
         self._recovery_restart_at: float | None = None
         self._last_recovery_at = 0.0
         self._last_trigger_done_at = float("-inf")
+        self._restart_owed = False  # a shot was fired, live view not reopened yet
+        self._feed_has_varied = False
+        self._previous_crc = 0
+        self._frozen_watch = 0  # 0: off; 1: after a shot; 2: after the second restart
+        self._reset_frozen_run()
         self._stats = LiveViewStats()
         self._last_error_signature: tuple[str, tuple[tuple[str, object], ...]] | None = None
         self._download_folder_lock = threading.Lock()
@@ -397,6 +402,7 @@ class CameraController:
                 try:
                     if command is not None:
                         live_view_active = self._handle_command(command, live_view_active)
+                        live_view_active = self._restart_after_shot(live_view_active)
                     elif live_view_active:
                         try:
                             live_view_active = self._read_and_emit_frame()
@@ -527,6 +533,8 @@ class CameraController:
                     )
                 finally:
                     self._notify(self._on_trigger_done, token, self._downloaded)
+                    # After the answer: the screen has settled the shot by then.
+                    self._report_complete_files()
         except Exception as exc:  # defensive: a bug here must not kill the thread
             get_logger().warning("camera command %s crashed unexpectedly", command)
             self._report_fault(exc)
@@ -799,6 +807,7 @@ class CameraController:
                 self._reset_read_pause()
                 self._last_frame_at = 0.0
                 self._stats.start(time.monotonic())
+                self._reset_frozen_run()
                 self._restore_zoom()
                 return True
             except CameraBusyError:
@@ -820,14 +829,9 @@ class CameraController:
         return False
 
     def _handle_trigger(self, live_view_active: bool, *, check_card: bool = False) -> bool:
-        """Returns the live-view-active state to carry forward — a real
-        trigger, confirmed in real use, leaves the camera's own live-view
-        feed stale (frames keep arriving without error, but the image
-        itself never changes) until `viewfinder` is explicitly toggled off
-        and back on; doing that by hand (L, L) reliably unstuck it, so a
-        successful trigger now does the same automatically instead of
-        leaving a frozen feed for the operator to notice and fix
-        themselves."""
+        """Returns the live-view-active state to carry forward. A shot can leave
+        the live view feed frozen (frames without error, image never changing):
+        the restart that unsticks it is noted here, done by `_restart_after_shot`."""
         if not self._connected:
             self._emit_error(CODE_NOT_DETECTED, {})
             return live_view_active
@@ -858,19 +862,42 @@ class CameraController:
             self._check_link()
             if not self._connected:
                 return False
-            if live_view_active:
-                time.sleep(_LIVE_VIEW_RESTART_DELAY_S)
-                self._log_stats_summary()
-                self._close_live_view()
-                return self._handle_start_live_view()
+            self._restart_owed = live_view_active
+            self._frozen_watch = 0
             return live_view_active
         finally:
-            # The restart above owns the live view: no recovery attempt can
+            # The restart to come owns the live view: no recovery attempt can
             # start from a fault seen before it, nor during the quiet period.
             self._recovery_restart_at = None
             self._unreadable_since = None
             self._last_trigger_done_at = time.monotonic()
             self._release_later()  # counted from the end of the download
+
+    def _restart_after_shot(self, live_view_active: bool) -> bool:
+        """Closes and reopens live view after the last shot of the queue, however
+        that last one ended."""
+        if not self._restart_owed or self._trigger_tokens:
+            return live_view_active
+        self._restart_owed = False
+        if not live_view_active or not self._connected:
+            return live_view_active
+        self._operation = "live view restart"
+        self._log_stats_summary()
+        self._close_live_view()
+        if self._handle_start_live_view():
+            self._frozen_watch = 1
+            return True
+        # `_handle_start_live_view` already put its own error on the banner.
+        if self._connected:
+            self._notify_stopped("restart after a shot failed")
+        return False
+
+    def _report_complete_files(self) -> None:
+        """Files the last download wrote whole, with their size and time on disk."""
+        take = getattr(self._backend, "take_complete_files", None)
+        files = [] if take is None else take()
+        if files:
+            self._notify(self._on_files_complete, files)
 
     def _download_after_trigger(self) -> None:
         with self._download_folder_lock:
@@ -971,7 +998,7 @@ class CameraController:
         self._note_valid_frame(self._last_frame_at, frame)
         if self._on_frame is not None:
             self._on_frame(frame)
-        return True
+        return self._check_frozen_image(frame.source_crc)
 
     def _timed_read(self) -> LiveViewFrame:
         """One live view read, its duration and result kept for the logs."""
@@ -1026,6 +1053,10 @@ class CameraController:
 
     def _note_valid_frame(self, now: float, frame: LiveViewFrame) -> None:
         self._stats.record_frame(now, size=frame.source_size, crc=frame.source_crc)
+        if frame.source_crc:
+            if self._previous_crc and frame.source_crc != self._previous_crc:
+                self._feed_has_varied = True
+            self._previous_crc = frame.source_crc
         self._last_good_frame_at = now
         self._reset_read_pause()
         self._end_failure()
@@ -1036,6 +1067,53 @@ class CameraController:
             get_logger().info("live view readable again after recovery")
         if self._recovery_attempts and now - self._last_recovery_at >= _RECOVERY_RESET_AFTER_S:
             self._recovery_attempts = 0
+
+    def _reset_frozen_run(self) -> None:
+        self._frozen_crc = 0
+        self._frozen_since = 0.0
+        self._frozen_frames = 0
+        self._frozen_changes = 0
+
+    def _check_frozen_image(self, crc: int) -> bool:
+        """Watches the frames that follow the restart after a shot; returns
+        whether live view is still active. Two changes of image show a live feed
+        (one alone could be a frame left over from before the restart). A feed
+        that never changed since it was opened (lens cap on) is not judged."""
+        if not self._frozen_watch:
+            return True
+        if not crc or not self._feed_has_varied:
+            self._frozen_watch = 0
+            return True
+        now = time.monotonic()
+        if crc != self._frozen_crc:
+            if self._frozen_crc:
+                self._frozen_changes += 1
+                if self._frozen_changes >= 2:
+                    self._frozen_watch = 0
+                    return True
+            self._frozen_crc, self._frozen_since, self._frozen_frames = crc, now, 0
+        self._frozen_frames += 1
+        if (
+            self._frozen_frames < _FROZEN_IMAGE_MIN_FRAMES
+            or now - self._frozen_since < _FROZEN_IMAGE_AFTER_S
+        ):
+            return True
+        reason = "image unchanged after a shot"
+        if self._frozen_watch == 2:
+            self._unreadable_since = self._frozen_since
+            self._reset_frozen_run()
+            return self._start_recovery(now, reason)
+        self._frozen_watch = 2
+        get_logger().warning(
+            "live view image unchanged for %.1f s after a shot: restarting it with a %.1f s pause",
+            now - self._frozen_since,
+            _LIVE_VIEW_RESTART_DELAY_S,
+        )
+        self._log_stats_summary()
+        self._close_live_view()
+        self._recovery_restart_at = now + _LIVE_VIEW_RESTART_DELAY_S
+        self._notify(self._on_live_view_recovery, 1, 1, reason)
+        return True
 
     def _handle_read_crash(self, exc: Exception) -> bool:
         """An unexpected exception out of the read loop follows the path of
@@ -1068,7 +1146,7 @@ class CameraController:
         total = len(_RECOVERY_PAUSES_S)
         since = now if self._unreadable_since is None else self._unreadable_since
         get_logger().warning(
-            "live view recovery %d/%d after %.1f s without a readable frame: %s",
+            "live view recovery %d/%d after %.1f s without a usable frame: %s",
             attempt,
             total,
             now - since,
@@ -1122,7 +1200,7 @@ class CameraController:
 
     def _stop_live_view_for_good(self, reason: str) -> bool:
         get_logger().error(
-            "live view stopped: no readable frame after %d recovery attempt(s): %s",
+            "live view stopped: no usable frame after %d recovery attempt(s): %s",
             self._recovery_attempts,
             reason,
         )
@@ -1147,6 +1225,11 @@ class CameraController:
         self._last_recovery_at = 0.0
         self._read_failures_since = None
         self._reset_read_pause()
+        self._restart_owed = False
+        self._feed_has_varied = False
+        self._previous_crc = 0
+        self._frozen_watch = 0
+        self._reset_frozen_run()
 
     # --- failure record
 

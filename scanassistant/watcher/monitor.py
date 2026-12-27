@@ -105,6 +105,7 @@ class FolderMonitor:
         self._known: set[Path] = set()
         self._known_lock = threading.Lock()
         self._handled: set[Path] = set()
+        self._complete: dict[Path, FileSnapshot] = {}
         self._trackers: dict[Path, StabilizationTracker] = {}
         self._events: queue.Queue[MonitorEvent] = queue.Queue()
 
@@ -134,6 +135,12 @@ class FolderMonitor:
         with self._known_lock:
             self._known.update(paths)
 
+    def declare_complete(self, path: Path, size: int, mtime: float) -> None:
+        """A file the application has just written whole: stable as soon as it is
+        seen exactly as written, without the stabilization wait. Thread-safe."""
+        with self._known_lock:
+            self._complete[Path(path)] = FileSnapshot(size=size, mtime=mtime)
+
     def tick(self, now: float) -> list[MonitorEvent]:
         """Advances detection and stabilization by one tick; returns the events.
 
@@ -157,18 +164,21 @@ class FolderMonitor:
                 )
             }
 
+        fresh: list[tuple[FileSnapshot, Path]] = []
         for path in candidates:
             if path not in self._trackers:
                 try:
-                    snapshot = self._stat_fn(path)
+                    fresh.append((self._stat_fn(path), path))
                 except OSError:
                     continue
-                self._trackers[path] = StabilizationTracker(
-                    stabilization_delay_s=self._stabilization_delay_s,
-                    stabilization_timeout_s=self._stabilization_timeout_s,
-                    started_at=now,
-                )
-                emitted.append(Detected(path=path, size=snapshot.size))
+        # Oldest first: several files seen at once keep the order they were written in.
+        for snapshot, path in sorted(fresh, key=lambda f: (f[0].mtime, f[1].name)):
+            self._trackers[path] = StabilizationTracker(
+                stabilization_delay_s=self._stabilization_delay_s,
+                stabilization_timeout_s=self._stabilization_timeout_s,
+                started_at=now,
+            )
+            emitted.append(Detected(path=path, size=snapshot.size))
 
         for path in list(self._trackers):
             tracker = self._trackers[path]
@@ -178,7 +188,13 @@ class FolderMonitor:
                 del self._trackers[path]
                 continue
 
-            result = tracker.poll(snapshot, now)
+            with self._known_lock:
+                declared = self._complete.pop(path, None)
+            # Any difference with what was written: the usual wait.
+            if declared is not None and declared == snapshot and snapshot.size > 0:
+                result = PollResult.STABLE
+            else:
+                result = tracker.poll(snapshot, now)
             if result is PollResult.STABLE:
                 emitted.append(Stabilized(path=path, duration_s=tracker.duration_s(now)))
                 del self._trackers[path]

@@ -103,9 +103,12 @@ _DRAIN_POLL_MS = 300
 _DRAIN_MAX_S = 1.5
 
 # Emptying the event queue before a shot: waits for nothing new, and is bounded
-# whatever the camera keeps sending.
+# whatever the camera keeps sending. Reading one announcement left over can take
+# more than 1 s: a short total limit left the following ones for the shot to
+# come. A camera that stays busy is given up sooner.
 _STALE_POLL_MS = 1
-_STALE_MAX_S = 1.0
+_STALE_MAX_S = 8.0
+_STALE_BUSY_MAX_S = 1.0
 _STALE_MAX_EVENTS = 500
 _STALE_BUSY_PAUSE_S = 0.1
 
@@ -140,6 +143,23 @@ def _save_whole(camera_file: gphoto2.CameraFile, path: Path) -> None:
         with contextlib.suppress(OSError):
             part.unlink(missing_ok=True)
         raise
+
+
+def _complete_file(camera_file: gphoto2.CameraFile, path: Path) -> tuple[Path, int, float] | None:
+    """`path` with its size and time when it holds exactly what the camera sent.
+    `None` on any doubt: the folder monitor then waits as for any other file."""
+    try:
+        expected = memoryview(camera_file.get_data_and_size()).nbytes
+        found = path.stat()
+    except Exception:  # only costs the usual wait
+        get_logger().debug("size of %s not confirmed", path.name, exc_info=True)
+        return None
+    if expected <= 0 or found.st_size != expected:
+        get_logger().warning(
+            "%s: %d bytes on disk for %d received", path.name, found.st_size, expected
+        )
+        return None
+    return path, found.st_size, found.st_mtime
 
 
 def _is_single_refusal(exc: Exception) -> bool:
@@ -188,6 +208,7 @@ class GphotoCameraBackend:
         self._single_refused: set[str] = set()
         self._link_error: CameraLinkError | None = None
         self._renamed: list[tuple[str, str]] = []
+        self._complete: list[tuple[Path, int, float]] = []
 
     @contextlib.contextmanager
     def _command(self, name: str) -> Iterator[None]:
@@ -233,6 +254,10 @@ class GphotoCameraBackend:
         nikons = [a for a, i in devices.items() if i.startswith(_NIKON_IDENTITY_PREFIX)]
         candidates = nikons or list(devices)
         return candidates[0] if len(candidates) == 1 else None
+
+    def take_complete_files(self) -> list[tuple[Path, int, float]]:
+        complete, self._complete = self._complete, []
+        return complete
 
     def take_renamed_files(self) -> list[tuple[str, str]]:
         renamed, self._renamed = self._renamed, []
@@ -484,6 +509,7 @@ class GphotoCameraBackend:
         downloaded nor deleted."""
         camera = self._require_camera()
         deadline = time.monotonic() + _STALE_MAX_S
+        busy_until = time.monotonic() + _STALE_BUSY_MAX_S
         try:
             with self._command("empty event queue"):
                 for _ in range(_STALE_MAX_EVENTS):
@@ -492,10 +518,11 @@ class GphotoCameraBackend:
                             _STALE_POLL_MS, self._context
                         )
                     except gphoto2.GPhoto2Error as exc:
-                        if not _is_busy(exc) or time.monotonic() >= deadline:
+                        if not _is_busy(exc) or time.monotonic() >= busy_until:
                             raise
                         time.sleep(_STALE_BUSY_PAUSE_S)
                         continue
+                    busy_until = time.monotonic() + _STALE_BUSY_MAX_S
                     if event_type == gphoto2.GP_EVENT_TIMEOUT:
                         return
                     if event_type == gphoto2.GP_EVENT_FILE_ADDED:
@@ -567,6 +594,9 @@ class GphotoCameraBackend:
                     self._renamed.append((event_data.name, local_path.name))
                 _save_whole(camera_file, local_path)
                 written.append(local_path)
+                complete = _complete_file(camera_file, local_path)
+                if complete is not None:
+                    self._complete.append(complete)
             elif event_type == gphoto2.GP_EVENT_CAPTURE_COMPLETE and (written or self._skipped):
                 # The D750 reports FILE_ADDED before CAPTURE_COMPLETE, but a
                 # RAW+JPEG body may announce its second file after it: drain
