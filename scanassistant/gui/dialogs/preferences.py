@@ -45,9 +45,10 @@ from scanassistant.config import (
 )
 from scanassistant.gui.shortcuts import (
     ACTION_LABEL_KEYS,
+    BOOK,
     CONTEXTS,
     DEFAULT_SHORTCUTS,
-    conflicting_action,
+    conflict_in,
     is_allowed_key,
     merge_with_defaults,
 )
@@ -58,6 +59,7 @@ from scanassistant.updater import UpdateApplyResult
 
 _CONTEXT_LABEL_KEYS = {
     "capture": "preferences.shortcuts_context_capture",
+    "book": "preferences.shortcuts_context_book",
     "name_conflict": "preferences.shortcuts_context_name_conflict",
     "global": "preferences.shortcuts_context_global",
 }
@@ -546,23 +548,36 @@ class PreferencesDialog(QDialog):
                 t("preferences.shortcuts_invalid_key", shortcut=display_key(key_string))
             )
             return
-        conflict = conflicting_action(self._shortcuts[context], key_string, exclude_action=action)
-        if conflict is not None:
-            self._shortcuts_status.setText(
-                t(
-                    "preferences.shortcuts_conflict",
-                    shortcut=display_key(key_string),
-                    action=t(ACTION_LABEL_KEYS[context][conflict]),
-                )
-            )
+        if self._refuse_taken_key(context, action, key_string):
             return
         self._shortcuts_status.setText("")
         self._shortcuts[context][action] = key_string
         self._shortcut_buttons[(context, action)].set_key_string(key_string)
         self._save_shortcuts()
 
+    def _refuse_taken_key(self, context: str, action: str, key_string: str) -> bool:
+        conflict = conflict_in(self._shortcuts, context, action, key_string)
+        if conflict is None:
+            return False
+        other_context, other_action = conflict
+        # A book key refused elsewhere needs its mode named: the operator may never use it.
+        elsewhere = other_context == BOOK and context != BOOK
+        self._shortcuts_status.setText(
+            t(
+                "preferences.shortcuts_conflict_book"
+                if elsewhere
+                else "preferences.shortcuts_conflict",
+                shortcut=display_key(key_string),
+                action=t(ACTION_LABEL_KEYS[other_context][other_action]),
+            )
+        )
+        return True
+
     def _on_reset_shortcut(self, context: str, action: str) -> None:
         default = DEFAULT_SHORTCUTS[context][action]
+        if self._refuse_taken_key(context, action, default):
+            return  # the other key is the operator's choice: change that one first
+        self._shortcuts_status.setText("")
         self._shortcuts[context][action] = default
         self._shortcut_buttons[(context, action)].set_key_string(default)
         self._save_shortcuts()

@@ -82,6 +82,7 @@ from scanassistant.journal.techlog import get_logger
 from scanassistant.metadata.writer import ExifToolMetadataWriter
 from scanassistant.metadata.writer import is_available as is_exiftool_available
 from scanassistant.project.campaign import (
+    MODE_BOOK,
     MODE_MASTER,
     MODE_SIMPLE,
     Campaign,
@@ -531,8 +532,11 @@ class MainWindow(QMainWindow):
         capture = self._shortcuts[CAPTURE]
         campaign = self.project_screen.campaign
         simple = campaign is not None and campaign.mode == MODE_SIMPLE
+        book = campaign is not None and campaign.mode == MODE_BOOK
+        processing = not (simple or book)
         by_idno = campaign is not None and campaign.naming.source == "idno"
         # Simple mode renames on a key and has no processing; full mode the reverse.
+        # A book campaign has neither: its names follow the pages.
         entries = (
             (self.action_stop_capture, "menu.capture_stop", "stop_capture", True),
             (self.action_pause_resume, "menu.capture_pause_resume", "pause_resume", True),
@@ -540,19 +544,19 @@ class MainWindow(QMainWindow):
             (self.action_reject, "menu.capture_reject", "reject", True),
             (self.action_rename, "menu.capture_rename", "rename_current", simple),
             (self.action_go_to_name, "menu.capture_go_to_name", "go_to_name", not by_idno),
-            (self.action_mark_chart, "menu.capture_mark_chart", "mark_chart", by_idno),
+            (self.action_mark_chart, "menu.capture_mark_chart", "mark_chart", by_idno and not book),
             (
                 self.action_recompute_frame,
                 "menu.processing_recompute_frame",
                 "recompute_frame",
-                not simple,
+                processing,
             ),
-            (self.action_rotate_image, "menu.processing_rotate", "rotate", not simple),
+            (self.action_rotate_image, "menu.processing_rotate", "rotate", processing),
             (
                 self.action_master_preview,
                 "menu.processing_master_preview",
                 "master_preview",
-                not simple,
+                processing,
             ),
             (self.action_live_view_panel, "menu.view_live_view", "toggle_live_view_panel", True),
         )
@@ -624,9 +628,11 @@ class MainWindow(QMainWindow):
         self.project_menu.setEnabled(True)
         self._refresh_shortcuts_window()  # the open campaign may have changed
         self._apply_menu_hints()
-        # A `master` campaign has no positive to review.
+        # `master` and `book` campaigns have no positive to review.
         campaign = self.project_screen.campaign
-        self.action_positive_review.setEnabled(campaign is None or campaign.mode != MODE_MASTER)
+        self.action_positive_review.setEnabled(
+            campaign is None or campaign.mode not in (MODE_MASTER, MODE_BOOK)
+        )
         self.action_check_frames.setEnabled(campaign is not None and campaign.mode == MODE_MASTER)
         self.action_start_capture.setEnabled(True)
         self.action_check_updates.setEnabled(True)
@@ -1454,11 +1460,17 @@ class MainWindow(QMainWindow):
 
         # Naming by idno: no list to jump in, but a chart photo and a series restart.
         by_idno = self.capture_screen.naming_by_idno
+        # A book campaign: names follow the pages (no rename, chart or series) and
+        # nothing is processed (no frame, rotation or preview version).
+        campaign = self.project_screen.campaign
+        book = campaign is not None and campaign.mode == MODE_BOOK
+        series = by_idno and not book
+        self.action_rename.setEnabled(not book)
         self.action_go_to_name.setEnabled(not by_idno)
-        self.action_mark_chart.setEnabled(by_idno)
-        self.action_restart_series.setEnabled(by_idno)
-        self._idno_actions_connected = by_idno
-        if by_idno:
+        self.action_mark_chart.setEnabled(series)
+        self.action_restart_series.setEnabled(series)
+        self._idno_actions_connected = series
+        if series:
             self.action_mark_chart.triggered.connect(self.capture_screen.toggle_chart)
             self.action_restart_series.triggered.connect(self.capture_screen.request_series_reset)
 
@@ -1487,7 +1499,7 @@ class MainWindow(QMainWindow):
             strict=True,
         ):
             action = getattr(self, action_name)
-            action.setEnabled(True)
+            action.setEnabled(not book)
             action.triggered.connect(slot)
 
     def _unwire_capture_actions(self) -> None:

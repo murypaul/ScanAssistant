@@ -5,7 +5,8 @@ A shortcut is stored as a plain `QKeySequence`-parseable string ("R",
 used by `CaptureScreen.keyPressEvent` (text field > conflict > capture >
 global): the same physical key can be assigned in two different contexts
 without that counting as a duplicate, since only one context is ever
-active at a time.
+active at a time. The exception is a book campaign, whose screen reads its
+own keys together with some of the capture ones (`CAPTURE_IN_BOOK`).
 
 Scope: only the single named-key actions (letters, function keys, arrows
 used as plain navigation, Enter/Escape/Space/Tab, and the digit options in
@@ -23,10 +24,27 @@ from PySide6.QtGui import QKeyEvent, QKeySequence
 from scanassistant.journal.techlog import get_logger
 
 CAPTURE = "capture"
+BOOK = "book"
 NAME_CONFLICT = "name_conflict"
 GLOBAL = "global"
 
-CONTEXTS = (CAPTURE, NAME_CONFLICT, GLOBAL)
+CONTEXTS = (CAPTURE, BOOK, NAME_CONFLICT, GLOBAL)
+
+# Capture actions that also act on the screen of a book campaign: their keys and
+# the book ones must differ. The others (frame, positive, list of names) do nothing there.
+CAPTURE_IN_BOOK = (
+    "trigger_capture",
+    "finalize",
+    "reject",
+    "pause_resume",
+    "stop_capture",
+    "focus_idno",
+    "toggle_live_view",
+    "toggle_live_view_panel",
+    "toggle_live_view_zoom",
+    "toggle_center_cross",
+    "cycle_live_view_gain",
+)
 
 DEFAULT_SHORTCUTS: dict[str, dict[str, str]] = {
     CAPTURE: {
@@ -57,6 +75,20 @@ DEFAULT_SHORTCUTS: dict[str, dict[str, str]] = {
         "cycle_live_view_gain": "B",
         # Z: camera zoom 100 % of the live view; free in every context.
         "toggle_live_view_zoom": "Z",
+    },
+    # Book campaigns only; the shutter stays `trigger_capture`.
+    BOOK: {
+        "book_piece": "J",
+        "book_same": "M",
+        "book_keep_open": "O",
+        "book_later": "P",
+        "book_alert": "A",
+        "book_double": "D",
+        "book_resume": "Backspace",
+        "book_previous_view": "Left",
+        "book_next_view": "Right",
+        # Exchanges the live view and the photo shown large.
+        "book_swap_view": "I",
     },
     NAME_CONFLICT: {
         "option_1": "1",
@@ -98,6 +130,7 @@ ACTION_LABEL_KEYS: dict[str, dict[str, str]] = {
         "cycle_live_view_gain": "preferences.shortcut_cycle_live_view_gain",
         "toggle_live_view_zoom": "preferences.shortcut_toggle_live_view_zoom",
     },
+    "book": {action: f"preferences.shortcut_{action}" for action in DEFAULT_SHORTCUTS[BOOK]},
     "name_conflict": {
         "option_1": "preferences.shortcut_option_1",
         "option_2": "preferences.shortcut_option_2",
@@ -130,6 +163,7 @@ _ALLOWED_BASE_KEYS = (
         Qt.Key.Key_Escape,
         Qt.Key.Key_Space,
         Qt.Key.Key_Tab,
+        Qt.Key.Key_Backspace,
     }
 )
 
@@ -233,6 +267,49 @@ def conflicting_action(
     return None
 
 
+def conflict_in(
+    shortcuts: dict[str, dict[str, str]], context: str, action: str, key_string: str
+) -> tuple[str, str] | None:
+    """`(context, action)` already using `key_string` among the keys read together
+    with `action`, if any: its own context, and across capture and book mode."""
+    if not key_string:
+        return None
+    other = conflicting_action(shortcuts[context], key_string, exclude_action=action)
+    if other is not None:
+        return context, other
+    if context == BOOK:
+        shared = {name: shortcuts[CAPTURE][name] for name in CAPTURE_IN_BOOK}
+        other = conflicting_action(shared, key_string)
+        return (CAPTURE, other) if other is not None else None
+    if context == CAPTURE and action in CAPTURE_IN_BOOK:
+        other = conflicting_action(shortcuts[BOOK], key_string)
+        return (BOOK, other) if other is not None else None
+    return None
+
+
+def _yield_to_capture(merged: dict[str, dict[str, str]]) -> None:
+    """A book key taken by a capture action of the book screen gives way to it.
+
+    The capture key may be an operator's choice made before book mode existed: it is
+    never changed. The book action goes back to its default, or stays unassigned
+    when the default is taken too.
+    """
+    capture, book = merged[CAPTURE], merged[BOOK]
+    taken = [QKeySequence(capture[name]) for name in CAPTURE_IN_BOOK if capture[name]]
+    for action, key_string in book.items():
+        if not key_string or QKeySequence(key_string) not in taken:
+            continue
+        default = DEFAULT_SHORTCUTS[BOOK][action]
+        free = QKeySequence(default) not in taken and conflicting_action(book, default) is None
+        book[action] = default if free else ""
+        get_logger().warning(
+            "Shortcut %r cannot use %r, already a capture key: now %r",
+            action,
+            key_string,
+            book[action],
+        )
+
+
 def _drop_duplicate_overrides(context: str, actions: dict[str, str], explicit: set[str]) -> None:
     """Resolves key collisions inside one context.
 
@@ -295,4 +372,5 @@ def merge_with_defaults(configured: dict[str, dict[str, str]]) -> dict[str, dict
                 explicit[context].add(action)
     for context, actions in merged.items():
         _drop_duplicate_overrides(context, actions, explicit[context])
+    _yield_to_capture(merged)
     return merged

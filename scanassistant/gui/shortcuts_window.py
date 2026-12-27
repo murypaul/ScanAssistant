@@ -22,14 +22,16 @@ from PySide6.QtWidgets import (
 
 from scanassistant.gui.shortcuts import (
     ACTION_LABEL_KEYS,
+    BOOK,
     CAPTURE,
+    CAPTURE_IN_BOOK,
     DEFAULT_SHORTCUTS,
     GLOBAL,
     NAME_CONFLICT,
 )
 from scanassistant.gui.widgets.pin_checkbox import make_pin_checkbox
 from scanassistant.i18n import display_key, t
-from scanassistant.project.campaign import MODE_MASTER, MODE_SIMPLE
+from scanassistant.project.campaign import MODE_BOOK, MODE_MASTER, MODE_SIMPLE
 
 _KEY_WIDTH = 150
 _WIDTH, _HEIGHT = 900, 700
@@ -119,6 +121,8 @@ def shortcut_columns(
             return False
         if by_idno is False and action in ("focus_idno", "mark_chart"):
             return False
+        if mode == MODE_BOOK:
+            return action in CAPTURE_IN_BOOK
         if mode and mode != MODE_SIMPLE and action == "rename_current":
             return False
         return not (mode == MODE_SIMPLE and action in _NOT_IN_SIMPLE)
@@ -130,7 +134,7 @@ def shortcut_columns(
         return Row(
             display_key(key) if key else t("shortcuts_window.unassigned"),
             t(ACTION_LABEL_KEYS[context][action]),
-            context != CAPTURE or used(action),
+            used(action) if context == CAPTURE else camera or action != "book_swap_view",
         )
 
     listed = {action for column in _COLUMNS for _, actions in column for action in actions}
@@ -140,12 +144,16 @@ def shortcut_columns(
         for title, actions in column:
             context = GLOBAL if title == "application" else CAPTURE
             rows = [row(context, action) for action in actions]
-            if title == "frame":
+            if title == "frame" and mode == MODE_BOOK:
+                title = "book"  # no frame in a book: its own keys take the place
+                rows = [row(BOOK, action) for action in DEFAULT_SHORTCUTS[BOOK]]
+            elif title == "frame":
                 rows = [
                     Row(
                         t(f"shortcuts_window.keys_{keys}"),
                         t(f"shortcuts_window.frame_{name}"),
-                        mode != MODE_SIMPLE and not (turns and mode == MODE_MASTER),
+                        mode not in (MODE_SIMPLE, MODE_BOOK)
+                        and not (turns and mode == MODE_MASTER),
                     )
                     for keys, name, turns in _FRAME_KEYS
                 ]
@@ -156,6 +164,9 @@ def shortcut_columns(
                 rows += [row(CAPTURE, a) for a in DEFAULT_SHORTCUTS[CAPTURE] if a not in listed]
             groups.append((t(f"shortcuts_window.{title}"), rows))
         columns.append(groups)
+    if not mode:  # no campaign open: every key of the application is listed
+        rows = [row(BOOK, action) for action in DEFAULT_SHORTCUTS[BOOK]]
+        columns.append([(t("shortcuts_window.book"), rows)])
     if stitching:
         columns[-1].append((t("shortcuts_window.stitching"), _stitching_rows(shortcuts)))
     return columns

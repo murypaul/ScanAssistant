@@ -4,6 +4,9 @@ Shared by the new-campaign wizard and the Project screen. The widget edits a cop
 `NamingConfig`; the caller decides when to keep it (`naming()`), after `problem()` is `None`.
 Replacement rules that need more than a plain "old to new" (regular expression, scope,
 field list) are kept as they are from the loaded settings and only counted on screen.
+
+A book campaign numbers pages itself (`set_book`): formula, counter and chart give way
+to the number of digits, and the preview shows the names of a page and of its insert.
 """
 
 from __future__ import annotations
@@ -15,6 +18,7 @@ from typing import Any
 from PySide6.QtCore import QSignalBlocker, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QComboBox,
     QFormLayout,
     QHBoxLayout,
     QLabel,
@@ -27,22 +31,26 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from scanassistant.core.book_names import build_name
 from scanassistant.core.naming import (
     NameRules,
     NameValidationError,
     NamingError,
     chart_name,
+    check_name,
     first_free_name,
 )
+from scanassistant.core.naming.series import name_base
 from scanassistant.gui.errors import format_business_error
 from scanassistant.i18n import localized, t
-from scanassistant.project.campaign import Campaign, NamingConfig
+from scanassistant.project.campaign import BOOK_DIGITS, Campaign, NamingConfig
 from scanassistant.project.errors import InvalidCampaignError
 from scanassistant.project.inventory import MAX_NAME_LENGTH
 
 EXAMPLE_IDNO = "2024.5.4"
 _PLAIN_KEYS = {"old", "new"}
 _COUNTER_MAX = 999999
+_EXAMPLE_PAGE = 45
 
 
 def is_plain_transform(item: dict[str, Any]) -> bool:
@@ -93,6 +101,31 @@ def preview_names(
     return name, chart, problem
 
 
+def preview_book_names(
+    naming: NamingConfig, idno: str, digits: int, *, max_name_length: int = MAX_NAME_LENGTH
+) -> tuple[str | None, str | None, str | None]:
+    """Page 45 and its first insert for the call number `idno`, or why no name can be built.
+
+    Returns `(page, insert, problem)`. The longest name of the register is checked.
+    """
+    try:
+        base = name_base(idno, naming.build_transforms())
+        top = 10**digits - 1
+        longest = build_name(base, top, 99, top, digits)
+        problems = check_name(longest, NameRules(max_name_length=max_name_length))
+        if problems:
+            return None, None, "; ".join(localized(p.message) for p in problems)
+    except (NamingError, InvalidCampaignError) as exc:
+        problem = (
+            format_business_error(exc)
+            if isinstance(exc, InvalidCampaignError)
+            else localized(getattr(exc, "reason", None) or exc)
+        )
+        return None, None, problem
+    page = build_name(base, _EXAMPLE_PAGE, digits=digits)
+    return page, build_name(base, _EXAMPLE_PAGE, 1, digits=digits), None
+
+
 class NamingSettingsWidget(QWidget):
     """Form for `NamingConfig` (idno keys), with a live preview on an example idno."""
 
@@ -106,6 +139,9 @@ class NamingSettingsWidget(QWidget):
         self._max_name_length = max_name_length
         self._base = NamingConfig(source="idno")
         self._advanced: list[dict[str, Any]] = []
+        self._book = False
+        self._locked = False
+        self._names_fixed = False
 
         self.template_edit = QLineEdit()
         self.template_edit.setToolTip(t("naming.template_tooltip"))
@@ -142,6 +178,9 @@ class NamingSettingsWidget(QWidget):
         self.idno_pattern_edit.setToolTip(t("naming.idno_pattern_tooltip"))
         self.chart_template_edit = QLineEdit()
         self.chart_template_edit.setToolTip(t("naming.chart_template_tooltip"))
+        self.digits_combo = QComboBox()
+        for digits in BOOK_DIGITS:
+            self.digits_combo.addItem(str(digits), digits)
         self.example_edit = QLineEdit(EXAMPLE_IDNO)
         self.preview_label = QLabel()
         self.preview_label.setWordWrap(True)
@@ -150,6 +189,8 @@ class NamingSettingsWidget(QWidget):
         self.error_label.setProperty("role", "critical")
 
         form = QFormLayout()
+        self._form = form
+        form.addRow(t("naming.book_digits"), self.digits_combo)
         form.addRow(t("naming.template"), self.template_edit)
         form.addRow(t("naming.counter_start"), self.counter_start_spin)
         form.addRow(t("naming.transforms"), transforms_widget)
@@ -161,16 +202,52 @@ class NamingSettingsWidget(QWidget):
         layout.addLayout(form)
         layout.addWidget(self.preview_label)
         layout.addWidget(self.error_label)
+        form.setRowVisible(self.digits_combo, False)
 
         for edit in (self.template_edit, self.idno_pattern_edit, self.chart_template_edit):
             edit.textChanged.connect(self._on_edited)
             edit.editingFinished.connect(self.committed.emit)
         self.example_edit.textChanged.connect(self._refresh_preview)
+        self.digits_combo.currentIndexChanged.connect(self._on_digits_changed)
         self.counter_start_spin.valueChanged.connect(self._on_edited)
         self.counter_start_spin.editingFinished.connect(self.committed.emit)
         self.transforms_table.itemChanged.connect(self._on_transform_edited)
         self.add_transform_button.clicked.connect(self._add_transform_row)
         self.remove_transform_button.clicked.connect(self._remove_transform_rows)
+
+    # --- book campaign ----------------------------------------------------------
+
+    def set_book(self, book: bool) -> None:
+        """Shows the settings of a book campaign (page numbers) instead of a series."""
+        if book == self._book:
+            return
+        self._book = book
+        self._form.setRowVisible(self.digits_combo, book)
+        for widget in (self.template_edit, self.counter_start_spin, self.chart_template_edit):
+            self._form.setRowVisible(widget, not book)
+        for widget, label, tooltip in (
+            (self.idno_pattern_edit, "idno_pattern", "idno_pattern_tooltip"),
+            (self.example_edit, "example_idno", ""),
+        ):
+            prefix = "naming.book_" if book else "naming."
+            self._form.labelForField(widget).setText(t(prefix + label))
+            if tooltip:
+                widget.setToolTip(t(prefix + tooltip))
+        self._refresh_preview()
+
+    def digits(self) -> int:
+        return int(self.digits_combo.currentData())
+
+    def set_digits(self, digits: int) -> None:
+        """Shows the number of digits of a page number; emits nothing."""
+        with QSignalBlocker(self.digits_combo):
+            self.digits_combo.setCurrentIndex(max(0, self.digits_combo.findData(digits)))
+        self._refresh_preview()
+
+    def set_names_fixed(self, fixed: bool) -> None:
+        """Photos exist under these names: digits and replacements stay as they are."""
+        self._names_fixed = fixed
+        self.set_locked(self._locked)
 
     # --- load / read ------------------------------------------------------------
 
@@ -219,16 +296,21 @@ class NamingSettingsWidget(QWidget):
         return naming_problem(self.naming())
 
     def set_locked(self, locked: bool) -> None:
+        self._locked = locked
         for widget in (
             self.template_edit,
             self.counter_start_spin,
             self.idno_pattern_edit,
             self.chart_template_edit,
+        ):
+            widget.setEnabled(not locked)
+        for widget in (
+            self.digits_combo,
             self.transforms_table,
             self.add_transform_button,
             self.remove_transform_button,
         ):
-            widget.setEnabled(not locked)
+            widget.setEnabled(not (locked or self._names_fixed))
 
     # --- transforms table ---------------------------------------------------------
 
@@ -276,6 +358,10 @@ class NamingSettingsWidget(QWidget):
 
     # --- preview ----------------------------------------------------------------
 
+    def _on_digits_changed(self, _index: int) -> None:
+        self._on_edited()
+        self.committed.emit()
+
     def _on_edited(self, *_args: object) -> None:
         self._refresh_preview()
         self.changed.emit()
@@ -288,6 +374,16 @@ class NamingSettingsWidget(QWidget):
         idno = self.example_edit.text().strip()
         if problem is not None or not idno:
             self.preview_label.setText("")
+            return
+        if self._book:
+            page, insert, failure = preview_book_names(
+                naming, idno, self.digits(), max_name_length=self._max_name_length
+            )
+            self.preview_label.setText(
+                t("naming.preview_problem", problem=failure)
+                if failure is not None
+                else t("naming.book_preview", page=page, insert=insert)
+            )
             return
         name, chart, failure = preview_names(naming, idno, max_name_length=self._max_name_length)
         if failure is not None:

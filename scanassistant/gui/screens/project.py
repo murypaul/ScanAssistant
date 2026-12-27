@@ -48,6 +48,7 @@ from scanassistant.imaging import framing
 from scanassistant.journal.journal import Journal
 from scanassistant.journal.techlog import get_logger
 from scanassistant.project.campaign import (
+    MODE_BOOK,
     MODE_MASTER,
     Campaign,
     NamingConfig,
@@ -139,12 +140,16 @@ class ProjectScreen(QWidget):
         self._tabs.addTab(self._build_summary_tab(), t("project.tab_summary"))
         self._tabs.addTab(self._build_folders_tab(), t("project.tab_folders"))
         self._tabs.addTab(self._build_capture_tab(), t("project.tab_capture"))
-        self._tabs.addTab(self._build_framing_tab(), t("project.tab_framing"))
-        self._tabs.addTab(self._build_exports_tab(), t("project.tab_exports"))
+        framing_tab, exports_tab = self._build_framing_tab(), self._build_exports_tab()
+        self._tabs.addTab(framing_tab, t("project.tab_framing"))
+        self._tabs.addTab(exports_tab, t("project.tab_exports"))
         self._tabs.addTab(self._build_metadata_tab(), t("project.tab_metadata"))
         self._tabs.addTab(self._build_csv_tab(), t("project.tab_csv"))
-        self._tabs.addTab(self._build_export_queue_tab(), t("project.tab_export_queue"))
+        queue_tab = self._build_export_queue_tab()
+        self._tabs.addTab(queue_tab, t("project.tab_export_queue"))
         self._tabs.addTab(self._build_log_tab(), t("project.tab_log"))
+        # Without object for a book campaign, which keeps the RAW only.
+        self._derivative_tabs = (framing_tab, exports_tab, queue_tab)
 
     # --- chargement ---------------------------------------------------------
 
@@ -173,6 +178,7 @@ class ProjectScreen(QWidget):
         self._refresh_all()
 
     def _refresh_all(self) -> None:
+        self._refresh_mode()
         self._refresh_summary()
         self._refresh_folders()
         self._refresh_capture()
@@ -182,6 +188,14 @@ class ProjectScreen(QWidget):
         self._refresh_csv()
         self._refresh_naming()
         self._refresh_log()
+
+    def _refresh_mode(self) -> None:
+        """Masks what a book campaign has no use for (frame, derivatives, negative)."""
+        book = self.campaign is not None and self.campaign.mode == MODE_BOOK
+        for tab in self._derivative_tabs:
+            self._tabs.setTabVisible(self._tabs.indexOf(tab), not book)
+        self._export_group.setVisible(not book)
+        self._identity_form.setRowVisible(self.negative_format_edit, not book)
 
     # --- immediate persistence ------------------------------------------------
 
@@ -227,7 +241,7 @@ class ProjectScreen(QWidget):
                 "negative_format", self.negative_format_edit.text().strip()
             )
         )
-        identity_form = QFormLayout()
+        identity_form = self._identity_form = QFormLayout()
         identity_form.addRow(t("wizard.step1.description"), self.description_edit)
         identity_form.addRow(t("wizard.step1.operator"), self.operator_edit)
         identity_form.addRow(t("wizard.step1.institution"), self.institution_edit)
@@ -358,7 +372,7 @@ class ProjectScreen(QWidget):
         export_form = QFormLayout()
         export_form.addRow(t("project.export_destination"), export_destination_row)
         export_form.addRow(t("project.export_layout"), self.export_layout_combo)
-        export_group = QGroupBox(t("project.export_group"))
+        export_group = self._export_group = QGroupBox(t("project.export_group"))
         export_layout = QVBoxLayout()
         export_layout.addLayout(export_form)
         export_layout.addWidget(export_button)
@@ -504,7 +518,12 @@ class ProjectScreen(QWidget):
         self.naming_status_label.setWordWrap(True)
         self.naming_status_label.setVisible(False)
         naming_layout = QVBoxLayout()
+        self.naming_fixed_label = QLabel(t("project.naming_fixed_book"))
+        self.naming_fixed_label.setProperty("role", "secondary")
+        self.naming_fixed_label.setWordWrap(True)
+        self.naming_fixed_label.setVisible(False)
         naming_layout.addWidget(self.naming_locked_label)
+        naming_layout.addWidget(self.naming_fixed_label)
         naming_layout.addWidget(self.naming_settings)
         naming_layout.addWidget(self.naming_status_label)
         self.naming_group = QGroupBox(t("project.naming_group"))
@@ -527,16 +546,36 @@ class ProjectScreen(QWidget):
 
     def _refresh_naming(self) -> None:
         by_idno = self.campaign is not None and self.campaign.naming.source == "idno"
+        book = self.campaign is not None and self.campaign.mode == MODE_BOOK
         self.naming_group.setVisible(by_idno)
+        self.naming_group.setTitle(
+            t("project.naming_group_book" if book else "project.naming_group")
+        )
         self.naming_status_label.setVisible(False)
+        names_fixed = book and self._photos_taken()
+        self.naming_fixed_label.setVisible(names_fixed)
         if by_idno and self.campaign is not None:
+            self.naming_settings.set_book(book)
+            self.naming_settings.set_digits(self.campaign.book.digits)
             self.naming_settings.load(self.campaign.naming)
+            self.naming_settings.set_names_fixed(names_fixed)
             self.naming_settings.set_locked(self._naming_locked)
         self._tabs.setTabText(
             self._tabs.indexOf(self._csv_tab_widget),
             t("project.tab_images") if by_idno else t("project.tab_csv"),
         )
         self.csv_table_hint.setVisible(by_idno)
+
+    def _photos_taken(self) -> bool:
+        """A photo is in the inventory or in RAW/ (which counts if the list was lost)."""
+        if self.inventory is not None and self.inventory.rows:
+            return True
+        if self.paths is None:
+            return False
+        try:
+            return any(self.paths.raw_dir.iterdir())
+        except OSError:
+            return False  # unreadable folder: the campaign stays adjustable
 
     def _on_naming_changed(self) -> None:
         """Applies the naming settings once a field is left, if they are valid."""
@@ -549,6 +588,10 @@ class ProjectScreen(QWidget):
             self.naming_status_label.setVisible(True)
             return
         self.naming_status_label.setVisible(False)
+        if campaign.mode == MODE_BOOK and self.naming_settings.digits() != campaign.book.digits:
+            digits = campaign.book.digits
+            campaign.book.digits = self.naming_settings.digits()
+            self._commit("book.digits", digits, campaign.book.digits)
         before = campaign.naming
         after = self.naming_settings.naming()
         if after == before:

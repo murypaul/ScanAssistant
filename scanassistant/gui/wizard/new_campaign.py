@@ -43,6 +43,7 @@ from scanassistant.i18n import localized, t
 from scanassistant.imaging import framing as framing_module
 from scanassistant.project.campaign import (
     DEFAULT_CHART_TEMPLATE,
+    MODE_BOOK,
     MODE_MASTER,
     MODE_NEGATIVE,
     MODE_SIMPLE,
@@ -91,6 +92,7 @@ class IdentityPage(QWizardPage):
         self.mode_combo.addItem(t("wizard.step1.mode_negative"), MODE_NEGATIVE)
         self.mode_combo.addItem(t("wizard.step1.mode_master"), MODE_MASTER)
         self.mode_combo.addItem(t("wizard.step1.mode_simple"), MODE_SIMPLE)
+        self.mode_combo.addItem(t("wizard.step1.mode_book"), MODE_BOOK)
         self.mode_combo.currentIndexChanged.connect(self._on_mode_changed)
         self.mode_hint = QLabel()
         self.mode_hint.setProperty("role", "secondary")
@@ -286,6 +288,9 @@ class NamingPage(QWizardPage):
 
         source_form = QFormLayout()
         source_form.addRow(t("naming.source"), self.source_combo)
+        self._source_form = source_form
+        self._book = False
+        self._source_before_book = "csv"
         layout = QVBoxLayout(self)
         layout.addLayout(source_form)
         layout.addWidget(self.csv_box, 1)
@@ -296,6 +301,25 @@ class NamingPage(QWizardPage):
     @property
     def source(self) -> str:
         return str(self.source_combo.currentData())
+
+    def set_book(self, book: bool) -> None:
+        """A book campaign is named from the call number: no CSV list and no formula."""
+        if book == self._book:
+            return
+        self._book = book
+        if book:
+            self._source_before_book = self.source
+            self._select_source("idno")
+        else:
+            self._select_source(self._source_before_book)
+        self._source_form.setRowVisible(self.source_combo, not book)
+        self.setSubTitle(t("wizard.step3.book_subtitle" if book else "wizard.step3.subtitle"))
+        self.idno_help_label.setText(t("naming.book_help" if book else "naming.idno_help"))
+        self.settings.set_book(book)
+        self.completeChanged.emit()
+
+    def _select_source(self, source: str) -> None:
+        self.source_combo.setCurrentIndex(self.source_combo.findData(source))
 
     def _on_source_changed(self, _index: int) -> None:
         by_idno = self.source == "idno"
@@ -366,6 +390,12 @@ class NamingPage(QWizardPage):
         if self.source == "idno":
             chosen = self.settings.naming()
             chosen.csv_column = base.csv_column
+            if self._book:
+                # Unused by a book: a cloned template's series settings are not kept.
+                defaults = NamingConfig()
+                chosen.template = defaults.template
+                chosen.counter_start = defaults.counter_start
+                chosen.chart_template = defaults.chart_template
             return chosen
         defaults = NamingConfig()
         base.source = "csv"
@@ -394,7 +424,9 @@ class NamingPage(QWizardPage):
         self.name_column_edit.setText(template.naming.csv_column)
         # Idno settings are cloned too (a CSV file never is).
         self.settings.load(template.naming)
-        self.source_combo.setCurrentIndex(self.source_combo.findData(template.naming.source))
+        if template.mode == MODE_BOOK:
+            self.settings.set_digits(template.book.digits)
+        self._select_source(template.naming.source)
 
 
 CsvPage = NamingPage  # former name of the page, kept for existing callers
@@ -680,7 +712,9 @@ class SummaryPage(QWizardPage):
             f"{t('wizard.step2.location')}: {w.folders_page.root}",
             f"{t('wizard.step2.watched_folder')}: {w.folders_page.watched_folder_edit.text()}",
         ]
-        if w.naming_page.source == "idno":
+        if w.mode == MODE_BOOK:
+            lines.append(f"{t('naming.book_digits')}: {w.naming_page.settings.digits()}")
+        elif w.naming_page.source == "idno":
             lines.append(
                 f"{t('naming.source')}: {t('naming.source_idno')}"
                 f" ({w.naming_page.settings.template_edit.text().strip()})"
@@ -748,14 +782,15 @@ class NewCampaignWizard(QWizard):
 
     def _on_mode_changed(self) -> None:
         self.exports_page.set_master(self.mode == MODE_MASTER)
+        self.naming_page.set_book(self.mode == MODE_BOOK)
 
     def nextId(self) -> int:
-        # Simple mode has no use for Framing/Exports (both stay forced off,
-        # see `_build_campaign`) — skipped outright rather than shown
-        # disabled. Master mode swaps the framing page for the square-frame one.
+        # Simple and book modes have no use for Framing/Exports (both stay
+        # forced off, see `_build_campaign`): skipped outright rather than
+        # shown disabled. Master mode swaps the framing page for the square-frame one.
         current = self.currentId()
         if current == self._naming_page_id:
-            if self.mode == MODE_SIMPLE:
+            if self.mode in (MODE_SIMPLE, MODE_BOOK):
                 return self._metadata_page_id
             if self.mode == MODE_MASTER:
                 return self._master_page_id
@@ -776,9 +811,11 @@ class NewCampaignWizard(QWizard):
             )
         )
         self.naming_page.apply_template(template)
-        self.framing_page.apply_template(template)
+        # A book has no framing or exports to hand over: the pages keep theirs.
+        if template.mode != MODE_BOOK:
+            self.framing_page.apply_template(template)
+            self.exports_page.apply_template(template)
         self.master_page.apply_template(template)
-        self.exports_page.apply_template(template)
         self.metadata_page.apply_template(template)
 
     def create_campaign_now(self) -> bool:
@@ -861,6 +898,8 @@ class NewCampaignWizard(QWizard):
         campaign.iptc.keywords = self.metadata_page.keywords
 
         campaign.mode = self.mode
+        if campaign.mode == MODE_BOOK:
+            campaign.book.digits = self.naming_page.settings.digits()
         if campaign.mode == MODE_MASTER:
             # Same single-source-of-truth rule as "simple" below, whatever the pages hold.
             campaign.framing.enabled = True
@@ -880,7 +919,7 @@ class NewCampaignWizard(QWizard):
                 and campaign.naming.chart_template == DEFAULT_CHART_TEMPLATE
             ):
                 campaign.naming.chart_template = "{idno}-C"
-        if campaign.mode == MODE_SIMPLE:
+        if campaign.mode in (MODE_SIMPLE, MODE_BOOK):
             # Forced regardless of what the (possibly skipped, possibly
             # template-inherited) Framing/Exports pages hold — `mode` is the
             # single source of truth `Campaign.validate()` checks against.
