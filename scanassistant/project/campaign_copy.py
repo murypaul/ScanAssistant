@@ -37,7 +37,7 @@ GROUPS: dict[str, tuple[str, ...]] = {
         "positive_overrides.json",
         "book.json",
     ),
-    "raw": ("RAW",),
+    "raw": ("RAW", "UNNAMED"),
     "rejected": ("REJECTED",),
     "backup": ("BACKUP",),
 }

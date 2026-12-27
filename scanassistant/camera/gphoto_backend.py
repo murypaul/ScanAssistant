@@ -389,7 +389,15 @@ class GphotoCameraBackend:
 
     def start_live_view(self) -> None:
         try:
-            self._update_setting("viewfinder", _set_value(1))
+            try:
+                self._update_setting("viewfinder", _set_value(1))
+            except gphoto2.GPhoto2Error as exc:
+                if not _is_busy(exc):
+                    raise
+                # The D750 also answers busy when live view is already open: closed
+                # and opened again. A camera really busy refuses the closing too.
+                self._update_setting("viewfinder", _set_value(0))
+                self._update_setting("viewfinder", _set_value(1))
         except gphoto2.GPhoto2Error as exc:
             _raise_for_gphoto_error(exc)
 
@@ -503,13 +511,18 @@ class GphotoCameraBackend:
         except gphoto2.GPhoto2Error as exc:
             _raise_for_gphoto_error(exc)
 
-    def discard_pending_events(self, left: list[str]) -> None:
+    def discard_pending_events(
+        self, left: list[str], *, keep_in: Path | None = None, kept: list[str] | None = None
+    ) -> None:
         """Empties the events already waiting on the camera. A RAW announced there was
-        not asked by the shot to come: its name is added to `left`, the file is neither
-        downloaded nor deleted."""
+        not asked by the shot to come: it is saved in `keep_in` (its name added to
+        `kept`), or else stays on the card, its name added to `left`. Never deleted
+        from the card."""
         camera = self._require_camera()
         deadline = time.monotonic() + _STALE_MAX_S
         busy_until = time.monotonic() + _STALE_BUSY_MAX_S
+        waiting: list[tuple[str, str]] = []  # (folder, name) still to be saved apart
+        emptied = False
         try:
             with self._command("empty event queue"):
                 for _ in range(_STALE_MAX_EVENTS):
@@ -524,17 +537,48 @@ class GphotoCameraBackend:
                         continue
                     busy_until = time.monotonic() + _STALE_BUSY_MAX_S
                     if event_type == gphoto2.GP_EVENT_TIMEOUT:
-                        return
+                        emptied = True
+                        break
                     if event_type == gphoto2.GP_EVENT_FILE_ADDED:
                         if Path(event_data.name).suffix.lower() in _NON_RAW_SUFFIXES:
                             get_logger().info("camera file %s left on the card", event_data.name)
-                        else:
+                        elif keep_in is None:
                             left.append(event_data.name)
+                        else:
+                            waiting.append((event_data.folder, event_data.name))
                     if time.monotonic() >= deadline:
                         break
-            get_logger().warning("camera events still waiting: the queue was not emptied")
+            if not emptied:
+                get_logger().warning("camera events still waiting: the queue was not emptied")
         except gphoto2.GPhoto2Error as exc:
             _raise_for_gphoto_error(exc)
+        finally:
+            if keep_in is not None:
+                self._save_apart(camera, waiting, keep_in, left, [] if kept is None else kept)
+
+    def _save_apart(
+        self,
+        camera: gphoto2.Camera,
+        waiting: list[tuple[str, str]],
+        folder: Path,
+        left: list[str],
+        kept: list[str],
+    ) -> None:
+        """Downloads photos nobody asked for into `folder`, under their camera names.
+        Never raises: a file that cannot be saved stays on the card."""
+        for camera_folder, name in waiting:
+            try:
+                camera_file = self._fetch(
+                    camera, camera_folder, name, time.monotonic() + _DOWNLOAD_WAIT_TIMEOUT_S
+                )
+                folder.mkdir(parents=True, exist_ok=True)
+                path = _free_path(folder / name)
+                _save_whole(camera_file, path)
+            except Exception:
+                get_logger().warning("camera file %s not saved apart", name, exc_info=True)
+                left.append(name)
+            else:
+                kept.append(path.name)
 
     def skipped_files(self) -> list[str]:
         return list(self._skipped)

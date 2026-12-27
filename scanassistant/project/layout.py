@@ -61,6 +61,12 @@ class CampaignPaths:
         return self.root / "ASSEMBLY"
 
     @property
+    def unnamed_dir(self) -> Path:
+        """Photos found waiting on the camera, not asked by any shot: kept under
+        their camera names. Created when first needed."""
+        return self.root / "UNNAMED"
+
+    @property
     def rejected_dir(self) -> Path:
         return self.root / "REJECTED"
 

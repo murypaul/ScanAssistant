@@ -59,6 +59,11 @@ def reset_campaign(
             fs.rename(entry, backup_subdir / entry.name)
             archived_count += 1
 
+    if fs.exists(paths.unnamed_dir):
+        # Moved as one folder: its camera names could meet those of `RAW/`.
+        archived_count += len(fs.list_dir(paths.unnamed_dir))
+        fs.rename(paths.unnamed_dir, backup_subdir / paths.unnamed_dir.name)
+
     deleted_count = 0
     for attr in _REGENERABLE_DIRS:
         directory: Path = getattr(paths, attr)

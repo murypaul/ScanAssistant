@@ -13,9 +13,10 @@ from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QPoint, QSignalBlocker, Qt, QUrl, Signal
+from PySide6.QtCore import QEvent, QObject, QPoint, QSignalBlocker, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
+    QAbstractSpinBox,
     QApplication,
     QCheckBox,
     QComboBox,
@@ -28,6 +29,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QSpinBox,
     QTabWidget,
     QVBoxLayout,
@@ -95,6 +97,18 @@ def restored_notices(restored: Restored) -> list[str]:
     return notices
 
 
+def _scrollable(page: QWidget) -> QScrollArea:
+    """`page` in a frameless scroll area: a tab taller than the screen scrolls, and
+    the tabs and the buttons under them stay in sight."""
+    area = QScrollArea()
+    area.setFrameShape(QScrollArea.Shape.NoFrame)
+    area.setWidgetResizable(True)
+    area.setWidget(page)
+    area.viewport().setAutoFillBackground(False)
+    page.setAutoFillBackground(False)  # `setWidget` turns it on
+    return area
+
+
 class ProjectScreen(QWidget):
     cursor_change_requested = Signal(str)  # « Set cursor here »
     redo_requested = Signal(str)  # « Redo this image » on a `done` row
@@ -137,19 +151,32 @@ class ProjectScreen(QWidget):
         layout.addWidget(self._tabs)
         layout.addWidget(self.start_capture_button)
 
-        self._tabs.addTab(self._build_summary_tab(), t("project.tab_summary"))
-        self._tabs.addTab(self._build_folders_tab(), t("project.tab_folders"))
-        self._tabs.addTab(self._build_capture_tab(), t("project.tab_capture"))
-        framing_tab, exports_tab = self._build_framing_tab(), self._build_exports_tab()
+        self._tabs.addTab(_scrollable(self._build_summary_tab()), t("project.tab_summary"))
+        self._tabs.addTab(_scrollable(self._build_folders_tab()), t("project.tab_folders"))
+        self._tabs.addTab(_scrollable(self._build_capture_tab()), t("project.tab_capture"))
+        framing_tab = _scrollable(self._build_framing_tab())
+        exports_tab = _scrollable(self._build_exports_tab())
         self._tabs.addTab(framing_tab, t("project.tab_framing"))
         self._tabs.addTab(exports_tab, t("project.tab_exports"))
-        self._tabs.addTab(self._build_metadata_tab(), t("project.tab_metadata"))
-        self._tabs.addTab(self._build_csv_tab(), t("project.tab_csv"))
-        queue_tab = self._build_export_queue_tab()
+        self._tabs.addTab(_scrollable(self._build_metadata_tab()), t("project.tab_metadata"))
+        self._csv_tab_widget = _scrollable(self._build_csv_tab())
+        self._tabs.addTab(self._csv_tab_widget, t("project.tab_csv"))
+        queue_tab = _scrollable(self._build_export_queue_tab())
         self._tabs.addTab(queue_tab, t("project.tab_export_queue"))
-        self._tabs.addTab(self._build_log_tab(), t("project.tab_log"))
+        self._log_tab_widget = _scrollable(self._build_log_tab())
+        self._tabs.addTab(self._log_tab_widget, t("project.tab_log"))
+        # The wheel scrolls the page and never changes a value passed over.
+        for field in [*self.findChildren(QAbstractSpinBox), *self.findChildren(QComboBox)]:
+            field.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            field.installEventFilter(self)
         # Without object for a book campaign, which keeps the RAW only.
         self._derivative_tabs = (framing_tab, exports_tab, queue_tab)
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if event.type() == QEvent.Type.Wheel and isinstance(watched, QAbstractSpinBox | QComboBox):
+            event.ignore()  # handed on to the scroll area
+            return True
+        return super().eventFilter(watched, event)
 
     # --- chargement ---------------------------------------------------------
 
@@ -1125,9 +1152,9 @@ class ProjectScreen(QWidget):
         layout.addWidget(self.csv_table_hint)
         layout.addLayout(toolbar)
         layout.addWidget(self.csv_table, 1)
-        self._csv_tab_widget = QWidget()
-        self._csv_tab_widget.setLayout(layout)
-        return self._csv_tab_widget
+        widget = QWidget()
+        widget.setLayout(layout)
+        return widget
 
     def _refresh_csv(self, *, filter_text: str = "", filter_status: str = "") -> None:
         if self.inventory is None:
@@ -1338,9 +1365,9 @@ class ProjectScreen(QWidget):
         layout = QVBoxLayout()
         layout.addLayout(toolbar)
         layout.addWidget(self.log_table, 1)
-        self._log_tab_widget = QWidget()
-        self._log_tab_widget.setLayout(layout)
-        return self._log_tab_widget
+        widget = QWidget()
+        widget.setLayout(layout)
+        return widget
 
     def _refresh_log(self, *_args: object) -> None:
         if self.paths is None:

@@ -202,6 +202,7 @@ class CameraController:
         on_live_view_stopped: Callable[[str], None] | None = None,
         on_file_renamed: Callable[[str, str], None] | None = None,
         on_files_left: Callable[[list[str], bool, str], None] | None = None,
+        on_files_set_aside: Callable[[list[str], list[str], str], None] | None = None,
         on_files_complete: Callable[[list[tuple[Path, int, float]]], None] | None = None,
         trace: CameraTrace | None = None,
     ) -> None:
@@ -244,6 +245,7 @@ class CameraController:
         self._on_error = on_error
         self._on_trigger_done = on_trigger_done
         self._on_files_left = on_files_left
+        self._on_files_set_aside = on_files_set_aside
         self._on_files_complete = on_files_complete
         # One token per queued trigger, handed back with what it downloaded.
         self._trigger_tokens: deque[object] = deque()
@@ -277,6 +279,7 @@ class CameraController:
         self._last_error_signature: tuple[str, tuple[tuple[str, object], ...]] | None = None
         self._download_folder_lock = threading.Lock()
         self._download_folder: Path | None = None
+        self._aside_folder: Path | None = None
         self._zoom_level_lock = threading.Lock()
         self._zoom_level_requested = 0
         self._zoom_level_pending = False
@@ -347,18 +350,44 @@ class CameraController:
         if asked or left or error:
             self._notify(self._on_files_left, left, asked, error)
 
+    def _set_aside_waiting(self) -> None:
+        """Before a shot: a photo already waiting on the camera was not asked by it
+        and must not take its name. `on_files_set_aside(saved, left, error)` follows
+        when there was one, or when the camera could not be asked. Never raises."""
+        with self._download_folder_lock:
+            aside = None if self._download_folder is None else self._aside_folder
+        discard = getattr(self._backend, "discard_pending_events", None)
+        if aside is None or discard is None:
+            return
+        saved: list[str] = []
+        left: list[str] = []
+        error = ""
+        try:
+            discard(left, keep_in=aside, kept=saved)
+        except Exception as exc:
+            error = f"{type(exc).__name__}: {exc}"
+            get_logger().warning("could not empty the camera event queue: %s", error)
+        if saved:
+            get_logger().warning("photo(s) saved in %s: %s", aside, ", ".join(saved))
+        if left:
+            get_logger().warning("left on the camera card: %s", ", ".join(left))
+        if saved or left or error:
+            self._notify(self._on_files_set_aside, saved, left, error)
+
     def set_live_view_fps(self, fps: int | None) -> None:
         with self._fps_lock:
             self._fps = fps
 
-    def set_download_folder(self, folder: Path | None) -> None:
+    def set_download_folder(self, folder: Path | None, *, aside: Path | None = None) -> None:
         """Where a captured file gets downloaded to, over the same PTP
         session, right after the shutter fires — normally the campaign's
         watched folder, set on capture start and cleared back to `None` on
         shutdown. `None` means "don't even try": `trigger_capture` still
-        fires the shutter, but nothing is downloaded."""
+        fires the shutter, but nothing is downloaded. `aside`: where a photo
+        that no shot asked for is saved, outside the watched folder."""
         with self._download_folder_lock:
             self._download_folder = folder
+            self._aside_folder = aside
 
     def is_connected(self) -> bool:
         """Best-effort snapshot — set only from the camera thread; a caller
@@ -839,6 +868,8 @@ class CameraController:
         self._release_later()
         if check_card:
             self._report_left(asked=False)
+        else:
+            self._set_aside_waiting()
         for delay in _TRIGGER_RETRY_DELAYS_S:
             try:
                 self._backend.trigger_capture()

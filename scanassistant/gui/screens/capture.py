@@ -122,6 +122,8 @@ _STATUS_MESSAGE_DURATION_MS = 5000
 _MIN_PUMP_INTERVAL_MS = 100
 # `session.pump()` raising unexpectedly — see `_handle_pump_crash`.
 _CODE_PUMP_FAILED = "E-09"
+_CODE_PHOTO_SET_ASIDE = "A-17"
+_LIST_SHOWN = 3  # file names spelled out in the banner
 _ROTATION_COMMIT_DELAY_MS = 2500
 _FRAME_COMMIT_DELAY_MS = 2500
 # `imaging.framing.detect_frame` (GrabCut) measured up
@@ -179,6 +181,13 @@ _LEVEL_LABELS = {
     # crop), not a possible output of `imaging.framing.classify()`.
     "manual": ("capture.confidence_manual", "ok"),
 }
+
+
+def _short_list(names: list[str]) -> str:
+    text = ", ".join(names[:_LIST_SHOWN])
+    if len(names) > _LIST_SHOWN:
+        text += t("book.and_more", count=len(names) - _LIST_SHOWN)
+    return text
 
 
 def _set_role(widget: QWidget, role: str) -> None:
@@ -368,6 +377,7 @@ class _CameraBridge(QObject):
     captureDownloaded = Signal(object)  # list[Path]
     filesComplete = Signal(object)  # list[tuple[Path, int, float]]
     fileRenamed = Signal(str, str)
+    filesSetAside = Signal(object, object, str)  # saved names, names left, error
     errorOccurred = Signal(object)  # CameraError
     liveViewRecovery = Signal(int, int, str)  # attempt, total, reason
     liveViewStopped = Signal(str)  # reason
@@ -731,6 +741,7 @@ class CaptureScreen(QWidget):
         bridge.captureDownloaded.connect(self._on_camera_capture_downloaded)
         bridge.filesComplete.connect(self._on_camera_files_complete)
         bridge.fileRenamed.connect(self._on_camera_file_renamed)
+        bridge.filesSetAside.connect(self._on_camera_files_set_aside)
         bridge.errorOccurred.connect(self._on_camera_error)
         bridge.liveViewRecovery.connect(self._on_camera_live_view_recovery)
         bridge.liveViewStopped.connect(self._on_camera_live_view_stopped)
@@ -749,6 +760,7 @@ class CaptureScreen(QWidget):
             on_file_renamed=bridge.fileRenamed.emit,
             on_trigger_done=self._on_camera_trigger_done,
             on_files_left=self._on_camera_files_left,
+            on_files_set_aside=bridge.filesSetAside.emit,
             trace=self._camera_trace,
         )
         self._camera_controller.set_live_view_fps(camera_config.live_view_fps)
@@ -858,7 +870,9 @@ class CaptureScreen(QWidget):
         # A banner left by the previous capture: what still holds is raised again.
         self._hide_critical_banner()
         if self._camera_controller is not None:
-            self._camera_controller.set_download_folder(Path(campaign.capture.watched_folder))
+            self._camera_controller.set_download_folder(
+                Path(campaign.capture.watched_folder), aside=paths.unnamed_dir
+            )
         export_runner = self._export_runner_override or build_export_runner(
             campaign=campaign,
             paths=paths,
@@ -2684,6 +2698,26 @@ class CaptureScreen(QWidget):
                 level="warn",
                 details={"camera_name": original, "saved_as": saved},
             )
+
+    def _on_camera_files_set_aside(self, saved: list[str], left: list[str], error: str) -> None:
+        """Photos taken before the shot, kept out of the naming: the names that
+        follow may no longer match what the operator counts on."""
+        if self.session is not None:
+            self.session.journal.log(
+                "FILE",
+                "camera_file_set_aside",
+                level="warn",
+                details={"saved": saved, "left_on_card": left, "error": error},
+            )
+        parts = []
+        if saved:
+            parts.append(t("capture.photo_set_aside", names=_short_list(saved)))
+        if left:
+            parts.append(t("capture.photo_left_on_card", names=_short_list(left)))
+        if error and not parts:
+            parts.append(t("capture.card_not_checked"))
+        parts.append(t("capture.check_last_names"))
+        self._show_warning_banner(_CODE_PHOTO_SET_ASIDE, {"message": " ".join(parts)})
 
     def _on_camera_files_complete(self, files: list[tuple[Path, int, float]]) -> None:
         """Files downloaded whole: taken at once, without the stabilization wait
