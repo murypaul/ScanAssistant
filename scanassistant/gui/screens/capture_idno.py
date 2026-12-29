@@ -118,6 +118,8 @@ class IdnoController(QObject):
         self._via = "click"  # "f2" once the field was focused by its shortcut
         self._first_key_at: float | None = None
         self._status_key: tuple[str, int, bool] | None = None
+        # Text the entry stands for, when a mode reads it differently from how it was typed.
+        self.canonical: Callable[[str], str] = lambda text: text
         self._build_header()
         self._build_restart()
 
@@ -415,7 +417,7 @@ class IdnoController(QObject):
         session = self._calls.session()
         if session is None or not self.by_idno:
             return
-        text = self.edit.text()
+        text = self.canonical(self.edit.text())
         started = self._first_key_at
         duration_ms = round((time.monotonic() - started) * 1000) if started is not None else None
         via = self._via

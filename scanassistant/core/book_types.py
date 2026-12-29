@@ -161,6 +161,11 @@ class BookSnapshot:
     reject: RejectTarget = RejectTarget()
     redo_name: str = ""  # photo rejetée qui est la prochaine à refaire
     can_set_first: bool = False  # cote sans photo : la page de départ se choisit
+    base: str = ""  # début des noms de fichiers, s'il diffère de la cote tapée
+
+    @property
+    def prefix(self) -> str:
+        return self.base or self.idno
 
 
 class BookActions(Protocol):

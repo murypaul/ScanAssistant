@@ -56,6 +56,7 @@ from scanassistant.core.events import (
     ImageRenamed,
     ImageStateChanged,
     SessionEvent,
+    Warning,
 )
 from scanassistant.gui.errors import format_warning
 from scanassistant.gui.screens.capture import CaptureScreen
@@ -73,7 +74,7 @@ from scanassistant.gui.widgets.book_views import (
     short_name,
     shown_view,
 )
-from scanassistant.i18n import display_key, t
+from scanassistant.i18n import Message, display_key, localized, t
 from scanassistant.journal.techlog import get_logger
 from scanassistant.watcher.monitor import is_candidate_file
 
@@ -341,10 +342,11 @@ class BookCaptureScreen(CaptureScreen):
         self.panel.note_closed.connect(self.setFocus)
         self.panel.reject_requested.connect(self.reject_current_image)
         self.panel.skipped.connect(self._on_skipped)
-        # Connected after the controller of the field: a refused cote stays being typed.
-        self.idno_edit.returnPressed.connect(
-            lambda: self._safely("cote", self._keep_refused_cote)
-        )
+        # A cote already begun is taken as first written; the controller of the field
+        # reads it through this, then the slot below runs.
+        self._cote_note: Message | None = None
+        self.idno.canonical = self._canonical_cote
+        self.idno_edit.returnPressed.connect(lambda: self._safely("cote", self._after_cote))
 
     def _build_layout(self, palette: Palette) -> None:
         """Header, panel, console: the image area and the banners move into the panel."""
@@ -452,6 +454,9 @@ class BookCaptureScreen(CaptureScreen):
         self._name_cote_field()
         if self._camera_controller is None and not self._camera_unavailable:
             self._notices.append(t("book.camera_off", stop=self.key_of("stop_capture")))
+        book = session.book.actions
+        if book is not None and book.snapshot().redo_name:  # left to retake last time
+            self._notices.append(self._redo_note())
         carried = self._carried.pop(session.paths.root, [])
         if carried:
             self._drops += [(name, "stopped") for name in carried]
@@ -713,6 +718,9 @@ class BookCaptureScreen(CaptureScreen):
     def _handle_event(self, event: object) -> None:
         if isinstance(event, ImageStateChanged) and event.new == "COMPLETED":
             return  # a book makes no export: nothing to say about them
+        if isinstance(event, Warning) and event.code == "E-28" and "reason" in event.details:
+            details = {**event.details, "message": self._cote_refusal(event.details)}
+            event = Warning(code=event.code, details=details)
         super()._handle_event(event)
         self._safely("event", self._handle_book_event, event)
 
@@ -759,7 +767,7 @@ class BookCaptureScreen(CaptureScreen):
             if self._last_saved == event.name:
                 self._last_saved = None
             self._shown_key = None
-            self._notices.append(self._rejected_note(event.name))
+            self._notices.append(self._redo_note())
         elif isinstance(event, IdnoChanged):
             self._last_saved = None
             self._shown_key = None
@@ -804,20 +812,20 @@ class BookCaptureScreen(CaptureScreen):
         note.text = text
         return note
 
-    def _rejected_note(self, name: str) -> _Note:
-        """Said as long as the rejected photo is the next one to take."""
+    def _redo_note(self) -> _Note:
+        """Said as long as a rejected photo is the next one to take."""
 
         def text(snapshot: BookSnapshot | None) -> str | None:
-            if snapshot is None or snapshot.redo_name != name:
+            if snapshot is None or not snapshot.redo_name:
                 return None
             return t(
                 "book.rejected_note",
-                name=short_name(name, snapshot.idno),
+                name=short_name(snapshot.redo_name, snapshot.prefix),
                 key=self.key_of("trigger_capture"),
                 back=self.key_of("book_resume", BOOK),
             )
 
-        return _Note(("rejected", name), text)
+        return _Note(("rejected",), text)
 
     def _banner_is_mine(self) -> bool:
         return (
@@ -827,9 +835,20 @@ class BookCaptureScreen(CaptureScreen):
         )
 
     def _show_warning_banner(self, code: str, details: dict[str, object]) -> None:
+        if code == "E-28" and "message" in details:  # said in full, on as many lines
+            wrapped = textwrap.fill(str(details["message"]), _BANNER_WIDTH_CHARS)
+            details = {**details, "message": wrapped}
         if code not in (_CODE, _CODE_REFUSED) and self._batch:
             self._other_warning = format_warning(code, details)
         super()._show_warning_banner(code, details)
+
+    def _cote_refusal(self, details: dict[str, object]) -> str:
+        """The refusal of a cote, in the words of this mode and in full."""
+        reason = details["reason"]
+        text = localized(reason)
+        if not (isinstance(reason, Message) and reason.key.startswith("msg.book.cote_")):
+            text = t("book.cote_refused", cote=details.get("idno", ""), reason=text)
+        return text
 
     def _tell(self, lines: list[str | _Note]) -> None:
         """Adds to what the banner of this screen already says, while it is shown."""
@@ -871,10 +890,25 @@ class BookCaptureScreen(CaptureScreen):
         if self.session is not None and not self.session.paused:
             self._hide_refusal()
 
-    def _keep_refused_cote(self) -> None:
+    def _canonical_cote(self, typed: str) -> str:
+        self._cote_note = None
+        session = self.session
+        if session is None or session.book is None:
+            return typed
+        check = session.book.canonical_cote(typed)
+        if check is None:
+            return typed
+        self._cote_note = check.note
+        return check.cote
+
+    def _after_cote(self) -> None:
+        """A refused cote stays being typed; what was made of an accepted one is said."""
+        note, self._cote_note = self._cote_note, None
         if self.idno.refused:
             self.idno_edit.setFocus()
             self.idno_edit.selectAll()
+        elif note is not None and self.session is not None and self.session.book is not None:
+            self._tell([localized(note)])
 
     def _on_camera_connected(self) -> None:
         super()._on_camera_connected()
@@ -979,10 +1013,10 @@ class BookCaptureScreen(CaptureScreen):
         caption = ""
         image = None
         if receiving is not None:  # never the previous photo under this name
-            caption = t("book.inset_receiving", name=short_name(receiving, snapshot.idno))
+            caption = t("book.inset_receiving", name=short_name(receiving, snapshot.prefix))
         elif name is not None:
             key = "book.inset_chosen" if chosen else "book.inset_last"
-            caption = t(key, name=short_name(name, snapshot.idno))
+            caption = t(key, name=short_name(name, snapshot.prefix))
             image = self._images.image(name)
         self.inset.set_content(image, caption)
 
@@ -993,6 +1027,10 @@ class BookCaptureScreen(CaptureScreen):
             if ready and self._loaded_preview_for == name and self._shown_key != ("current", name):
                 self._shown_key = ("current", name)
                 self._display_current_preview()
+            elif not ready and self._shown_another(name):
+                # Never left on another photo, rejected since or no longer looked at.
+                self._shown_key = ("pending", name)
+                self.preview_area.show_processing(name)
             return
         if name is not None:
             image = self._large.image(name)
@@ -1070,6 +1108,10 @@ class BookCaptureScreen(CaptureScreen):
         else:
             self._set_status(t("book.no_live", key=self.key_of("toggle_live_view")))
         self._safely("center", self._update_center)
+
+    def _shown_another(self, name: str) -> bool:
+        key = self._shown_key
+        return key is not None and key[0] in ("large", "loading", "unreadable") and key[1] != name
 
     def _sync_live_view(self, photo: str | None) -> None:
         """Live view large between shots unless the operator prefers the photo."""
@@ -1157,8 +1199,9 @@ class BookCaptureScreen(CaptureScreen):
     # --- keys ---------------------------------------------------------------------
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
-        if self.panel.field_focused():  # typing the reason of an alert
-            QWidget.keyPressEvent(self, event)
+        if self.panel.field_focused():  # typing an alert reason or the first page
+            if not self.take_idno_key(event):  # a barcode reading starts with that key
+                QWidget.keyPressEvent(self, event)
             return
         typing = (
             self._suppress_next_capture_key
@@ -1221,12 +1264,12 @@ class BookCaptureScreen(CaptureScreen):
                 keys["subject"] = item_label(target.item)
                 keys["count"] = target.count
             if target is not None and target.name:
-                keys["name"] = short_name(target.name, snapshot.idno)
+                keys["name"] = short_name(target.name, snapshot.prefix)
             return self._refuse_reject(why, t(f"book.{why}", **keys))
         try:
             events = session.book.reject(target.ref)
         except NotRejected as exc:
-            name = short_name(target.name, snapshot.idno)
+            name = short_name(target.name, snapshot.prefix)
             message = t("book.reject_failed", name=name, error=str(exc))
             self._dispatch(session.book.events())
             return self._show_banner(message, _CODE_REFUSED)

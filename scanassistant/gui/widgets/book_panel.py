@@ -278,7 +278,7 @@ class BookPanel(QWidget):
         if isinstance(ref, ViewRef) and self._snapshot is not None:
             view = find_view(self._snapshot, ref)
             name = (
-                short_name(view.name, self._snapshot.idno)
+                short_name(view.name, self._snapshot.prefix)
                 if view is not None
                 else item_label(ref.item)
             )

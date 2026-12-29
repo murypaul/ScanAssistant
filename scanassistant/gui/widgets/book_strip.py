@@ -121,6 +121,7 @@ class BookStrip(QWidget):
         self._snapshot: BookSnapshot | None = None
         self._ratio: float | None = None
         self._next_rect: QRect | None = None
+        self._next_margin = 0  # hauteur de son ouverture
         self._shown_once = False
         self._side_key = key_side
 
@@ -233,11 +234,7 @@ class BookStrip(QWidget):
         for value, button in self.filter_buttons.items():
             button.set_state(text=texts[value], armed=value == snapshot.filter)
 
-        # La colonne suit la prochaine photo seulement si elle la montrait déjà : un
-        # opérateur parti regarder ailleurs n'est pas ramené.
-        following = self._next_rect is not None and self.canvas.visible_area().intersects(
-            self._next_rect
-        )
+        following = self._shows_next()
         anchor = self.canvas.anchor()
         self._relayout()
         changed_view = previous is None or (
@@ -249,11 +246,7 @@ class BookStrip(QWidget):
             self.reveal_next()
             return
         self.canvas.restore(anchor)
-        moved = (previous.next_item, previous.next_view) != (
-            snapshot.next_item,
-            snapshot.next_view,
-        )
-        if moved and following:
+        if following:  # la disposition a pu la repousser sans que le nom change
             self.reveal_next()
 
     def set_keys(self, key_side: str, key_shoot: str) -> None:
@@ -296,10 +289,19 @@ class BookStrip(QWidget):
         self._close_first_page()
         self.shoot_requested.emit()
 
+    def _shows_next(self) -> bool:
+        """La colonne suit la prochaine photo seulement si elle la montrait déjà : un
+        opérateur parti regarder ailleurs n'est pas ramené."""
+        rect = self._next_rect
+        return rect is not None and self.canvas.visible_area().intersects(rect)
+
     def reveal_next(self) -> None:
-        """Ramène la prochaine photo à l'écran."""
-        if self._next_rect is not None:
-            self.canvas.reveal(self._next_rect.adjusted(0, -4, 0, 4))
+        """Ramène la prochaine photo à l'écran, entière, avec une ouverture de marge."""
+        rect = self._next_rect
+        if rect is not None:
+            room = (self.canvas.viewport().height() - rect.height()) // 2
+            margin = max(0, min(self._next_margin, room))
+            self.canvas.reveal(rect.adjusted(0, -margin, 0, margin))
 
     def showEvent(self, event: QShowEvent) -> None:
         super().showEvent(event)
@@ -326,6 +328,7 @@ class BookStrip(QWidget):
         metrics = caption_metrics(self)
         cards: list[Card] = []
         y = 2
+        self._next_margin = 0
         ghost = snapshot.next_item if snapshot.next_item.is_piece else None
         for opening in snapshot.openings:
             height = 0
@@ -337,6 +340,8 @@ class BookStrip(QWidget):
                     cards, column, QRect(x, y, column_width, 0), ratio, metrics, ghost
                 )
                 height = max(height, bottom - y)
+            if any(card.next and card.rect.top() >= y for card in cards):
+                self._next_margin = height
             y += height + 6
             y = self._lay_doubles(cards, opening.left, opening.right, y, width, metrics)
             y += 4
@@ -370,7 +375,7 @@ class BookStrip(QWidget):
             for view in column.page.views:
                 if not view.double:
                     continue
-                name = short_name(view.name, snapshot.idno)
+                name = short_name(view.name, snapshot.prefix)
                 caption = t("book.double_caption", name=name)
                 height = tile_height(metrics, width - 2 * _MARGIN, 0.5, caption)
                 cards.append(
@@ -391,17 +396,18 @@ class BookStrip(QWidget):
         return y
 
     def _on_resized(self) -> None:
+        following = self._shows_next()
         anchor = self.canvas.anchor()
         self._relayout()
         self.canvas.restore(anchor)
+        if following:
+            self.reveal_next()
 
     def _on_image_ready(self, _name: str) -> None:
         # La forme des cases suit celle des vues, connue à la première vignette lue.
         if self._images.ratio != self._ratio and self._snapshot is not None:
             anchor = self.canvas.anchor()
-            following = self._next_rect is not None and self.canvas.visible_area().intersects(
-                self._next_rect
-            )
+            following = self._shows_next()
             self._relayout()
             self.canvas.restore(anchor)
             if following:

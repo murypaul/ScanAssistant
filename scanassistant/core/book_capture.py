@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 from scanassistant.core import book_reject
 from scanassistant.core.book import Book, Books
+from scanassistant.core.book_cotes import CoteCheck, check_cote, used_cotes
 from scanassistant.core.book_names import build_name, parse_name
 from scanassistant.core.book_types import BookActions, Item, Shot, ViewRef
 from scanassistant.core.events import (
@@ -31,9 +32,9 @@ from scanassistant.core.events import (
     ImageRenamed,
     SessionEvent,
 )
-from scanassistant.core.naming.errors import NameValidationError
-from scanassistant.core.naming.series import name_base
-from scanassistant.core.naming.validation import NameRules, check_name
+from scanassistant.core.naming.errors import NamingError
+from scanassistant.core.naming.series import name_base, normalize_idno
+from scanassistant.i18n import msg
 from scanassistant.journal.techlog import get_logger
 from scanassistant.project.book_store import BookReport, BookStore
 from scanassistant.project.campaign import IDNO_COLUMN, KIND_COLUMN
@@ -207,15 +208,43 @@ class BookCapture:
         return [s for s in bound if s is not None] + self._unbound()
 
     def check_idno(self, idno: str) -> None:
-        """`NamingError` si la cote ne donne pas des noms valables jusqu'au plus long."""
-        campaign = self.session.campaign
-        digits = campaign.book.digits
-        top = 10**digits - 1
-        cote = name_base(idno, campaign.naming.build_transforms())
-        name = build_name(cote, top, 99, top, digits)
-        problems = check_name(name, NameRules(max_name_length=self.session._max_name_length))
-        if problems:
-            raise NameValidationError(name, problems)
+        """`NamingError` si la cote ne donne pas des noms valables jusqu'au plus long,
+        ou si ses noms se mêleraient à ceux d'un autre registre."""
+        check = self._check_cote(idno)
+        if check.cote != idno:  # même registre tapé autrement, à ne jamais séparer
+            raise NamingError(msg("msg.book.cote_same_name", other=check.cote), code="cote")
+
+    def canonical_cote(self, typed: str) -> CoteCheck | None:
+        """Cote à adopter pour le texte tapé, avec ce qu'il faut en dire.
+
+        None : rien à changer ici ; un refus sera dit à la saisie.
+        """
+        idno = normalize_idno(typed)
+        if not idno:
+            return None
+        try:
+            return self._check_cote(idno)
+        except NamingError:
+            return None
+        except Exception as exc:
+            self._report("book_cote", exc, key=idno)
+            return None
+
+    def _check_cote(self, idno: str) -> CoteCheck:
+        session = self.session
+        campaign = session.campaign
+        try:
+            records = self._load().records()
+        except Exception as exc:  # `book.json` refusé : l'inventaire suffit à comparer
+            self._report("book_cotes", exc, key="load")
+            records = []
+        return check_cote(
+            idno,
+            used_cotes(session.inventory.rows, records),
+            campaign.naming.build_transforms(),
+            digits=campaign.book.digits,
+            max_name_length=session._max_name_length,
+        )
 
     def next_name(self) -> str | None:
         book = self.actions
@@ -231,6 +260,7 @@ class BookCapture:
     def tick(self, now: float) -> list[SessionEvent]:
         self._recover_once()
         try:
+            self._outbox.extend(book_reject.finish_interrupted(self))
             self._finish_interrupted()
             self._finish_rename()
             self._drop_vanished(now)

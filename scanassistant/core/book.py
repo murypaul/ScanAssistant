@@ -279,8 +279,12 @@ class Book:
 
     def _touched(self) -> None:
         """Geste de l'opérateur : la photo à refaire perd sa priorité, le message s'efface."""
-        self._revision += 1
         self.record.redo.clear()
+        self._looked()
+
+    def _looked(self) -> None:
+        """L'opérateur regarde seulement : la photo à refaire reste la prochaine."""
+        self._revision += 1
         self._jump = self._added = None
         self._changed()
 
@@ -647,9 +651,9 @@ class Book:
         key = (slot.page, slot.piece, slot.number)
         if self._ensure(item).view(slot.number) is not None:
             return
+        self._names.free(slot.name)  # la ligne d'inventaire le tient encore
         if any((s.page, s.piece, s.number) == key for s in self.record.redo):
             return
-        self._names.free(slot.name)  # la ligne d'inventaire le tient encore
         self._offer(item, slot.number, slot.name, slot.double)
 
     def _offer(self, item: Item, number: int, name: str, double: bool) -> None:
@@ -714,9 +718,7 @@ class Book:
             (p.page, p.piece, p.number) == (item.page, item.piece, number)
             for p in self.record.pending
         )
-        return RejectTarget(
-            ViewRef(item, number), view.name, "pending" if waiting else "", item, 1
-        )
+        return RejectTarget(ViewRef(item, number), view.name, "pending" if waiting else "", item, 1)
 
     def view_at(self, ref: ViewRef) -> ViewRecord | None:
         record = self._find(ref.item)
@@ -909,6 +911,8 @@ class Book:
         """Choisit un sujet (de nouveau : le libère), ou l'une de ses vues."""
         if item is not None and (item.page < 1 or item.piece < 0):
             return
+        chosen = self._find(item)
+        new_target = item is not None and (chosen is None or not chosen.views)
         if self._open is not None:
             if item != self._open or view is None:
                 return
@@ -931,9 +935,15 @@ class Book:
                     # Choisir une page vide d'une pièce reliée l'ouvre.
                     self.record.open_piece = _pair(item)
                     self._selected = self._gesture = None
+                    new_target = True
                 else:
                     self._view = None
-        self._touched()
+        # Choisir une place vide la désigne pour la prochaine photo ; regarder une
+        # photo ne fait pas oublier celle qui est à refaire.
+        if new_target:
+            self._touched()
+        else:
+            self._looked()
 
     def step_view(self, step: int) -> None:
         record = self._find(self._open or self._selected)
@@ -952,7 +962,8 @@ class Book:
         if self._view is None and self._selected is None and self._gesture is None:
             if self.record.redo:
                 self._skip_redo()
-            self._added = None
+            elif self._added is not None:  # « Pièce plus tard » de nouveau en ajoutera une
+                self._looked()
             return
         if self._view is not None:
             record = self._find(self._selected)
@@ -962,7 +973,7 @@ class Book:
                 self._selected = None
         else:
             self._selected = self._gesture = None
-        self._touched()
+        self._looked()
 
     # --- image figée ---------------------------------------------------------------
 
@@ -1059,6 +1070,7 @@ class Book:
             open_side = Side(open_record.side)
         return BookSnapshot(
             idno=self.idno,
+            base=self.base,
             side=Side(record.side),
             openings=openings,
             next_name=next_name,
@@ -1086,7 +1098,7 @@ class Book:
             can_keep_open=self._can_keep_open(),
             can_later=self._can_later(),
             can_alert=subject is not None,
-            can_resume=not quiet or bool(record.redo),
+            can_resume=not quiet or bool(record.redo) or self._added is not None,
             later_page=later_page,
             later_cancels=later_page is not None
             and later_page in self._pages

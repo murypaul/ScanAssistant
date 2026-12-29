@@ -371,7 +371,7 @@ class GesturePanel(QWidget):
         )
         skipped = skip_name(snapshot)
         self.buttons["resume"].set_state(
-            text=t("book.skip", name=short_name(skipped, snapshot.idno))
+            text=t("book.skip", name=short_name(skipped, snapshot.prefix))
             if skipped
             else t("book.resume"),
             enabled=snapshot.can_resume,
@@ -379,7 +379,7 @@ class GesturePanel(QWidget):
         target = snapshot.reject
         named = target.ref is not None and not target.reason
         self.buttons["reject"].set_state(
-            text=t("book.reject_name", name=short_name(target.name, snapshot.idno))
+            text=t("book.reject_name", name=short_name(target.name, snapshot.prefix))
             if named
             else t("book.reject"),
             enabled=named or target.reason == "choose",
