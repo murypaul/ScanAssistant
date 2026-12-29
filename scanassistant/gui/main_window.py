@@ -258,6 +258,7 @@ class MainWindow(QMainWindow):
         )
         for screen in self._capture_screens:
             screen.stopped.connect(self._on_capture_stopped)
+            screen.card_notice.connect(self._on_card_notice)
             screen.queue_changed.connect(self._refresh_export_queue_panel)
             screen.queue_changed.connect(self._refresh_history_panel)
         self.capture_screen = self._full_capture_screen
@@ -901,14 +902,9 @@ class MainWindow(QMainWindow):
     def _open_project(self, root: Path) -> None:
         # The campaign already open: nothing to reload, and above all no capture to stop.
         if self._is_open_campaign(root):
-            if self.capture_screen.session is not None:
-                return
-            if (
-                self._offline_session is not None
-                or self.positive_review_screen.has_pending_workers()
-            ):
+            if self.capture_screen.session is None:
                 self._show_project()
-                return
+            return
         # Opening another campaign releases the lock of this one.
         if reason := self._refusal(Request.OPEN_PROJECT):
             QMessageBox.warning(self, t("home.open_failed_title"), reason)
@@ -1616,6 +1612,9 @@ class MainWindow(QMainWindow):
         )
         self.project_screen.show_capture_notice("\n".join(n for n in notices if n))
         self._show_project()
+
+    def _on_card_notice(self, message: str) -> None:
+        self.project_screen.add_capture_notice(message)
 
     # --- full screen -------------------------------------------------------
 

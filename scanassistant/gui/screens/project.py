@@ -1334,6 +1334,12 @@ class ProjectScreen(QWidget):
         if text or self._notice_source == "capture":
             self._show_action_notice(text, "capture")
 
+    def add_capture_notice(self, text: str) -> None:
+        """Heard after the stop: added to what leaving capture already said."""
+        if self._notice_source == "capture":
+            text = f"{self.action_notice_label.text()}\n{text}"
+        self._show_action_notice(text, "capture")
+
     def _show_action_notice(self, text: str, source: str = "") -> None:
         self._notice_source = source if text else ""
         self.action_notice_label.setText(text)

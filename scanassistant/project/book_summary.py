@@ -70,7 +70,11 @@ def read_book_summary(
     try:
         wanted = {e.lower() if e.startswith(".") else f".{e.lower()}" for e in extensions}
         raw = (
-            sorted(p.stem for p in raw_dir.iterdir() if p.suffix.lower() in wanted)
+            sorted(
+                p.stem
+                for p in raw_dir.iterdir()
+                if p.suffix.lower() in wanted and not p.name.startswith(".")
+            )
             if raw_dir.is_dir()
             else []
         )

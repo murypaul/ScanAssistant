@@ -521,6 +521,42 @@ _STRINGS: dict[str, str] = {
         "Appareil non piloté : {stop}, puis Fichier > Préférences > Appareil. "
         "Ou déclenchez au boîtier."
     ),
+    "book.fix_insert": "Page oubliée avant {page}",
+    "book.fix_close": "Refermer le vide {page}",
+    "book.fix_cote": "Corriger la cote",
+    "book.fix_confirm": "Renommer",
+    "book.fix_cancel": "Annuler",
+    "book.fix_cote_placeholder": "La bonne cote",
+    "book.fix_cote_hint": "Tapez la bonne cote, puis Entrée.",
+    "book.fix_pages": "{first} à {last} ({photos}) deviennent {new_first} à {new_last}.",
+    "book.fix_one_page": "{first} ({photos}) devient {new_first}.",
+    "book.fix_names": (
+        "{idno} devient {new_idno} : {photos} à renommer ({new_first} à {new_last})."
+    ),
+    "book.fix_no_names": "{idno} devient {new_idno} : aucune photo à renommer.",
+    "book.fix_done": "Renommé : {photos}.",
+    "book.fix_done_missing": "Renommé, mais introuvable dans RAW : {names}.",
+    "book.fix_undone": "Rien n'a changé, les noms sont remis ({error}).",
+    "book.fix_stuck": (
+        "Renommage inachevé ({error}). Pas de photo avant la fin ; nouvel essai tout seul."
+    ),
+    "book.shot_renaming": "Renommage inachevé : pas encore de photo, nouvel essai tout seul.",
+    "book.fix_refused_receiving": "Photo en réception : attendez, puis cliquez de nouveau.",
+    "book.fix_refused_suspended": "Traitement en pause ou suspendu : reprenez d'abord.",
+    "book.fix_refused_inventory": "inventory.csv n'est pas enregistré : réglez cela d'abord.",
+    "book.fix_refused_unfinished": "Un autre renommage n'est pas fini : réessayez bientôt.",
+    "book.fix_refused_taken": "Refusé : « {name} » existe déjà.",
+    "book.fix_refused_missing": "Refusé : « {name} » n'est pas dans RAW.",
+    "book.fix_refused_unreadable": "Refusé : « {name} » illisible.",
+    "book.fix_refused_limit": "Refusé : les pages dépasseraient {top}.",
+    "book.fix_refused_not_empty": "Refusé : la page {page} n'est pas vide.",
+    "book.fix_refused_open_piece": "Revenez d'abord aux pages.",
+    "book.fix_refused_nothing": "Rien à renuméroter ici.",
+    "book.fix_refused_changed": "Les pages ont changé : relisez la phrase.",
+    "book.fix_refused_same_cote": "C'est déjà la cote.",
+    "book.fix_refused_cote_taken": "Refusé : « {cote} » est un autre registre de la campagne.",
+    "book.fix_refused_no_book": "Aucun registre ouvert.",
+    "book.fix_refused_plan_unwritten": "Refusé, rien n'a changé : dossier de campagne non inscriptible.",
     "book.shot_paused": "En pause : {pause} pour reprendre, puis {key}.",
     "book.camera_off": (
         "Appareil non piloté : {stop}, puis Fichier > Préférences > Appareil, cocher "
@@ -542,6 +578,7 @@ _STRINGS: dict[str, str] = {
     "book.reject_none": "Aucune photo à rejeter : cliquez la page, puis {key}.",
     "book.reject_failed": "{name} non rejetée, fichier intact : {error}",
     "book.remove_piece": "Retirer la pièce {piece}",
+    "book.cote_refused": "Cote « {cote} » refusée : {reason}",
     "book.first_page": "Première page",
     "book.alert_resume_hint": "{key} : reprendre la prise",
     "book.inset_receiving": "Réception : {name}",
@@ -647,31 +684,34 @@ _STRINGS: dict[str, str] = {
     "capture.status_white_balance_error": "RAW illisible : balance des blancs non réglée",
     "capture.camera_release_status": "Appareil libéré du gestionnaire de fichiers, reconnexion…",
     "capture.campaign_folder_lost": (
-        "Écriture impossible dans {folder}. Rebrancher le disque ou rétablir l'écriture ; "
+        "Écriture impossible dans {folder}. Rebranchez le disque ou rétablissez l'écriture ; "
         "la prise reprend seule."
     ),
     "capture.watched_folder_lost": (
-        "Dossier surveillé inaccessible : {folder}. Le rebrancher ; la prise reprend seule."
+        "Dossier surveillé inaccessible : {folder}. Rebranchez-le ; la prise reprend seule."
     ),
     "capture.folder_unwritable": (
-        "Écriture impossible dans {folder}. Rétablir l'écriture ou libérer de la place ; "
-        "gardé en attendant."
+        "Écriture impossible dans {folder}. Rétablissez l'écriture ou libérez de la place ; "
+        "gardé en mémoire en attendant."
     ),
     "capture.stopped_unsaved": (
-        "{folder} non écrit : vérifier les dernières photos à la réouverture."
+        "{folder} non écrit : vérifiez les dernières photos à la réouverture."
     ),
     "capture.suspended_no_shot": (
-        "Pas de PDV : traitement suspendu. Régler le bandeau rouge, puis {key}."
+        "Pas de photo : traitement suspendu. Réglez le bandeau rouge, puis {key}."
     ),
     "capture.processing_resumed": "Prise reprise.",
     "project.open_unwritable": (
-        "Écriture impossible dans {folder}. Rebrancher le disque ou rétablir l'écriture, "
-        "puis rouvrir.\n{error}"
+        "Écriture impossible dans {folder}. Rebranchez le disque ou rétablissez l'écriture, "
+        "puis rouvrez.\n{error}"
     ),
     "capture.resume_processing": "Reprendre le traitement",
     "capture.photo_set_aside": "Photo antérieure rangée dans UNNAMED, sans nom : {names}.",
     "capture.photo_left_on_card": "Photo antérieure restée sur la carte : {names}.",
     "capture.card_not_checked": "Photos antérieures sur la carte non vérifiées.",
+    "capture.left_on_card_at_stop": (
+        "Photo restée sur la carte, non enregistrée : {names}. Copiez-la depuis la carte."
+    ),
     "capture.check_last_names": "Vérifiez les derniers noms.",
     "capture.overwrite_inventory": "Écraser le CSV avec l'état actuel",
     "capture.recovery_report_title": "Reprise après interruption",
@@ -888,7 +928,7 @@ _STRINGS: dict[str, str] = {
     "error.E-01_warning": "Espace disque faible : {free_gb:.1f} Go libres.",
     "error.E-01_critical": (
         "Espace disque insuffisant ({free_gb:.1f} Go). "
-        "Traitement suspendu : libérez de la place, puis reprenez."
+        "Traitement suspendu : libérez de la place, il reprend seul."
     ),
     "error.E-02": "Dossier de la campagne inaccessible. Vérifiez le support, puis reprenez.",
     "error.E-03": (
@@ -1098,7 +1138,9 @@ _STRINGS: dict[str, str] = {
     "project.book_missing": "Photos notées mais absentes de RAW/ : {names}",
     "project.book_ignored": "Fichiers de RAW/ hors de tout registre : {names}",
     "project.book_lost": "{count} annotation(s) illisible(s).",
-    "project.book_rebuilt": "Fichier des registres absent ou abîmé : lu depuis les photos, sans notes.",
+    "project.book_rebuilt": (
+        "Fichier des registres absent ou abîmé : lu depuis les photos, sans notes."
+    ),
     "project.book_backup": "Fichier des registres lu depuis sa copie de secours.",
     "project.book_newer": "Registres écrits par une version plus récente : mettez à jour.",
     "project.book_unreadable": "Résumé illisible, voir LOGS/debug.log. La prise reste possible.",
@@ -1351,11 +1393,13 @@ _STRINGS: dict[str, str] = {
     "msg.value.simple_no_exports": "tous les exports doivent être désactivés en mode 'simple'",
     "msg.book.idno_required": "une campagne Livre est nommée par la cote : {value!r}",
     "msg.book.no_exports": "tous les exports doivent être désactivés en mode 'book'",
+    "msg.campaign.exists": "Une campagne existe déjà dans {folder}. Choisissez un autre nom.",
     "msg.book.cote_resumed": "Cote déjà commencée sous « {cote} » : même registre.",
     "msg.book.cote_close": "Cote « {cote} » proche de « {other} » : sans risque, noms distincts.",
     "msg.book.cote_same_name": (
         "Cote refusée : même nom de fichier que « {other} ». Tapez une cote différente."
     ),
+    "msg.book.renaming": "Renommage inachevé : gardez la cote pour l'instant.",
     "msg.book.cote_mixed": (
         "Cote refusée : ses noms se mêleraient à ceux de « {other} ». Ajoutez « bis », par exemple."
     ),

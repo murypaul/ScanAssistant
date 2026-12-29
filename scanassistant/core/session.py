@@ -514,9 +514,14 @@ class CaptureSession:
 
     @property
     def unwritable_folder(self) -> str | None:
-        """Folder whose files could not be written and are kept in memory, if any."""
+        """Folder to tell the operator about, on top of the critical banner."""
         if self._suspended_code in _FOLDER_CODES:
             return None  # the critical banner already says it
+        return self.unsaved_folder
+
+    @property
+    def unsaved_folder(self) -> str | None:
+        """Folder whose files could not be written and are kept in memory, if any."""
         if self._inventory_unsaved or self._state_unsaved:
             return str(self.paths.root)
         return str(self.paths.logs_dir) if self.journal.pending else None
@@ -547,6 +552,10 @@ class CaptureSession:
     def _handle_monitor_event(
         self, event: Detected | Stabilized | MonitorStabilizationTimedOut
     ) -> list[SessionEvent]:
+        # A folder that comes back is read again from scratch: the source of a copy
+        # already stored must not be stored a second time.
+        if self._is_stored_copy(event.path):
+            return []
         if isinstance(event, Detected):
             self.journal.log("CAPTURE", "detected", details={"size": event.size})
             detected: list[SessionEvent] = [ImageDetected(path=event.path, size=event.size)]
@@ -559,8 +568,12 @@ class CaptureSession:
             events: list[SessionEvent] = [
                 ImageStabilized(path=event.path, duration_s=event.duration_s)
             ]
-            if event.path in self._pending_ingest or str(event.path) in self.state.pause_queue:
-                return events  # seen again after its folder had gone missing
+            if (
+                event.path in self._pending_ingest
+                or str(event.path) in self.state.pause_queue
+                or (self._conflict is not None and event.path == self._conflict.path)
+            ):
+                return events  # already waiting: seen again after its folder had gone missing
             if self.paused or self._suspended_code is not None:
                 # Detections keep queuing up during a pause/suspension, using
                 # the same pause_queue either way; ingestion resumes identically.
@@ -582,6 +595,19 @@ class CaptureSession:
             StabilizationTimedOut(path=event.path),
             WarningEvent(code="E-03", details={"path": str(event.path)}),
         ]
+
+    def _is_stored_copy(self, path: Path) -> bool:
+        """A source left behind after its verified copy into `RAW/`."""
+        leftovers = {
+            (f.name, f.size, f.mtime) for f in self.state.ignored_files if f.reason == "leftover"
+        }
+        if not leftovers:
+            return False
+        try:
+            stat = self.fs.stat(path)
+        except OSError:
+            return False
+        return (path.name, stat.size, stat.mtime) in leftovers
 
     # --- ingestion ---------------------------------------------------------
 
@@ -623,7 +649,11 @@ class CaptureSession:
             name = self.inventory.current_name()
             assert name is not None  # guaranteed by is_exhausted() above
 
-            conflict_path = self._find_conflicting_path(name)
+            try:
+                conflict_path = self._find_conflicting_path(name)
+            except OSError as exc:
+                events.extend(self._ingest_failed(source_path, exc))
+                break
             if conflict_path is not None:
                 self._pending_ingest.popleft()
                 self._conflict = _PendingConflict(
@@ -3396,6 +3426,17 @@ class CaptureSession:
             return "E-01", {"free_gb": free_gb}
         return None
 
+    def check_folders(self) -> list[SessionEvent] | None:
+        """To show before an operator action that moves files: None when every folder
+        answers, else what is out of reach, and nothing should be moved."""
+        problem = self._storage_problem()
+        if problem is None or problem[0] not in _FOLDER_CODES:
+            return None
+        code, details = problem
+        return self._enter_critical(code, details=details) or [
+            CriticalError(code=code, details=details)
+        ]
+
     def _probe_accessible(self, folder: Path) -> bool:
         try:
             self.fs.touch_and_remove(folder / ".scanassistant_probe")
@@ -3474,6 +3515,7 @@ class CaptureSession:
         if self._csv_write_suspended:
             if changed or current_mtime is None:
                 self.state.unwritten_rows = self.inventory.unwritten_rows()
+                self._inventory_unsaved = False  # said by its own banner
                 return []  # writes stay suspended until resolved (reload / overwrite)
             # The list has since been read again from that file, or the file it
             # was read from is back.
@@ -3714,7 +3756,9 @@ class CaptureSession:
             events.extend(self.book.events())
         if before_drain is not None:
             before_drain()  # exports still held can be released, and waited for too
-        events.extend(self._drain_exports(wait=wait_for_exports))
+        # With a folder out of reach the tasks stay queued, rather than failing one by one.
+        if self._suspended_code not in _FOLDER_CODES:
+            events.extend(self._drain_exports(wait=wait_for_exports))
         self.state.mode = "preparation"
         self._persist_state()
         self.journal.flush()

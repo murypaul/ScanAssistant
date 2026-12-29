@@ -132,9 +132,7 @@ class IdentityPage(QWizardPage):
     def _on_mode_changed(self, _index: int = 0) -> None:
         self.mode_hint.setText(t(f"wizard.step1.hint_{self.mode_combo.currentData()}"))
         if hasattr(self, "_form"):
-            self._form.setRowVisible(
-                self.digits_combo, self.mode_combo.currentData() == MODE_BOOK
-            )
+            self._form.setRowVisible(self.digits_combo, self.mode_combo.currentData() == MODE_BOOK)
         self.mode_changed.emit()
 
     def isComplete(self) -> bool:

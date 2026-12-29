@@ -17,8 +17,8 @@ from typing import Any, NamedTuple
 from scanassistant.core.fs import FileSystem, RealFileSystem
 from scanassistant.core.naming import (
     CharTransform,
-    FileSafe,
     CounterConfig,
+    FileSafe,
     NamingContext,
     NamingError,
     NamingTemplate,
@@ -771,8 +771,13 @@ def create_campaign(
 
     `campaign.naming.csv_column` is set to the column the names were actually
     read from, which every later reload of the inventory looks for.
+
+    A folder that already holds a campaign is refused, never written over.
     """
     campaign.validate()
+    existing = CampaignPaths(Path(root))
+    if any(p.exists() for p in (existing.campaign_json, existing.inventory_csv)):
+        raise FileExistsError(msg("msg.campaign.exists", folder=str(root)))
     by_idno = campaign.naming.source == "idno"
     if by_idno != (csv_source is None):
         raise ValueError("csv_source is required for a CSV campaign and forbidden for an idno one")

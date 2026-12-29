@@ -394,6 +394,7 @@ class _CameraBridge(QObject):
     filesComplete = Signal(object)  # list[tuple[Path, int, float]]
     fileRenamed = Signal(str, str)
     filesSetAside = Signal(object, object, str)  # saved names, names left, error
+    cardChecked = Signal(object, str)  # names left on the card, error
     errorOccurred = Signal(object)  # CameraError
     liveViewRecovery = Signal(int, int, str)  # attempt, total, reason
     liveViewStopped = Signal(str)  # reason
@@ -401,6 +402,7 @@ class _CameraBridge(QObject):
 
 class CaptureScreen(QWidget):
     stopped = Signal()
+    card_notice = Signal(str)  # what the camera card holds, told after the stop
     queue_changed = Signal()
 
     def __init__(
@@ -531,6 +533,8 @@ class CaptureScreen(QWidget):
         self._camera_config = camera_config
         self._persist_camera_config = persist_camera_config
         self._camera_controller: CameraController | None = None
+        self._card_bridge: _CameraBridge | None = None
+        self._card_journal: Journal | None = None
         # Set when capture mode is left: the next one gets a new camera session.
         self._renew_camera_session = False
         self._camera_active = camera_active
@@ -779,6 +783,8 @@ class CaptureScreen(QWidget):
         bridge.filesComplete.connect(self._on_camera_files_complete)
         bridge.fileRenamed.connect(self._on_camera_file_renamed)
         bridge.filesSetAside.connect(self._on_camera_files_set_aside)
+        bridge.cardChecked.connect(self._on_card_checked)
+        self._card_bridge = bridge
         bridge.errorOccurred.connect(self._on_camera_error)
         bridge.liveViewRecovery.connect(self._on_camera_live_view_recovery)
         bridge.liveViewStopped.connect(self._on_camera_live_view_stopped)
@@ -846,8 +852,39 @@ class CaptureScreen(QWidget):
         the trigger."""
 
     def _on_camera_files_left(self, names: list[str], asked: bool, error: str) -> None:
-        """Photos left on the card, on the camera thread: for a screen that fixes
-        names at the trigger."""
+        """Photos left on the card, on the camera thread. `asked`: the card was asked,
+        here when capture stops."""
+        if asked:
+            with contextlib.suppress(RuntimeError):  # the screen is being destroyed
+                self._card_bridge.cardChecked.emit(names, error)
+
+    def _check_card_after_stop(self) -> None:
+        """A last photo that arrived too late is still on the card: asked for without
+        holding the stop, and told when the camera answers."""
+        controller = self._camera_controller
+        if controller is None or self.session.book is not None or not controller.is_connected():
+            return  # a book asks before stopping, to keep the answer with its pages
+        self._card_journal = self.session.journal
+        controller.check_card()
+
+    def _on_card_checked(self, names: list[str], error: str) -> None:
+        journal, self._card_journal = self._card_journal, None
+        if journal is None or not (names or error):
+            return
+        journal.log(
+            "FILE",
+            "camera_file_left_on_card",
+            level="warn",
+            details={"left_on_card": names, "error": error},
+        )
+        if names:
+            message = t("capture.left_on_card_at_stop", names=_short_list(names))
+        else:
+            message = t("capture.card_not_checked")
+        if self.session is None:
+            self.card_notice.emit(message)
+        else:  # capture started again meanwhile
+            self._show_warning_banner(_CODE_PHOTO_SET_ASIDE, {"message": message})
 
     def take_stop_notice(self) -> str:
         """What the last stop has to say once capture is left."""
@@ -1019,11 +1056,10 @@ class CaptureScreen(QWidget):
                 )
             )
             self._session_history_by_root[self.session.paths.root] = self.session.session_history()
-            folder = self.session.unwritable_folder
-            if folder is not None or self.session.exports_suspended:
-                self._storage_notice = (
-                    t("capture.stopped_unsaved", folder=folder) if folder is not None else ""
-                )
+            self._check_card_after_stop()
+            folder = self.session.unsaved_folder
+            if folder is not None:
+                self._storage_notice = t("capture.stopped_unsaved", folder=folder)
             if wait_for_exports:
                 self.session.shutdown_executors()  # releases the background thread(s), if any
             # else: abandoned deliberately (Quit without waiting) — the
@@ -1545,7 +1581,6 @@ class CaptureScreen(QWidget):
             else:
                 self._dispatch(session.resume_from_critical())
         except Exception:
-            self._critical_code = self._critical_code or ""
             self.critical_banner.setVisible(True)
             self._handle_pump_crash()
             return
@@ -2621,13 +2656,24 @@ class CaptureScreen(QWidget):
         self._refresh_banner()
         self._refresh_preview_state()
 
+    def _folder_out_of_reach(self) -> bool:
+        """True, and said, when an action that moves files cannot be carried out."""
+        events = self.session.check_folders()
+        if events is None:
+            return False
+        self._dispatch(events)
+        return True
+
     def reject_current_image(self) -> None:
-        if self.session is None:
+        if self.session is None or self._folder_out_of_reach():
             return
         self._flush_pending_edits()
         try:
             events = self.session.reject_current()
         except IllegalTransitionError:
+            return
+        except OSError:  # gone between the check and the move
+            self._handle_pump_crash()
             return
         except ValueError as exc:
             # Defense in depth (no unhandled system error during
@@ -3091,6 +3137,8 @@ class CaptureScreen(QWidget):
         new_name = self.rename_edit.text().strip()
         mode = self._rename_mode
         self._suppress_next_capture_key = True
+        if new_name and self._folder_out_of_reach():
+            return  # the typed name stays in its field
         self._close_rename()
         if not new_name:
             return
@@ -3120,6 +3168,9 @@ class CaptureScreen(QWidget):
             return
         except ValueError as exc:
             self._set_status(localized(exc))
+            return
+        except OSError:  # gone between the check and the move
+            self._handle_pump_crash()
             return
         self._refresh_banner()
         self._reload_renamed()
@@ -3272,6 +3323,8 @@ class CaptureScreen(QWidget):
     def _resolve_conflict(self, option: int, new_name: str | None = None) -> None:
         if self.session is None or self._pending_conflict is None:
             return
+        if self._folder_out_of_reach():
+            return  # the choice stays offered
         # Same reasoning as `finalize_current`/`reject_current_image`:
         # resolving the conflict can itself finalize whatever image is
         # still current (a new, till-now-conflicting file bumping it).

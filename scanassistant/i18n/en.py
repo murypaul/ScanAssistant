@@ -725,6 +725,40 @@ STRINGS: dict[str, str] = {
     "book.shot_no_camera": (
         "Camera not driven: {stop}, then File > Preferences > Camera. Or fire it from the camera."
     ),
+    "book.fix_insert": "Missed page before {page}",
+    "book.fix_close": "Close the gap at {page}",
+    "book.fix_cote": "Correct call number",
+    "book.fix_confirm": "Rename",
+    "book.fix_cancel": "Cancel",
+    "book.fix_cote_placeholder": "Right call number",
+    "book.fix_cote_hint": "Type the right call number, then Enter.",
+    "book.fix_pages": "{first} to {last} ({photos}) become {new_first} to {new_last}.",
+    "book.fix_one_page": "{first} ({photos}) becomes {new_first}.",
+    "book.fix_names": "{idno} becomes {new_idno}: {photos} renamed ({new_first} to {new_last}).",
+    "book.fix_no_names": "{idno} becomes {new_idno}: no photo to rename.",
+    "book.fix_done": "Renamed: {photos}.",
+    "book.fix_done_missing": "Renamed, but not found in RAW: {names}.",
+    "book.fix_undone": "Nothing changed, names put back ({error}).",
+    "book.fix_stuck": (
+        "Renaming unfinished ({error}). No photo until it is done; it is retried by itself."
+    ),
+    "book.shot_renaming": "Renaming unfinished: no photo yet, it is retried by itself.",
+    "book.fix_refused_receiving": "A photo is being received: wait, then click again.",
+    "book.fix_refused_suspended": "Processing is paused or suspended: resume first.",
+    "book.fix_refused_inventory": "inventory.csv is not saved: solve that first.",
+    "book.fix_refused_unfinished": "Another renaming is not finished: try again shortly.",
+    "book.fix_refused_taken": "Refused: “{name}” already exists.",
+    "book.fix_refused_missing": "Refused: “{name}” is not in RAW.",
+    "book.fix_refused_unreadable": "Refused: cannot read “{name}”.",
+    "book.fix_refused_limit": "Refused: pages would go beyond {top}.",
+    "book.fix_refused_not_empty": "Refused: page {page} is not empty.",
+    "book.fix_refused_open_piece": "Go back to pages first.",
+    "book.fix_refused_nothing": "Nothing to renumber here.",
+    "book.fix_refused_changed": "The pages have changed: check the sentence again.",
+    "book.fix_refused_same_cote": "This is already the call number.",
+    "book.fix_refused_cote_taken": "Refused: “{cote}” is another book of this campaign.",
+    "book.fix_refused_no_book": "No book open.",
+    "book.fix_refused_plan_unwritten": "Refused, nothing changed: campaign folder not writable.",
     "book.shot_paused": "Paused: {pause} to resume, then {key}.",
     "book.camera_off": (
         "Camera not driven: {stop}, then File > Preferences > Camera, tick “Enable tethered "
@@ -746,6 +780,7 @@ STRINGS: dict[str, str] = {
     "book.reject_none": "No photo to reject: click its page, then {key}.",
     "book.reject_failed": "{name} not rejected, file untouched: {error}",
     "book.remove_piece": "Remove insert {piece}",
+    "book.cote_refused": "Call number “{cote}” refused: {reason}",
     "book.first_page": "First page",
     "book.alert_resume_hint": "{key}: back to capture",
     "book.inset_receiving": "Receiving: {name}",
@@ -849,7 +884,7 @@ STRINGS: dict[str, str] = {
         "Watched folder unreachable: {folder}. Reconnect it; capture resumes by itself."
     ),
     "capture.folder_unwritable": (
-        "Cannot write to {folder}. Restore write access or free space; kept until then."
+        "Cannot write to {folder}. Restore write access or free space; held in memory."
     ),
     "capture.stopped_unsaved": "{folder} not written: check the last photos when reopening.",
     "capture.suspended_no_shot": "No photo: processing suspended. Fix the red banner, then {key}.",
@@ -862,6 +897,9 @@ STRINGS: dict[str, str] = {
     "capture.photo_set_aside": "Earlier photo saved in UNNAMED, without a name: {names}.",
     "capture.photo_left_on_card": "Earlier photo left on the camera card: {names}.",
     "capture.card_not_checked": "Camera card not checked for earlier photos.",
+    "capture.left_on_card_at_stop": (
+        "Photo left on the camera card, not stored: {names}. Copy it from the card."
+    ),
     "capture.check_last_names": "Check the last names.",
     "capture.overwrite_inventory": "Overwrite CSV with current state",
     "capture.recovery_report_title": "Recovery after interruption",
@@ -1087,7 +1125,7 @@ STRINGS: dict[str, str] = {
     "error.E-01_warning": "Low disk space: {free_gb:.1f} GB free.",
     "error.E-01_critical": (
         "Insufficient disk space ({free_gb:.1f} GB). "
-        "Processing suspended — free up space, then resume."
+        "Processing suspended: free up space, it resumes by itself."
     ),
     "error.E-02": "The campaign folder is unreachable. Check the storage, then resume.",
     "error.E-03": (
@@ -1554,11 +1592,13 @@ STRINGS: dict[str, str] = {
     "msg.value.simple_no_exports": "every export kind must be disabled when mode is 'simple'",
     "msg.book.idno_required": "a book campaign is named from the call number: {value!r}",
     "msg.book.no_exports": "every export kind must be disabled when mode is 'book'",
+    "msg.campaign.exists": "A campaign already exists in {folder}. Choose another name.",
     "msg.book.cote_resumed": "Call number already started as “{cote}”: same book.",
     "msg.book.cote_close": "“{cote}” looks like “{other}”: safe, their photo names differ.",
     "msg.book.cote_same_name": (
         "Call number refused: same file name as “{other}”. Type a different one."
     ),
+    "msg.book.renaming": "Renaming unfinished: keep the call number for now.",
     "msg.book.cote_mixed": (
         "Call number refused: its names would mix with “{other}”. Add “bis”, for example."
     ),
