@@ -30,6 +30,9 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import QSizePolicy, QVBoxLayout, QWidget
 
 from scanassistant.camera.backend import LiveViewFrame
+from scanassistant.core import book_rename
+from scanassistant.core.book import Book
+from scanassistant.core.book_capture import BookCapture
 from scanassistant.core.book_reject import NotRejected
 from scanassistant.core.book_types import (
     BookActions,
@@ -49,6 +52,7 @@ from scanassistant.core.events import (
     BookLoaded,
     BookNameTaken,
     BookRenameFailed,
+    BookRenumbered,
     BookShotDropped,
     BookShotSaved,
     IdnoChanged,
@@ -61,10 +65,12 @@ from scanassistant.core.events import (
 from scanassistant.gui.errors import format_warning
 from scanassistant.gui.screens.capture import CaptureScreen
 from scanassistant.gui.shortcuts import BOOK, CAPTURE, matches
+from scanassistant.gui.widgets.book_fixes import FixBar
 from scanassistant.gui.widgets.book_gestures import BookKeys
 from scanassistant.gui.widgets.book_panel import BookPanel
 from scanassistant.gui.widgets.book_views import (
     BookImages,
+    KeyButton,
     Palette,
     find_item,
     find_view,
@@ -333,6 +339,7 @@ class BookCaptureScreen(CaptureScreen):
             parent=self,
         )
         self._build_layout(palette)
+        self._build_fixes(palette)
 
         self.panel.acted.connect(self._on_acted)
         self.panel.failed.connect(self._on_panel_failed)
@@ -397,6 +404,140 @@ class BookCaptureScreen(CaptureScreen):
         for widget in (self.next_label, self.queue_label, self.progress_label):
             widget.setVisible(False)
         console.setContentsMargins(9, 2, 9, 2)
+
+    # --- correcting names ----------------------------------------------------------
+
+    def _build_fixes(self, palette: Palette) -> None:
+        """Rare actions, by click only: a band under the image, and one button by the
+        call number."""
+        self._asked: book_rename.Summary | None = None  # what the sentence on screen says
+        self._asked_on: tuple[object, ...] = ()
+        self.fixes = FixBar(palette)
+        self.panel.add_below_center(self.fixes)
+        self.cote_fix_button = KeyButton(palette, t("book.fix_cote"))
+        self.stage_header_widget.layout().addWidget(self.cote_fix_button)
+        self.cote_fix_button.clicked.connect(lambda: self._safely("fix", self._ask_cote))
+        self.fixes.insert_requested.connect(lambda page: self._safely("fix", self._ask, page, 2))
+        self.fixes.close_requested.connect(lambda page: self._safely("fix", self._ask, page, -2))
+        self.fixes.cote_typed.connect(lambda cote: self._safely("fix", self._cote_typed, cote))
+        self.fixes.confirmed.connect(lambda: self._safely("fix", self._confirm_fix))
+        self.fixes.cancelled.connect(lambda: self._safely("fix", self._cancel_fix))
+
+    def _fix_context(self) -> tuple[object, ...]:
+        """A question is dropped as soon as the book or the chosen page changes."""
+        snapshot = self.panel.snapshot
+        if snapshot is None:
+            return ()
+        return snapshot.idno, snapshot.selected, snapshot.gesture, snapshot.photo_count
+
+    def _update_fixes(self) -> None:
+        session = self.session
+        snapshot = self.panel.snapshot
+        if session is None or session.book is None or snapshot is None:
+            return
+        if self.fixes.asking and self._fix_context() != self._asked_on:
+            self._dismiss_fix()
+        book = session.book.actions
+        self.cote_fix_button.setVisible(book is not None)
+        page = 0
+        if snapshot.selected is not None:
+            page = snapshot.selected.page
+        elif snapshot.redo_name and isinstance(book, Book) and book.record.redo:
+            page = book.record.redo[0].page  # just rejected: its gap may be closed
+        offer = book_rename.offers(book, page) if isinstance(book, Book) and page else None
+        insert = page if offer is not None and offer.insert else 0
+        close = page if offer is not None and offer.close else 0
+        self.fixes.set_offers(insert, close)
+
+    def _ask(self, page: int, step: int) -> None:
+        summary = self._preview(lambda capture: capture.preview_shift(page, step))
+        if summary is None:
+            return
+        self._asked, self._asked_on = summary, self._fix_context()
+        self.fixes.ask(_fix_sentence(summary))
+
+    def _ask_cote(self) -> None:
+        if self.session is None or self.session.book is None:
+            return
+        self._asked, self._asked_on = None, self._fix_context()
+        self.fixes.ask(t("book.fix_cote_hint"), cote=True)
+
+    def _cote_typed(self, cote: str) -> None:
+        try:
+            summary = self.session.book.preview_cote(cote)
+        except book_rename.Refused as refused:
+            self._asked = None
+            self.fixes.answer(_fix_refusal(refused), confirm=False)
+            return
+        self._asked = summary
+        self.fixes.answer(_fix_sentence(summary), confirm=True)
+
+    def _preview(
+        self, ask: Callable[[BookCapture], book_rename.Summary]
+    ) -> book_rename.Summary | None:
+        session = self.session
+        if session is None or session.book is None:
+            return None
+        try:
+            return ask(session.book)
+        except book_rename.Refused as refused:
+            self._refuse_fix(refused)
+            return None
+
+    def _refuse_fix(self, refused: book_rename.Refused) -> None:
+        self._dismiss_fix()
+        self.session.journal.log(
+            "NAMING", "book_renumber_refused", level="warn", details={"reason": refused.reason}
+        )
+        self._show_banner(_fix_refusal(refused), _CODE_REFUSED)
+
+    def _confirm_fix(self) -> None:
+        summary = self._asked
+        session = self.session
+        if summary is None or session is None or session.book is None:
+            return
+        self._dismiss_fix()
+        try:
+            events = session.book.renumber(summary)
+        except book_rename.Refused as refused:
+            self._refuse_fix(refused)
+            return
+        self._hide_refusal()
+        self._dispatch(events)
+        self.setFocus()
+
+    def _cancel_fix(self) -> None:
+        self._dismiss_fix()
+        self.setFocus()
+
+    def _dismiss_fix(self) -> None:
+        typing = self.fixes.cote_edit.hasFocus()
+        self._asked = None
+        self.fixes.dismiss()
+        if typing:
+            self.setFocus()
+
+    def _on_renumbered(self, event: BookRenumbered) -> None:
+        """Names now stand for other photos: nothing read under a name is kept."""
+        self._images.clear()
+        self._large.clear()
+        self._view_name = self._photo_name = self._last_saved = None
+        self._shown_key = None
+        self.inset.set_content(None, "")
+        self._loaded_preview_for = None
+        self._current_preview_pixels = None
+        self._refresh_preview_state()
+        if self.session is not None and not self.idno.field_focused():
+            self.idno_edit.setText(self.session.state.current_idno)
+            self.idno.refresh_status(force=True)
+        if event.status == "undone":
+            self._notices.append(t("book.fix_undone", error=event.error))
+        elif event.status == "stuck":
+            self._notices.append(t("book.fix_stuck", error=event.error))
+        elif event.error:
+            self._notices.append(t("book.fix_done_missing", names=event.error))
+        else:
+            self._set_status(t("book.fix_done", photos=_photos(event.photos)))
 
     # --- keys and texts ----------------------------------------------------------
 
@@ -567,6 +708,7 @@ class BookCaptureScreen(CaptureScreen):
         self.inset.set_content(None, "")
         self.inset.hide()
         self.panel.note.dismiss()
+        self._dismiss_fix()
         self._told.clear()
         self._told_text = ""
         if self._last_warning is not None and self._last_warning[0] in (_CODE, _CODE_REFUSED):
@@ -583,6 +725,7 @@ class BookCaptureScreen(CaptureScreen):
         if session is None or session.book is None:
             return
         self.panel.commit_fields()  # a first page typed and not validated yet
+        self._dismiss_fix()  # a photo changes what the sentence on screen announced
         refusal = self._shot_refusal()
         if refusal is None:
             shot = session.book.request_shot()
@@ -613,6 +756,8 @@ class BookCaptureScreen(CaptureScreen):
         if session.paused:
             return "paused"
         idno = session.state.current_idno
+        if session.book.renaming:
+            return "renaming"
         if self.idno.refused:
             return "bad_cote"
         if self.idno.field_focused() and self.idno_edit.text().strip() != idno:
@@ -755,6 +900,8 @@ class BookCaptureScreen(CaptureScreen):
             self._notices.append(t("book.left_on_card", names=_shown_names(list(event.names))))
         elif isinstance(event, BookLoaded):
             self._notices.extend(_load_notices(event))
+        elif isinstance(event, BookRenumbered):
+            self._on_renumbered(event)
         elif isinstance(event, ImageRenamed):
             self._images.rename(event.old, event.new)
             self._large.rename(event.old, event.new)
@@ -944,6 +1091,7 @@ class BookCaptureScreen(CaptureScreen):
     def _refresh_book(self) -> None:
         self.panel.refresh()
         self._update_center()
+        self._update_fixes()
 
     def _on_skipped(self, name: str) -> None:
         idno = self.panel.snapshot.idno if self.panel.snapshot is not None else ""
@@ -957,6 +1105,7 @@ class BookCaptureScreen(CaptureScreen):
         if session is not None and session.book is not None:
             self._dispatch(session.book.events())
         self._safely("center", self._update_center)
+        self._safely("fixes", self._update_fixes)
 
     def _on_view_changed(self, name: object) -> None:
         self._view_name = name if isinstance(name, str) else None
@@ -1319,6 +1468,24 @@ class BookCaptureScreen(CaptureScreen):
 
     def request_series_reset(self, *_args: object) -> None:
         pass
+
+
+def _photos(count: int) -> str:
+    return t("book.photos_one") if count == 1 else t("book.photos", count=count)
+
+
+def _fix_sentence(summary: book_rename.Summary) -> str:
+    values = vars(summary) | {"photos": _photos(summary.photos)}
+    if summary.kind == book_rename.COTE:
+        return t("book.fix_names" if summary.photos else "book.fix_no_names", **values)
+    one = summary.first == summary.last
+    return t("book.fix_one_page" if one else "book.fix_pages", **values)
+
+
+def _fix_refusal(refused: book_rename.Refused) -> str:
+    if refused.reason == "cote":
+        return localized(refused.details["text"].args[0])
+    return t(f"book.fix_refused_{refused.reason}", **refused.details)
 
 
 def _load_notices(event: BookLoaded) -> list[str]:

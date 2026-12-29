@@ -71,6 +71,8 @@ def perform_crash_recovery(session: CaptureSession) -> RecoveryReport:
 
     Never raises: see `RecoveryReport.failed_steps`.
     """
+    if session.book is not None:  # first: every name below must be the final one
+        session.book.resume_renaming()
     failed: list[str] = []
     orphaned = _attempt(
         session, failed, "temp_files", lambda: _clean_orphaned_temp_files(session), []

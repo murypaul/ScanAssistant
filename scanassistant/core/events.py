@@ -228,6 +228,19 @@ class BookFilesLeft:
 
 
 @dataclass(frozen=True)
+class BookRenumbered:
+    """`book` mode: photos renamed together. `status`: "done", "undone" (nothing
+    changed, `error` says why) or "stuck" (unfinished, retried; no photo meanwhile)."""
+
+    status: str
+    kind: str  # "insert" | "close" | "cote"
+    page: int
+    idno: str
+    error: str = ""
+    photos: int = 0
+
+
+@dataclass(frozen=True)
 class BookLoaded:
     """`book` mode: `book.json` was rebuilt or repaired from RAW/."""
 
@@ -263,5 +276,6 @@ SessionEvent = (
     | BookExtraFiles
     | BookFilesLeft
     | BookLoaded
+    | BookRenumbered
     | SeriesResetDone
 )

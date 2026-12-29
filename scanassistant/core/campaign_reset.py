@@ -77,7 +77,8 @@ def reset_campaign(
         # inventory, a copy of the former one going to the backup with `book.json`.
         if fs.exists(paths.inventory_csv):
             fs.copy_verified(paths.inventory_csv, backup_subdir / paths.inventory_csv.name)
-        for path in (book_json, paths.root / "book.json.bak"):
+        unfinished = paths.root / "book_renaming.json"  # renommage resté en route
+        for path in (book_json, paths.root / "book.json.bak", unfinished):
             if fs.exists(path):
                 fs.rename(path, backup_subdir / path.name)
         inventory.rows.clear()

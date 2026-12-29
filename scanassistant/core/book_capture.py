@@ -15,7 +15,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from scanassistant.core import book_reject
+from scanassistant.core import book_reject, book_rename
 from scanassistant.core.book import Book, Books
 from scanassistant.core.book_cotes import CoteCheck, check_cote, used_cotes
 from scanassistant.core.book_names import build_name, parse_name
@@ -124,7 +124,7 @@ class BookCapture:
     def actions(self) -> BookActions | None:
         """Gestes et image de la cote en cours ; None sans cote ou si `book.json` est refusé."""
         idno = self.session.state.current_idno
-        if not idno:
+        if not idno or self.renaming:  # noms à moitié changés : rien à lire
             return None
         try:
             return self._load().open(idno)
@@ -139,7 +139,7 @@ class BookCapture:
         """
         self._recover_once()
         idno = self.session.state.current_idno
-        if not idno:
+        if not idno or self.renaming:
             return None
         try:
             shot = self._book(idno).request_shot()
@@ -153,6 +153,47 @@ class BookCapture:
         self._journal("book_shot_requested", shot, {"idno": shot.idno})
         self._persist()
         return shot
+
+    @property
+    def renaming(self) -> bool:
+        """Vrai tant qu'un renommage de lot n'est pas fini : aucune photo n'est rangée."""
+        return book_rename.pending(self)
+
+    def resume_renaming(self) -> None:
+        """Avant toute reprise : finit ou annule un renommage de lot resté en route."""
+        try:
+            self._outbox.extend(book_rename.resume(self))
+        except Exception as exc:
+            self._report("book_renumber", exc, key="resume")
+
+    def forget_loaded(self) -> None:
+        """Les noms ont changé sous les cotes : elles seront relues."""
+        self._books, self.report = None, None
+        self._renames = []
+        self._present.clear()
+        self._missing.clear()
+
+    def preview_shift(self, page: int, step: int) -> book_rename.Summary:
+        """Ce qui changerait ; `book_rename.Refused` si c'est impossible."""
+        self._recover_once()
+        return book_rename.plan_shift(self, page, step)[0]
+
+    def preview_cote(self, cote: str) -> book_rename.Summary:
+        self._recover_once()
+        return book_rename.plan_cote(self, cote)[0]
+
+    def renumber(self, shown: book_rename.Summary) -> list[SessionEvent]:
+        """Fait ce que `shown` annonçait ; `Refused` si ce n'est plus exact."""
+        self._recover_once()
+        if shown.kind == book_rename.COTE:
+            summary, plan = book_rename.plan_cote(self, shown.new_idno)
+        else:
+            step = 2 if shown.kind == book_rename.INSERT else -2
+            summary, plan = book_rename.plan_shift(self, shown.page, step)
+        if summary != shown:
+            raise book_rename.Refused("changed")
+        events = book_rename.apply(self, plan)
+        return events + self.events()
 
     def cancel_shot(self, shot: Shot) -> None:
         """La demande n'a pas été envoyée au boîtier : sa place redevient libre."""
@@ -210,6 +251,8 @@ class BookCapture:
     def check_idno(self, idno: str) -> None:
         """`NamingError` si la cote ne donne pas des noms valables jusqu'au plus long,
         ou si ses noms se mêleraient à ceux d'un autre registre."""
+        if self.renaming:
+            raise NamingError(msg("msg.book.renaming"), code="cote")
         check = self._check_cote(idno)
         if check.cote != idno:  # même registre tapé autrement, à ne jamais séparer
             raise NamingError(msg("msg.book.cote_same_name", other=check.cote), code="cote")
@@ -259,6 +302,10 @@ class BookCapture:
 
     def tick(self, now: float) -> list[SessionEvent]:
         self._recover_once()
+        if self.renaming:
+            self.resume_renaming()
+            if self.renaming:
+                return self.events()
         try:
             self._outbox.extend(book_reject.finish_interrupted(self))
             self._finish_interrupted()
@@ -299,6 +346,8 @@ class BookCapture:
     def bind(self, path: Path, mark: dict[str, Any]) -> None:
         """Fichier détecté : il prend la plus ancienne demande, sinon une nouvelle."""
         self._recover_once()
+        if self.renaming:
+            return  # le fichier prendra une demande une fois les noms en place
         try:
             if not self.session.fs.exists(path):
                 return  # chemin périmé : il ne doit prendre la demande de personne
@@ -332,6 +381,8 @@ class BookCapture:
 
         session = self.session
         state = session.state
+        if self.renaming:
+            return self.events(), True  # le fichier reste dans le dossier surveillé
         self._finish_rename()
         shot = _unpack(mark.get("shot"))
         if not session.fs.exists(source):  # file de pause rejouée, ou fichier retiré
@@ -385,6 +436,8 @@ class BookCapture:
         `book_reject.NotRejected` : rien n'a bougé.
         """
         self._recover_once()
+        if self.renaming:
+            raise book_reject.NotRejected("renaming unfinished")
         events = book_reject.reject(self, self.session.state.current_idno, ref)
         return events + self.events()
 
@@ -772,6 +825,10 @@ class BookCapture:
         """
         session = self.session
         state = session.state
+        self.resume_renaming()
+        if self.renaming:
+            self._recovered = False  # le reste attend que les noms soient en place
+            return
         self._outbox.extend(book_reject.finish_interrupted(self))
         self._finish_interrupted()
         self._finish_rename()

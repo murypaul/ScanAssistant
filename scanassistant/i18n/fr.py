@@ -556,7 +556,9 @@ _STRINGS: dict[str, str] = {
     "book.fix_refused_same_cote": "C'est déjà la cote.",
     "book.fix_refused_cote_taken": "Refusé : « {cote} » est un autre registre de la campagne.",
     "book.fix_refused_no_book": "Aucun registre ouvert.",
-    "book.fix_refused_plan_unwritten": "Refusé, rien n'a changé : dossier de campagne non inscriptible.",
+    "book.fix_refused_plan_unwritten": (
+        "Refusé, rien n'a changé : dossier de campagne non inscriptible."
+    ),
     "book.shot_paused": "En pause : {pause} pour reprendre, puis {key}.",
     "book.camera_off": (
         "Appareil non piloté : {stop}, puis Fichier > Préférences > Appareil, cocher "
