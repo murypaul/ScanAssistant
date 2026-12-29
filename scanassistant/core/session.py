@@ -155,6 +155,9 @@ from scanassistant.watcher.monitor import Detected, FolderMonitor, Stabilized, i
 from scanassistant.watcher.monitor import StabilizationTimedOut as MonitorStabilizationTimedOut
 
 _AUTOSURVEILLANCE_INTERVAL_S = 10.0  # folder accessibility + free disk space check interval
+_SUSPENDED_CHECK_INTERVAL_S = 2.0
+# Suspensions for a folder out of reach: nothing is read from or written to it.
+_FOLDER_CODES = ("E-02", "E-07")
 _EXPORT_QUEUE_WARN_THRESHOLD = 20  # queue size that triggers "the processing queue is growing"
 _PUMP_TIME_BUDGET_S = 0.08  # never block the UI thread for more than ~100 ms
 SERIES_RESET_CONFIRM_TIMEOUT_S = 30.0  # a restart request not confirmed by then expires
@@ -363,6 +366,9 @@ class CaptureSession:
         # state the operator never confirmed.
         self._correction_auto_paused = False
         self._suspended_code: str | None = None
+        # A write that failed is tried again at each pump, from what is in memory.
+        self._state_unsaved = False
+        self._inventory_unsaved = False
         self._disk_warned = False
         self._queue_growth_warned = False
         self._last_autosurveillance_check: float | None = None
@@ -472,10 +478,13 @@ class CaptureSession:
         """
         events: list[SessionEvent] = []
         deadline = self._new_deadline()
-        events.extend(self._check_autosurveillance(now))
+        events.extend(self._check_autosurveillance(now, before_finalize_current))
         monitor_events = self.monitor.tick(now)
         if self.book is not None:
-            events.extend(self.book.tick(now))
+            # With a folder out of reach no pending photo may be given up: its file
+            # has had no way to arrive.
+            unreachable = self._suspended_code in _FOLDER_CODES
+            events.extend(self.book.events() if unreachable else self.book.tick(now))
             monitor_events = self.book.ordered(monitor_events)
         for monitor_event in monitor_events:
             events.extend(self._handle_monitor_event(monitor_event))
@@ -487,7 +496,30 @@ class CaptureSession:
         if self._suspended_code is None and (len(self.export_queue) or self._assembly.busy):
             events.extend(self._drain_exports(deadline))
         events.extend(self._check_queue_growth())
+        events.extend(self._write_what_is_waiting())
         return events
+
+    def _write_what_is_waiting(self) -> list[SessionEvent]:
+        """Tries again the writes that failed, once the folders answer."""
+        if self._suspended_code in _FOLDER_CODES:
+            return []
+        events: list[SessionEvent] = []
+        if self._inventory_unsaved:
+            events = self._save_inventory()
+        if self._state_unsaved:
+            self._persist_state()
+        if self.journal.pending:
+            self.journal.flush()
+        return events
+
+    @property
+    def unwritable_folder(self) -> str | None:
+        """Folder whose files could not be written and are kept in memory, if any."""
+        if self._suspended_code in _FOLDER_CODES:
+            return None  # the critical banner already says it
+        if self._inventory_unsaved or self._state_unsaved:
+            return str(self.paths.root)
+        return str(self.paths.logs_dir) if self.journal.pending else None
 
     def _new_deadline(self) -> float:
         """Real-clock deadline bounding a `pump()` call.
@@ -527,6 +559,8 @@ class CaptureSession:
             events: list[SessionEvent] = [
                 ImageStabilized(path=event.path, duration_s=event.duration_s)
             ]
+            if event.path in self._pending_ingest or str(event.path) in self.state.pause_queue:
+                return events  # seen again after its folder had gone missing
             if self.paused or self._suspended_code is not None:
                 # Detections keep queuing up during a pause/suspension, using
                 # the same pause_queue either way; ingestion resumes identically.
@@ -605,19 +639,34 @@ class CaptureSession:
                 events.append(NameConflictDetected(name=name, existing_path=str(conflict_path)))
                 break
 
-            events.extend(
-                self._ingest_one(
-                    source_path,
-                    name,
-                    csv_row=name,
-                    deadline=deadline,
-                    before_finalize_current=before_finalize_current,
+            try:
+                events.extend(
+                    self._ingest_one(
+                        source_path,
+                        name,
+                        csv_row=name,
+                        deadline=deadline,
+                        before_finalize_current=before_finalize_current,
+                    )
                 )
-            )
+            except OSError as exc:
+                events.extend(self._ingest_failed(source_path, exc))
+                break
             self._pending_ingest.popleft()
             processed += 1
 
         return events
+
+    def _ingest_failed(self, source_path: Path, exc: OSError) -> list[SessionEvent]:
+        """A file that could not be stored stays at the head of the queue while it exists."""
+        problem = self._storage_problem()
+        if problem is not None:
+            return self._enter_critical(problem[0], details=problem[1])
+        file = source_path.name
+        failure = self._internal_failure("ingest", exc, key=file, file=file)
+        if not self.fs.exists(source_path):  # moved before the failure: nothing left to retry
+            self._pending_ingest.popleft()
+        return failure
 
     def _ingest_one(
         self,
@@ -2892,6 +2941,8 @@ class CaptureSession:
             self._waiting_notified = {m for m in self._waiting_notified if m[0] != file}
             return events, False
         except Exception as exc:
+            if isinstance(exc, OSError) and (problem := self._storage_problem()) is not None:
+                return self._enter_critical(problem[0], details=problem[1]), True
             failure = self._internal_failure("ingest", exc, key=file, file=file)
             if not self.fs.exists(source_path):  # moved before the failure: nothing left to retry
                 self._pending_ingest.popleft()
@@ -3304,28 +3355,46 @@ class CaptureSession:
 
     # --- self-monitoring (disk space / folder accessibility) -------------------
 
-    def _check_autosurveillance(self, now: float) -> list[SessionEvent]:
-        """Checks folder accessibility + free disk space, every 10 s during capture."""
+    def _check_autosurveillance(
+        self, now: float, before_finalize_current: Callable[[], None] | None = None
+    ) -> list[SessionEvent]:
+        """Checks folder accessibility + free disk space, every 10 s during capture.
+
+        While suspended the check is closer, and processing resumes by itself once
+        the cause is gone.
+        """
+        suspended = self._suspended_code is not None
+        interval = _SUSPENDED_CHECK_INTERVAL_S if suspended else _AUTOSURVEILLANCE_INTERVAL_S
         if (
             self._last_autosurveillance_check is not None
-            and now - self._last_autosurveillance_check < _AUTOSURVEILLANCE_INTERVAL_S
+            and now - self._last_autosurveillance_check < interval
         ):
             return []
         self._last_autosurveillance_check = now
 
-        if not self._probe_accessible(self.paths.root):
-            return self._enter_critical("E-02")
-        if not self._probe_accessible(self.monitor.folder):
-            return self._enter_critical("E-07")
-
+        problem = self._storage_problem()
+        if problem is not None:
+            return self._enter_critical(problem[0], details=problem[1])
         free_gb = self._safe_free_space_gb(self.paths.root)
         if free_gb is None:
             return []
-        if free_gb < self._disk_critical_gb:
-            return self._enter_critical("E-01", details={"free_gb": free_gb})
+        if suspended:
+            return self.resume_from_critical(before_finalize_current=before_finalize_current)
         if free_gb < self._disk_warn_gb:
             return self._warn_disk_space(free_gb)
         return []
+
+    def _storage_problem(self) -> tuple[str, dict[str, object]] | None:
+        """The code and details of whatever keeps images from being stored, if anything."""
+        for folder in (self.paths.root, self.paths.raw_dir):
+            if not self._probe_accessible(folder):
+                return "E-02", {"folder": str(folder)}
+        if not self._probe_accessible(self.monitor.folder):
+            return "E-07", {"folder": str(self.monitor.folder)}
+        free_gb = self._safe_free_space_gb(self.paths.root)
+        if free_gb is not None and free_gb < self._disk_critical_gb:
+            return "E-01", {"free_gb": free_gb}
+        return None
 
     def _probe_accessible(self, folder: Path) -> bool:
         try:
@@ -3367,7 +3436,9 @@ class CaptureSession:
         )
         return [WarningEvent(code="E-01", details={"free_gb": free_gb})]
 
-    def resume_from_critical(self) -> list[SessionEvent]:
+    def resume_from_critical(
+        self, *, before_finalize_current: Callable[[], None] | None = None
+    ) -> list[SessionEvent]:
         """Resumes from a critical suspension (disk space / folder accessibility)."""
         if self._suspended_code is None:
             return []
@@ -3382,8 +3453,13 @@ class CaptureSession:
             for raw_path in self.state.pause_queue:
                 self._pending_ingest.append(Path(raw_path))
             self.state.pause_queue = []
-            events.extend(self._drain_pending_ingest(deadline))
-        events.extend(self._drain_exports(deadline))
+            events.extend(
+                self._drain_pending_ingest(
+                    deadline, before_finalize_current=before_finalize_current
+                )
+            )
+        if self._suspended_code is None:
+            events.extend(self._drain_exports(deadline))
         self._persist_state()
         return events
 
@@ -3413,7 +3489,16 @@ class CaptureSession:
                 "SYSTEM", "error", level="error", details={"code": "E-13"}, result="error"
             )
             return [CriticalError(code="E-13")]
-        self.inventory.save(self.paths.inventory_csv)
+        try:
+            self.inventory.save(self.paths.inventory_csv)
+        except OSError:
+            if not self._inventory_unsaved:
+                get_logger().exception("inventory not written, kept in memory")
+            self._inventory_unsaved = True
+            self._last_autosurveillance_check = None  # find out why at once
+            self.state.unwritten_rows = self.inventory.unwritten_rows()
+            return events
+        self._inventory_unsaved = False
         self.state.unwritten_rows = {}
         return events
 
@@ -3632,6 +3717,7 @@ class CaptureSession:
         events.extend(self._drain_exports(wait=wait_for_exports))
         self.state.mode = "preparation"
         self._persist_state()
+        self.journal.flush()
         return events
 
     def wait_for_pending_exports(self) -> list[SessionEvent]:
@@ -3728,4 +3814,12 @@ class CaptureSession:
         with self._exports_lock:
             self._record_export_queue()
             self.state.cursor_row = self.inventory.cursor_context(self.state.csv_cursor)
-            save_state(self.state, self.paths.state_json)
+            try:
+                save_state(self.state, self.paths.state_json)
+            except OSError:
+                if not self._state_unsaved:
+                    get_logger().exception("state not written, kept in memory")
+                    self._last_autosurveillance_check = None  # find out why at once
+                self._state_unsaved = True
+            else:
+                self._state_unsaved = False

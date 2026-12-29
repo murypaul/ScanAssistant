@@ -98,6 +98,22 @@ class Opening:
 
 
 @dataclass(frozen=True)
+class RejectTarget:
+    """La photo que « Rejeter » vise maintenant, ou pourquoi aucune.
+
+    `reason` vide : `ref` sera rejetée. Sinon "choose" (sujet à plusieurs vues, aucune
+    choisie), "empty" (sujet choisi sans photo), "again" (une photo rejetée attend
+    déjà sa reprise), "pending" (encore en réception) ou "none".
+    """
+
+    ref: ViewRef | None = None
+    name: str = ""
+    reason: str = "none"
+    item: Item | None = None
+    count: int = 0  # vues du sujet, pour "choose"
+
+
+@dataclass(frozen=True)
 class Jump:
     """La suite n'est pas la page + 2 : « Page 16 prise. Suite : page 20 »."""
 
@@ -141,6 +157,10 @@ class BookSnapshot:
     later_cancels: bool = False  # « Annuler plus tard »
     alert_on: bool = False  # la vue visée porte une alerte : « Retirer l'alerte »
     over_limit: bool = False  # la prochaine photo dépasse le nombre de chiffres prévu
+    remove_piece: Item | None = None  # « Retirer la pièce » : vide, choisie ou juste ajoutée
+    reject: RejectTarget = RejectTarget()
+    redo_name: str = ""  # photo rejetée qui est la prochaine à refaire
+    can_set_first: bool = False  # cote sans photo : la page de départ se choisit
 
 
 class BookActions(Protocol):
@@ -173,7 +193,11 @@ class BookActions(Protocol):
         """Vue voisine (-1 ou +1) du sujet choisi ou de la pièce ouverte."""
 
     def resume(self) -> None:
-        """Retour arrière : ferme ce qui est affiché, puis oublie sélection et geste."""
+        """Retour arrière : ferme ce qui est affiché, puis oublie sélection et geste ;
+        sinon passe la photo à refaire."""
+
+    def set_first_page(self, number: int) -> None:
+        """Cote sans photo : la suite commence à cette page, l'autre côté à la suivante."""
 
 
 class BookShots(Protocol):

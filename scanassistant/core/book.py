@@ -24,6 +24,7 @@ from scanassistant.core.book_types import (
     Jump,
     Opening,
     PageColumn,
+    RejectTarget,
     Shot,
     Side,
     ViewInfo,
@@ -71,6 +72,9 @@ class PieceRecord(ItemRecord):
     side: str = ""  # côté en cours d'une pièce reliée
     last_left: int = 0
     last_right: int = 0
+    # Pièce vide retirée avant une pièce photographiée : sa place reste, les numéros
+    # suivants ne bougent pas.
+    removed: bool = False
 
 
 @dataclass
@@ -90,6 +94,7 @@ class SlotRecord(Persisted):
     number: int = 0
     name: str = ""
     double: bool = False
+    return_before: int = -1  # reprise de la suite si la photo à refaire est passée
 
 
 @dataclass
@@ -191,6 +196,10 @@ class Book:
         self._names = names or NameIndex()
         self._names.reserve(taken)
         self._pages = {p.page: p for p in self.record.pages}
+        for page in self.record.pages:
+            for piece in page.pieces:
+                if piece.views:
+                    piece.removed = False
         for _, view in self._all_views():
             self._names.hold(view.name)
         for pending in self.record.pending:
@@ -202,6 +211,7 @@ class Book:
         self._filter = Filter.ALL
         self._jump: Jump | None = None
         self._revision = 0
+        self._added: Item | None = None  # pièce « plus tard » ajoutée, sans photo depuis
         # Geste, sélection et message d'avant chaque demande en attente (non sauvegardés).
         self._undo: dict[str, tuple[int, Gesture | None, Item | None, int | None, Jump | None]] = {}
 
@@ -271,7 +281,7 @@ class Book:
         """Geste de l'opérateur : la photo à refaire perd sa priorité, le message s'efface."""
         self._revision += 1
         self.record.redo.clear()
-        self._jump = None
+        self._jump = self._added = None
         self._changed()
 
     def _first_name(self, place: SlotRecord) -> str:
@@ -388,7 +398,10 @@ class Book:
             was_later=page.later and not item.piece,
             previous_saved_return=page.saved_return,
             created_piece=created,
+            return_before=redo.return_before if redo else -1,
         )
+        if item.piece:
+            target.removed = False  # type: ignore[attr-defined]
         first_of_page = redo is None and not item.piece and not target.views
         insort(
             target.views,
@@ -422,7 +435,7 @@ class Book:
         self._revision += 1
         self._undo[name] = (self._revision, *before)
         self._gesture = self._selected = self._view = None
-        self._jump = None
+        self._jump = self._added = None
         if redo is None and (bound or first_of_page):
             taken = number if bound else item.page
             following = self._next_number(target) if bound else self._suite()
@@ -527,6 +540,7 @@ class Book:
                     number=pending.number,
                     name=pending.name,
                     double=pending.double,
+                    return_before=pending.return_before,
                 ),
             )
         if latest:
@@ -622,24 +636,110 @@ class Book:
         index = self._pending_index(ViewRef(item, view.number), view.name)
         if index is not None:
             self._drop_rename(self.record.pending.pop(index))
+        self._offer(item, view.number, self._redo_name(item, record, view), view.double)
+
+    def offer_again(self, slot: SlotRecord) -> None:
+        """Comme `view_removed`, pour un rejet terminé après une coupure : la vue a pu
+        disparaître de la cote en même temps que son fichier."""
+        if self._find_name(slot.name) is not None:
+            return self.view_removed(slot.name)
+        item = Item(slot.page, slot.piece)
+        key = (slot.page, slot.piece, slot.number)
+        if self._ensure(item).view(slot.number) is not None:
+            return
+        if any((s.page, s.piece, s.number) == key for s in self.record.redo):
+            return
+        self._names.free(slot.name)  # la ligne d'inventaire le tient encore
+        self._offer(item, slot.number, slot.name, slot.double)
+
+    def _offer(self, item: Item, number: int, name: str, double: bool) -> None:
+        record = self._find(item)
+        assert record is not None
+        side = _side_of(item.page)
+        before = -1
+        if not item.piece and not record.views and self._get_return(side) == item.page:
+            # La suite doit proposer de nouveau la page, même si l'opérateur fait autre chose.
+            before = item.page
+            self._set_return(side, max(item.page - 2, 0))
         self.record.redo.append(
             SlotRecord(
                 page=item.page,
                 piece=item.piece,
-                number=view.number,
-                name=self._redo_name(item, record, view),
-                double=view.double,
+                number=number,
+                name=name,
+                double=double,
+                return_before=before,
             )
         )
         self.record.redo.sort(key=lambda s: (s.page, s.piece, s.number))
-        side = _side_of(item.page)
-        if not item.piece and not record.views and self._get_return(side) == item.page:
-            # La suite doit proposer de nouveau la page, même si l'opérateur fait autre chose.
-            self._set_return(side, max(item.page - 2, 0))
         self._revision += 1
         self._gesture = self._selected = self._view = None
+        self._jump = self._added = None
+        self._changed()
+
+    def _skip_redo(self) -> None:
+        """La photo rejetée ne sera pas refaite : sa place reste vide, la suite reprend."""
+        slot = self.record.redo.pop(0)
+        side = _side_of(slot.page)
+        if slot.return_before >= 0 and self._get_return(side) == max(slot.page - 2, 0):
+            self._set_return(side, slot.return_before)
+        self._revision += 1
         self._jump = None
         self._changed()
+
+    def reject_target(self) -> RejectTarget:
+        """La vue choisie, ou l'unique vue du sujet choisi, sinon la dernière photo."""
+        item = self._open if self._view is not None and self._open else self._selected
+        if item is None:
+            if self.record.redo:
+                return RejectTarget(name=self.record.redo[0].name, reason="again")
+            item = self._last
+            record = self._find(item)
+            number = record.latest() if record is not None else 0
+        else:
+            record = self._find(item)
+            views = record.views if record is not None else []
+            if self._view is not None:
+                number = self._view
+            elif len(views) > 1:
+                return RejectTarget(reason="choose", item=item, count=len(views))
+            elif views:
+                number = views[0].number
+            else:
+                return RejectTarget(reason="empty", item=item)
+        view = record.view(number) if record is not None else None
+        if item is None or view is None:
+            return RejectTarget()
+        waiting = any(
+            (p.page, p.piece, p.number) == (item.page, item.piece, number)
+            for p in self.record.pending
+        )
+        return RejectTarget(
+            ViewRef(item, number), view.name, "pending" if waiting else "", item, 1
+        )
+
+    def view_at(self, ref: ViewRef) -> ViewRecord | None:
+        record = self._find(ref.item)
+        return None if record is None else record.view(ref.number)
+
+    def _can_set_first(self) -> bool:
+        """Vrai tant que la cote n'a ni photo, ni pièce, ni photo à refaire."""
+        return not (
+            self.record.redo
+            or self.record.pending
+            or any(p.views or any(not x.removed for x in p.pieces) for p in self.record.pages)
+        )
+
+    def set_first_page(self, number: int) -> None:
+        if not self._can_set_first() or number < 1 or exceeds_digits(number, self.digits):
+            return
+        side = _side_of(number)
+        other = Side.LEFT if side is Side.RIGHT else Side.RIGHT
+        self.record.side = side.value
+        self._set_return(side, max(number - 2, 0))
+        self._set_return(other, number - 1 if number > 1 else 0)
+        self._gesture = self._selected = self._view = None
+        self._touched()
 
     def _redo_name(self, item: Item, record: ItemRecord, view: ViewRecord) -> str:
         """Une première vue refusée, alors qu'une autre existe ou est attendue, se
@@ -728,17 +828,43 @@ class Book:
     def _can_later(self) -> bool:
         return self._open is None and self._base_page() is not None
 
+    def _removable_piece(self) -> Item | None:
+        """Pièce sans photo que « plus tard » retire : choisie, ou juste ajoutée."""
+        if self._open is not None or self._gesture is not None:
+            return None
+        item = self._selected if self._selected is not None else self._added
+        if item is None or not item.is_piece:
+            return None
+        record = self._find(item)
+        if not isinstance(record, PieceRecord) or record.views or record.removed:
+            return None
+        return item
+
+    def _remove_piece(self, item: Item) -> None:
+        page = self._pages[item.page]
+        page.pieces[item.piece - 1].removed = True
+        while page.pieces and page.pieces[-1].removed:
+            page.pieces.pop()
+        if self.record.last == _pair(item):
+            self.record.last = [item.page, 0]
+        self._selected = self._view = None
+        self._touched()
+
     def toggle_later(self) -> None:
         if not self._can_later():
             return
+        if (piece := self._removable_piece()) is not None:
+            return self._remove_piece(piece)
         number = self._empty_selected_page()
         self._view = None
         if number is None:
             base = self._base_page()
             assert base is not None
-            self._page(base).pieces.append(PieceRecord())
+            pieces = self._page(base).pieces
+            pieces.append(PieceRecord())
             self._gesture = self._selected = None
             self._touched()
+            self._added = Item(base, len(pieces))
             return
         page = self._page(number)
         side = _side_of(number)
@@ -824,6 +950,9 @@ class Book:
 
     def resume(self) -> None:
         if self._view is None and self._selected is None and self._gesture is None:
+            if self.record.redo:
+                self._skip_redo()
+            self._added = None
             return
         if self._view is not None:
             record = self._find(self._selected)
@@ -868,7 +997,8 @@ class Book:
                 later,
                 bound,
                 item == next_item,
-                item == last,
+                # « dernière » jamais sur une case sans photo (donc à prendre).
+                item == last and bool(views),
                 item == selected,
                 in_double,
             )
@@ -882,7 +1012,11 @@ class Book:
             facing = number + 1 if number % 2 == 0 else number - 1
             in_double = (page is None or not page.views) and has_double(facing)
             pieces = page.pieces if page else []
-            infos = [info(Item(number, i), piece) for i, piece in enumerate(pieces, 1)]
+            infos = [
+                info(Item(number, i), piece)
+                for i, piece in enumerate(pieces, 1)
+                if not piece.removed
+            ]
             if next_item.page == number:
                 infos += [
                     info(Item(number, i), None) for i in range(len(pieces) + 1, next_item.piece + 1)
@@ -894,7 +1028,7 @@ class Book:
             if page is None:
                 return False
             if self._filter is Filter.LATER:
-                return page.later or any(not piece.views for piece in page.pieces)
+                return page.later or any(not (p.views or p.removed) for p in page.pieces)
             return any(v.alert is not None for source in (page, *page.pieces) for v in source.views)
 
         photos = later_count = alert_count = 0
@@ -905,9 +1039,9 @@ class Book:
             alert_count += any(v.alert is not None for v in page.views)
             for piece in page.pieces:
                 photos += len(piece.views)
-                later_count += not piece.views
+                later_count += not (piece.views or piece.removed)
                 alert_count += any(v.alert is not None for v in piece.views)
-            if page.views or page.pieces or page.later:
+            if page.views or page.later or any(not p.removed for p in page.pieces):
                 highest = max(highest, page.page)
         everything = self._filter is Filter.ALL
         openings = tuple(
@@ -952,13 +1086,17 @@ class Book:
             can_keep_open=self._can_keep_open(),
             can_later=self._can_later(),
             can_alert=subject is not None,
-            can_resume=not quiet,
+            can_resume=not quiet or bool(record.redo),
             later_page=later_page,
             later_cancels=later_page is not None
             and later_page in self._pages
             and self._pages[later_page].later,
             alert_on=subject is not None and subject[1].alert is not None,
             over_limit=self._is_over_limit(next_item, next_view, numbered),
+            remove_piece=self._removable_piece(),
+            reject=self.reject_target(),
+            redo_name=record.redo[0].name if record.redo else "",
+            can_set_first=self._can_set_first(),
         )
 
 

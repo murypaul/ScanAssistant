@@ -12,8 +12,8 @@ from PySide6.QtCore import Signal
 from PySide6.QtGui import QResizeEvent
 from PySide6.QtWidgets import QHBoxLayout, QStackedWidget, QVBoxLayout, QWidget
 
-from scanassistant.core.book_types import BookActions, BookSnapshot, Gesture, ViewRef
-from scanassistant.gui.widgets.book_gestures import BookKeys, GesturePanel
+from scanassistant.core.book_types import BookActions, BookSnapshot, Gesture, Side, ViewRef
+from scanassistant.gui.widgets.book_gestures import BookKeys, GesturePanel, skip_name
 from scanassistant.gui.widgets.book_strip import BookStrip
 from scanassistant.gui.widgets.book_views import (
     AlertNote,
@@ -56,6 +56,8 @@ class BookPanel(QWidget):
     view_changed = Signal(object)  # nom de la vue à montrer dans la zone d'image, ou None
     grid_shown = Signal(bool)  # la grille remplace l'image : cacher ce qui la surplombe
     note_closed = Signal()  # la saisie du motif est finie : rendre le clavier à la prise
+    reject_requested = Signal()  # « Rejeter » : l'écran de capture s'en charge
+    skipped = Signal(str)  # la photo rejetée de ce nom ne sera pas refaite
 
     def __init__(
         self,
@@ -74,12 +76,12 @@ class BookPanel(QWidget):
         self._shown: str | None = None
         self._grid_on = False
 
-        self.strip = BookStrip(palette, images)
-        self.open_bar = OpenPieceBar(palette, key_name(keys.keep_open))
+        self.strip = BookStrip(palette, images, key_name(keys.side), key_name(keys.shoot))
+        self.open_bar = OpenPieceBar(palette, key_name(keys.keep_open), key_name(keys.side))
         self.view_bar = ViewBar(
             palette, key_name(keys.previous), key_name(keys.next), key_name(keys.resume)
         )
-        self.note = AlertNote(palette)
+        self.note = AlertNote(palette, shoot_key=keys.shoot)
         self.grid = SubjectGrid(palette, images, key_name(keys.resume))
         self.band = PieceBand(palette, images)
         self.gestures = GesturePanel(palette, keys)
@@ -131,6 +133,12 @@ class BookPanel(QWidget):
             lambda view, text: self._do(lambda a: a.set_alert_text(view, text))
         )
         self.note.closed.connect(self.note_closed)
+        self.note.shoot_requested.connect(self.shoot_requested)
+        self.strip.first_page_chosen.connect(
+            lambda number: self._do(lambda a: a.set_first_page(number))
+        )
+        self.strip.first_page_closed.connect(self.note_closed)
+        self.strip.shoot_requested.connect(self.shoot_requested)
         self.gestures.action_requested.connect(self.trigger)
         self.gestures.shoot_requested.connect(self.shoot_requested)
         self.gestures.name_clicked.connect(self.strip.reveal_next)
@@ -181,10 +189,24 @@ class BookPanel(QWidget):
 
     def trigger(self, action: str) -> bool:
         """Un geste, au clavier comme à la souris : "piece", "same", "keep_open", "double",
-        "later", "alert", "resume", "previous" ou "next". Faux s'il est impossible ici."""
+        "later", "alert", "resume", "reject", "side", "previous" ou "next". Faux s'il est
+        impossible ici."""
         snapshot = self._snapshot
         if snapshot is None:
             return False
+        if action == "reject":
+            self.reject_requested.emit()
+            return True
+        if action == "side":
+            if not snapshot.idno:
+                return False
+            if snapshot.open_side is not None:
+                other = Side.LEFT if snapshot.open_side is Side.RIGHT else Side.RIGHT
+                self._do(lambda a: a.set_open_side(other))
+            else:
+                other = Side.LEFT if snapshot.side is Side.RIGHT else Side.RIGHT
+                self._do(lambda a: a.set_side(other))
+            return True
         if action in ("previous", "next"):
             if snapshot.selected is None and snapshot.open_piece is None:
                 return False
@@ -193,7 +215,10 @@ class BookPanel(QWidget):
             return True
         if action == "resume":
             if snapshot.can_resume:
+                passed = skip_name(snapshot)
                 self._do(lambda a: a.resume())
+                if passed:
+                    self.skipped.emit(passed)
             self.strip.reveal_next()
             return snapshot.can_resume
         if action not in _CAN or not getattr(snapshot, _CAN[action]):
@@ -210,11 +235,18 @@ class BookPanel(QWidget):
         return True
 
     def field_focused(self) -> bool:
-        return self.note.field_focused()
+        return self.note.field_focused() or self.strip.field_focused()
+
+    def commit_fields(self) -> None:
+        """Ce qui est tapé et pas encore validé vaut avant une photo ou un rejet."""
+        self.strip.commit_first_page()
 
     def set_keys(self, keys: BookKeys) -> None:
         self.gestures.set_keys(keys)
         self.open_bar.close_button.set_key(key_name(keys.keep_open))
+        self.open_bar.set_side_key(key_name(keys.side))
+        self.strip.set_keys(key_name(keys.side), key_name(keys.shoot))
+        self.note.set_shoot_key(keys.shoot)
         self.view_bar.previous_button.set_key(key_name(keys.previous))
         self.view_bar.next_button.set_key(key_name(keys.next))
         self.view_bar.close_button.set_key(key_name(keys.resume))

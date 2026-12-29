@@ -22,12 +22,17 @@ import shiboken6
 from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QKeyEvent, QResizeEvent
 from PySide6.QtWidgets import (
+    QAbstractSpinBox,
+    QApplication,
+    QComboBox,
     QCompleter,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QMessageBox,
+    QPlainTextEdit,
     QPushButton,
+    QTextEdit,
     QVBoxLayout,
     QWidget,
 )
@@ -95,7 +100,7 @@ from scanassistant.gui.shortcuts import (
 from scanassistant.gui.widgets.histogram_widget import HistogramWidget
 from scanassistant.gui.widgets.live_view_widget import LiveViewWidget
 from scanassistant.gui.widgets.preview_area import PreviewArea
-from scanassistant.i18n import format_number, localized, t
+from scanassistant.i18n import display_key, format_number, localized, t
 from scanassistant.imaging.coin_detect import CoinDetection
 from scanassistant.imaging.decoders import default_decoder
 from scanassistant.imaging.framing import (
@@ -123,6 +128,7 @@ _MIN_PUMP_INTERVAL_MS = 100
 # `session.pump()` raising unexpectedly — see `_handle_pump_crash`.
 _CODE_PUMP_FAILED = "E-09"
 _CODE_PHOTO_SET_ASIDE = "A-17"
+_CODE_UNWRITABLE = "E-02"
 _LIST_SHOWN = 3  # file names spelled out in the banner
 _ROTATION_COMMIT_DELAY_MS = 2500
 _FRAME_COMMIT_DELAY_MS = 2500
@@ -181,6 +187,16 @@ _LEVEL_LABELS = {
     # crop), not a possible output of `imaging.framing.classify()`.
     "manual": ("capture.confidence_manual", "ok"),
 }
+
+
+def _critical_text(code: str, details: dict[str, object]) -> str:
+    """The red banner's message, naming the folder out of reach when it is known."""
+    folder = details.get("folder")
+    if folder and code == "E-02":
+        return t("capture.campaign_folder_lost", folder=folder)
+    if folder and code == "E-07":
+        return t("capture.watched_folder_lost", folder=folder)
+    return format_critical(code, details)
 
 
 def _short_list(names: list[str]) -> str:
@@ -638,6 +654,9 @@ class CaptureScreen(QWidget):
         self.critical_banner.setLayout(critical_row)
         self.critical_banner.setVisible(False)
         self._critical_code: str | None = None
+        self._campaign_root: Path | None = None
+        self._storage_warning: dict[str, object] | None = None
+        self._storage_notice = ""
 
         self.status_label = QLabel()
         self.status_label.setProperty("role", "secondary")
@@ -702,10 +721,28 @@ class CaptureScreen(QWidget):
         self._frame_commit_timer.timeout.connect(self._commit_pending_frame)
 
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.resume_button.installEventFilter(self)
+        self._keep_keys_on_screen()
         # A banner appearing resizes the preview without resizing this screen: follow it.
         self.preview_area.installEventFilter(self)
         self._reposition_live_view()
         self._reposition_histogram()
+
+    def _keep_keys_on_screen(self) -> None:
+        """No control takes the focus: a key typed after a click still reaches this screen.
+
+        Text fields keep theirs.
+        """
+        for widget in self.findChildren(QWidget):
+            if isinstance(widget, QLineEdit | QAbstractSpinBox | QTextEdit | QPlainTextEdit):
+                continue
+            if isinstance(widget, QComboBox) and widget.isEditable():
+                continue
+            widget.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+
+    @property
+    def shutter_key(self) -> str:
+        return self._shortcuts[CAPTURE]["trigger_capture"]
 
     def _build_camera(
         self, camera_config: CameraConfig, camera_backend: CameraBackend | None
@@ -869,6 +906,12 @@ class CaptureScreen(QWidget):
     ) -> None:
         # A banner left by the previous capture: what still holds is raised again.
         self._hide_critical_banner()
+        if self._campaign_root != paths.root:  # what was said of another campaign is over
+            self._hide_warning_banner()
+            self._last_warning = None
+            self._campaign_root = paths.root
+        self._storage_warning = None
+        self._storage_notice = ""
         if self._camera_controller is not None:
             self._camera_controller.set_download_folder(
                 Path(campaign.capture.watched_folder), aside=paths.unnamed_dir
@@ -953,6 +996,7 @@ class CaptureScreen(QWidget):
             message = {"message": t("capture.recovery_incomplete")}
             self._set_status(format_warning(_CODE_PUMP_FAILED, message))
             self._show_warning_banner(_CODE_PUMP_FAILED, message)
+        self._keep_keys_on_screen()  # widgets built since the screen was
         self.setFocus()
 
     def stop(self, *, wait_for_exports: bool = True) -> None:
@@ -975,6 +1019,11 @@ class CaptureScreen(QWidget):
                 )
             )
             self._session_history_by_root[self.session.paths.root] = self.session.session_history()
+            folder = self.session.unwritable_folder
+            if folder is not None or self.session.exports_suspended:
+                self._storage_notice = (
+                    t("capture.stopped_unsaved", folder=folder) if folder is not None else ""
+                )
             if wait_for_exports:
                 self.session.shutdown_executors()  # releases the background thread(s), if any
             # else: abandoned deliberately (Quit without waiting) — the
@@ -982,7 +1031,7 @@ class CaptureScreen(QWidget):
             # writing is safely re-run from the untouched RAW next launch.
         self.session = None
         self._held_frames.clear()
-        self._end_frame_wait()
+        self._forget_image()
         self.idno.reset_series_banner()
         self._pending_conflict = None
         self._conflict_is_rename = False
@@ -1204,6 +1253,41 @@ class CaptureScreen(QWidget):
 
     # --- loop ----------------------------------------------------------------
 
+    def _forget_image(self) -> None:
+        """Nothing shown or measured for one campaign is carried to the next."""
+        self._end_frame_wait()
+        self._cancel_superseded_detection()
+        self._loaded_preview_for = None
+        self._current_frame_result = None
+        self._current_preview_pixels = None
+        self._current_preview_scale_factor = 1.0
+        self._current_reference_size = (0, 0)
+        self._current_coin = None
+        self._current_coin_error = ""
+        self._master_preview_active = False
+        self._pending_rotation_deg = None
+        self._frame_commit_pending = False
+        self._picking_white_balance = False
+        self.preview_area.set_picking_enabled(False)
+        self._stabilizing.clear()
+        self._pump_crash_logged = False
+        self._reference_coin_key = None
+        if self.live_view_widget is not None:
+            self.live_view_widget.set_reference_coin(None)
+        self.go_to_name_edit.setVisible(False)
+        self.rename_edit.setVisible(False)
+        self._rename_mode = None
+        self.histogram_widget.set_pixels(None)
+        self._reset_highlights()
+        self.name_label.setText("")
+        self.confidence_label.setText("")
+        self.status_label.setText("")
+
+    def take_storage_notice(self) -> str:
+        """What the last capture could not write, told once on the next screen."""
+        notice, self._storage_notice = self._storage_notice, ""
+        return notice
+
     def _pump(self) -> None:
         if self.session is None:
             return
@@ -1229,11 +1313,24 @@ class CaptureScreen(QWidget):
         except Exception:
             self._handle_pump_crash()
             return
+        self._follow_storage_warning()
         self._refresh_banner()
         self._refresh_preview_state()
         self._refresh_reference_coin()
         self._check_capture_trigger_timeout()
         self.queue_changed.emit()
+
+    def _follow_storage_warning(self) -> None:
+        """Says which folder cannot be written; gone as soon as it is written again."""
+        folder = self.session.unwritable_folder
+        if folder is None:
+            warning, self._storage_warning = self._storage_warning, None
+            shown = self._last_warning is not None and self._last_warning[1] is warning
+            if warning is not None and shown:
+                self._hide_warning_banner()
+        elif self._storage_warning is None:
+            self._storage_warning = {"message": t("capture.folder_unwritable", folder=folder)}
+            self._show_warning_banner(_CODE_UNWRITABLE, self._storage_warning)
 
     def _refresh_reference_coin(self) -> None:
         """Circle of the first face on the live view while the second one is to be shot.
@@ -1343,7 +1440,7 @@ class CaptureScreen(QWidget):
             self._set_status(t("capture.status_conflict", name=event.name))
             self._show_conflict_panel(event)
         elif isinstance(event, CriticalError):
-            self._set_status(format_critical(event.code, event.details))
+            self._set_status(_critical_text(event.code, event.details))
             if event.code == "E-12":
                 # Handled inline (name field), not the blocking banner —
                 # the operator can resolve it in one keystroke without
@@ -1353,6 +1450,8 @@ class CaptureScreen(QWidget):
                 self._show_critical_banner(event.code, event.details)
         elif isinstance(event, CriticalResolved):
             self._hide_critical_banner()
+            if event.code != "E-13":
+                self._set_status(t("capture.processing_resumed"))
         elif isinstance(event, WarningEvent):
             self._set_status(format_warning(event.code, event.details))
             self._show_warning_banner(event.code, event.details)
@@ -1417,7 +1516,7 @@ class CaptureScreen(QWidget):
         QMessageBox.information(self, code, format_warning(code, details))
 
     def _show_critical_banner(self, code: str, details: dict[str, object] | None = None) -> None:
-        self.critical_banner_label.setText(format_critical(code, details or {}))
+        self.critical_banner_label.setText(_critical_text(code, details or {}))
         self._critical_code = code
         self.resume_button.setText(
             t("capture.overwrite_inventory" if code == "E-13" else "capture.resume_processing")
@@ -1426,6 +1525,8 @@ class CaptureScreen(QWidget):
         self.resume_button.setFocus()
 
     def _hide_critical_banner(self) -> None:
+        if self.resume_button.hasFocus():
+            self.setFocus()  # hiding it would hand the focus to the next field
         self.critical_banner.setVisible(False)
 
     def _on_resume_processing(self) -> None:
@@ -1437,11 +1538,17 @@ class CaptureScreen(QWidget):
         session = self.session
         if session is None:
             return
-        if self._critical_code == "E-13":
-            self._dispatch(session.force_overwrite_inventory())
-        else:
-            self._dispatch(session.resume_from_critical())
-        self._hide_critical_banner()
+        self._hide_critical_banner()  # first: whatever still holds raises it again
+        try:
+            if self._critical_code == "E-13":
+                self._dispatch(session.force_overwrite_inventory())
+            else:
+                self._dispatch(session.resume_from_critical())
+        except Exception:
+            self._critical_code = self._critical_code or ""
+            self.critical_banner.setVisible(True)
+            self._handle_pump_crash()
+            return
         self._refresh_banner()
         self._refresh_preview_state()
 
@@ -1493,7 +1600,11 @@ class CaptureScreen(QWidget):
             self.confidence_label.setText(t("capture.frame_square", side=side_px))
             _set_role(self.confidence_label, "ok")
             return
-        key, role = _LEVEL_LABELS[frame.level]
+        label = _LEVEL_LABELS.get(frame.level)
+        if label is None:  # a level of another mode: nothing to say of it
+            self.confidence_label.setText("")
+            return
+        key, role = label
         self.confidence_label.setText(t(key, score=format_number(frame.confidence, ".2f")))
         _set_role(self.confidence_label, role)
 
@@ -2081,7 +2192,27 @@ class CaptureScreen(QWidget):
         ):
             self.keyPressEvent(event)
             return True
+        if event.type() == QEvent.Type.KeyPress and self._refuse_suspended_shot(event):
+            return True
         return super().event(event)
+
+    def _refuse_suspended_shot(self, event: QEvent) -> bool:
+        """The shutter key while processing is suspended: no photo, and it is said."""
+        if (
+            not isinstance(event, QKeyEvent)
+            or self.session is None
+            or not self.session.exports_suspended
+            or self._camera_controller is None
+            or isinstance(self.focusWidget(), QLineEdit)
+            and self.focusWidget().hasFocus()
+            or not matches(event, self._shortcuts[CAPTURE]["trigger_capture"])
+        ):
+            return False
+        if not event.isAutoRepeat():
+            key = display_key(self._shortcuts[CAPTURE]["trigger_capture"])
+            self._set_status(t("capture.suspended_no_shot", key=key))
+        event.accept()
+        return True
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
         # See `_suppress_next_capture_key`'s own comment: this is the same
@@ -2818,6 +2949,16 @@ class CaptureScreen(QWidget):
         self._reposition_histogram()
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        # The button has the focus for Enter; the shutter key is never a press on it.
+        if (
+            watched is self.resume_button
+            and event.type() in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease)
+            and isinstance(event, QKeyEvent)
+            and matches(event, self._shortcuts[CAPTURE]["trigger_capture"])
+        ):
+            if event.type() == QEvent.Type.KeyPress:
+                QApplication.sendEvent(self, event)
+            return True
         if watched is self.preview_area and event.type() in (QEvent.Type.Resize, QEvent.Type.Move):
             self._reposition_live_view()
             self._reposition_histogram()

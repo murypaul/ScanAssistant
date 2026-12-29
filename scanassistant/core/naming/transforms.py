@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 from typing import Literal
 
 from scanassistant.i18n import msg
 
 from .errors import NamingError
+from .validation import NameRules, check_name
 
 MAX_PATTERN_LENGTH = 200
 
@@ -77,3 +79,33 @@ def apply_name_transforms(
         if transform.scope == "name":
             text = transform.apply(text)
     return text
+
+
+# Lettres sans décomposition « lettre + accent ».
+_PLAIN_LETTERS = str.maketrans(
+    {"Œ": "OE", "œ": "oe", "Æ": "AE", "æ": "ae", "ß": "ss", "Ø": "O", "ø": "o", "Ł": "L", "ł": "l"}
+)
+_ANY_LENGTH = NameRules(max_name_length=10_000, max_bytes=10_000)
+
+
+def file_safe(text: str) -> str:
+    """Nom de fichier tiré d'une cote ; inchangé s'il est déjà accepté par les règles.
+
+    Accents retirés, tout autre caractère refusé (point compris) remplacé par `_`,
+    suites réduites à un seul, rien au début ni à la fin.
+    """
+    if not check_name(text, _ANY_LENGTH):
+        return text
+    letters = unicodedata.normalize("NFD", text.translate(_PLAIN_LETTERS))
+    plain = "".join(c for c in letters if not unicodedata.combining(c))
+    return re.sub(r"[^A-Za-z0-9-]+", "_", plain).strip("_")
+
+
+@dataclass(frozen=True)
+class FileSafe(CharTransform):
+    """Dernière transformation d'une campagne Livre : `file_safe` sur la cote."""
+
+    old: str = "file-safe"
+
+    def apply(self, text: str) -> str:
+        return file_safe(text)

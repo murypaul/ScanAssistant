@@ -23,6 +23,7 @@ from PySide6.QtCore import (
     Signal,
 )
 from PySide6.QtGui import (
+    QKeySequence,
     QColor,
     QFont,
     QFontMetrics,
@@ -1187,9 +1188,15 @@ class OpenPieceBar(QFrame):
     close_requested = Signal()
 
     def __init__(
-        self, palette: Palette, keys_keep_open: str = "", parent: QWidget | None = None
+        self,
+        palette: Palette,
+        keys_keep_open: str = "",
+        keys_side: str = "",
+        parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
+        self._side_key = keys_side
+        self._snapshot: BookSnapshot | None = None
         self.label = QLabel()
         self.label.setWordWrap(True)
         self.label.setStyleSheet(
@@ -1220,7 +1227,13 @@ class OpenPieceBar(QFrame):
         self.setStyleSheet(f"QFrame#bookOpenBar {{ background: {palette.next}; border: 0; }}")
         self.hide()
 
+    def set_side_key(self, key: str) -> None:
+        self._side_key = key
+        if self._snapshot is not None:
+            self.set_snapshot(self._snapshot)
+
     def set_snapshot(self, snapshot: BookSnapshot) -> None:
+        self._snapshot = snapshot
         piece = snapshot.open_piece
         self.setVisible(piece is not None)
         if piece is None:
@@ -1236,6 +1249,9 @@ class OpenPieceBar(QFrame):
             # Une pièce reliée déjà photographiée ne redevient pas une suite de vues simples.
             enabled = side is not None or not (piece.bound and piece.views)
             button.set_state(enabled=enabled, armed=side == snapshot.open_side)
+            # La touche passe à l'autre côté d'une pièce reliée : écrite sur celui-là.
+            other = snapshot.open_side is not None and side not in (None, snapshot.open_side)
+            button.set_key(self._side_key if other else "")
 
 
 class ViewBar(QFrame):
@@ -1299,10 +1315,30 @@ class ViewBar(QFrame):
         self.close_button.set_state(text=t("book.all_views" if several else "book.close"))
 
 
-class _NoteEdit(QLineEdit):
+class ShootingEdit(QLineEdit):
+    """Champ de saisie pendant la prise : vide, la touche de déclenchement photographie."""
+
     dismissed = Signal()
+    shoot_pressed = Signal()
+    always_shoots = False
+
+    def __init__(self, shoot_key: str = "Space", parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.shoot_key = shoot_key
+
+    def _is_shoot(self, event: QKeyEvent) -> bool:
+        sequence = QKeySequence(self.shoot_key)
+        if sequence.isEmpty() or event.key() != sequence[0].key().value:
+            return False
+        # Une touche de déclenchement qui écrit une lettre reste une lettre ici.
+        return event.key() == Qt.Key.Key_Space or not event.text().strip()
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
+        if self._is_shoot(event) and self.wants_shoot():
+            event.accept()
+            if not event.isAutoRepeat():
+                self.shoot_pressed.emit()
+            return
         if event.key() == Qt.Key.Key_Escape:
             self.dismissed.emit()
             event.accept()
@@ -1312,19 +1348,25 @@ class _NoteEdit(QLineEdit):
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             event.accept()
 
+    def wants_shoot(self) -> bool:
+        return self.always_shoots or not self.text().strip()
+
 
 class AlertNote(QFrame):
     """Motif d'alerte, facultatif et sans fenêtre : le reste de l'écran reste utilisable."""
 
     submitted = Signal(object, str)  # ViewRef, motif
     closed = Signal()
+    shoot_requested = Signal()  # champ vide : la touche de déclenchement garde l'alerte
 
-    def __init__(self, palette: Palette, parent: QWidget | None = None) -> None:
+    def __init__(
+        self, palette: Palette, parent: QWidget | None = None, *, shoot_key: str = "Space"
+    ) -> None:
         super().__init__(parent)
         self.view: ViewRef | None = None
         self.label = QLabel()
         self.label.setStyleSheet(f"background: transparent; color: {palette.text};")
-        self.edit = _NoteEdit()
+        self.edit = ShootingEdit(shoot_key)
         self.edit.setPlaceholderText(t("book.alert_placeholder"))
         self.edit.setStyleSheet(
             f"background: {palette.background}; color: {palette.text};"
@@ -1332,6 +1374,14 @@ class AlertNote(QFrame):
         )
         self.edit.returnPressed.connect(self.commit)
         self.edit.dismissed.connect(self.dismiss)
+        self.edit.shoot_pressed.connect(self._shoot)
+        # Visible dès qu'un motif est tapé : la touche de déclenchement écrit alors.
+        self.hint = QLabel(t("book.alert_resume_hint", key=t("book.key.enter")))
+        self.hint.setStyleSheet(
+            f"background: transparent; color: {palette.next}; font-weight: 600;"
+        )
+        self.hint.hide()
+        self.edit.textChanged.connect(lambda text: self.hint.setVisible(bool(text.strip())))
         self.ok_button = KeyButton(palette, t("book.alert_ok"), t("book.key.enter"))
         self.ok_button.clicked.connect(self.commit)
         row = QHBoxLayout(self)
@@ -1339,6 +1389,7 @@ class AlertNote(QFrame):
         row.setSpacing(8)
         row.addWidget(self.label)
         row.addWidget(self.edit, 1)
+        row.addWidget(self.hint)
         row.addWidget(self.ok_button)
         self.setObjectName("bookAlertNote")
         self.setStyleSheet(
@@ -1354,6 +1405,13 @@ class AlertNote(QFrame):
         self.edit.clear()
         self.show()
         self.edit.setFocus()
+
+    def set_shoot_key(self, key: str) -> None:
+        self.edit.shoot_key = key
+
+    def _shoot(self) -> None:
+        self.commit()
+        self.shoot_requested.emit()
 
     def field_focused(self) -> bool:
         """Vrai pendant la saisie : les touches sont alors du texte, pas des raccourcis."""

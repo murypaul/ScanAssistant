@@ -26,7 +26,7 @@ from .series import (
 )
 from .state import CounterState
 from .template import CounterConfig, NamingTemplate
-from .transforms import CharTransform
+from .transforms import CharTransform, FileSafe, file_safe
 from .validation import NameRules, check_name, fold_all, fold_name
 
 __all__ = [
@@ -35,6 +35,7 @@ __all__ = [
     "CharTransform",
     "CounterConfig",
     "CounterState",
+    "FileSafe",
     "NameCheck",
     "NameProblem",
     "NameRules",
@@ -49,6 +50,7 @@ __all__ = [
     "chart_name",
     "check_name",
     "contexts_from_rows",
+    "file_safe",
     "first_free_name",
     "fold_all",
     "fold_name",

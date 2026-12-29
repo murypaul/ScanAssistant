@@ -48,6 +48,7 @@ from scanassistant.project.errors import InvalidCampaignError
 from scanassistant.project.inventory import MAX_NAME_LENGTH
 
 EXAMPLE_IDNO = "2024.5.4"
+EXAMPLE_COTE = "5 MI 12"
 _PLAIN_KEYS = {"old", "new"}
 _COUNTER_MAX = 999999
 _EXAMPLE_PAGE = 45
@@ -108,8 +109,10 @@ def preview_book_names(
 
     Returns `(page, insert, problem)`. The longest name of the register is checked.
     """
+    book = copy.copy(naming)
+    book.cote_names = True  # les noms montrés sont ceux des fichiers
     try:
-        base = name_base(idno, naming.build_transforms())
+        base = name_base(idno, book.build_transforms())
         top = 10**digits - 1
         longest = build_name(base, top, 99, top, digits)
         problems = check_name(longest, NameRules(max_name_length=max_name_length))
@@ -233,6 +236,9 @@ class NamingSettingsWidget(QWidget):
             self._form.labelForField(widget).setText(t(prefix + label))
             if tooltip:
                 widget.setToolTip(t(prefix + tooltip))
+        examples = (EXAMPLE_IDNO, EXAMPLE_COTE)
+        if self.example_edit.text() in examples:
+            self.example_edit.setText(examples[book])
         self._refresh_preview()
 
     def digits(self) -> int:

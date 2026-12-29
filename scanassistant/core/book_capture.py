@@ -15,6 +15,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from scanassistant.core import book_reject
 from scanassistant.core.book import Book, Books
 from scanassistant.core.book_names import build_name, parse_name
 from scanassistant.core.book_types import BookActions, Item, Shot, ViewRef
@@ -60,6 +61,20 @@ def _pack(shot: Shot) -> dict[str, Any]:
         "rename_first": list(shot.rename_first) if shot.rename_first else None,
         "over_limit": shot.over_limit,
     }
+
+
+def _without_rejected(report: BookReport, intent: dict[str, str] | None) -> BookReport:
+    """Un rejet en cours n'est ni un fichier manquant ni une note perdue."""
+    if intent is None:
+        return report
+    name = intent["name"]
+    key = tuple(intent.get(k, "") for k in ("idno", "page", "piece", "number"))
+    lost = (n for n in report.lost if (n.idno, str(n.page), str(n.piece), str(n.number)) != key)
+    return replace(
+        report,
+        missing=tuple(m for m in report.missing if m != name),
+        lost=tuple(lost),
+    )
 
 
 def _key(shot: Shot) -> tuple[str, ViewRef]:
@@ -334,6 +349,15 @@ class BookCapture:
         session._pending_ingest.popleft()
         return events + self.events(), False
 
+    def reject(self, ref: ViewRef) -> list[SessionEvent]:
+        """Rejette la vue `ref` de la cote en cours, même ancienne.
+
+        `book_reject.NotRejected` : rien n'a bougé.
+        """
+        self._recover_once()
+        events = book_reject.reject(self, self.session.state.current_idno, ref)
+        return events + self.events()
+
     def removed(self, name: str) -> None:
         """Photo refusée : sa place est à reprendre sous le même nom."""
         intent = self.session.state.book_rename
@@ -495,6 +519,7 @@ class BookCapture:
             idno_of={r[column]: r.get(IDNO_COLUMN, "") for r in session.inventory.rows},
             on_change=self._save_books,
         )
+        report = _without_rejected(report, session.state.book_reject)
         self._books, self.report = books, report
         for old, new in self._renames:
             books.view_renamed(old, new)
@@ -717,6 +742,7 @@ class BookCapture:
         """
         session = self.session
         state = session.state
+        self._outbox.extend(book_reject.finish_interrupted(self))
         self._finish_interrupted()
         self._finish_rename()
         waiting: list[str] = []

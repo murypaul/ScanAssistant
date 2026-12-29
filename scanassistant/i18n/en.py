@@ -406,6 +406,7 @@ STRINGS: dict[str, str] = {
     "preferences.shortcut_book_resume": "Resume sequence",
     "preferences.shortcut_book_previous_view": "Previous view",
     "preferences.shortcut_book_next_view": "Next view",
+    "preferences.shortcut_book_side": "Change side (left or right pages)",
     "preferences.shortcut_book_swap_view": "Swap live view and photo",
     "preferences.shortcut_pick_white_balance": "Pick white balance",
     "preferences.shortcut_stop_capture": "Stop capture",
@@ -722,8 +723,32 @@ STRINGS: dict[str, str] = {
     "book.key.enter": "Enter",
     "book.key.escape": "Esc",
     "book.shot_no_camera": (
-        "Camera not driven (see Preferences): no photo asked. Fire it from the camera."
+        "Camera not driven: {stop}, then File > Preferences > Camera. Or fire it from the camera."
     ),
+    "book.shot_paused": "Paused: {pause} to resume, then {key}.",
+    "book.camera_off": (
+        "Camera not driven: {stop}, then File > Preferences > Camera, tick “Enable tethered "
+        "camera”, then restart ScanAssistant."
+    ),
+    "book.reject": "Reject",
+    "book.reject_name": "Reject {name}",
+    "book.skip": "Skip {name}",
+    "book.skipped": "{name} skipped: left empty.",
+    "book.rejected_note": "{name} rejected. {key}: shoot it again. {back}: skip.",
+    "book.reject_again": "{name} already rejected. {shoot}: shoot it again. {back}: skip.",
+    "book.reject_receiving": "Photo still being received: {key} again once stored.",
+    "book.reject_paused": "Paused with a photo waiting: {pause} to resume, then {key}.",
+    "book.reject_pending": "Photo still being received: {key} again once stored.",
+    "book.reject_choose": (
+        "{subject}: {count} views. Click the one to reject, then {key}. Nothing rejected."
+    ),
+    "book.reject_empty": "{subject}: no photo to reject.",
+    "book.reject_none": "No photo to reject: click its page, then {key}.",
+    "book.reject_failed": "{name} not rejected, file untouched: {error}",
+    "book.remove_piece": "Remove insert {piece}",
+    "book.first_page": "First page",
+    "book.alert_resume_hint": "{key}: back to capture",
+    "book.inset_receiving": "Receiving: {name}",
     "book.shot_not_connected": (
         "Camera not detected: plug it in, switch it on, then {key}. No page used up."
     ),
@@ -816,6 +841,23 @@ STRINGS: dict[str, str] = {
     "capture.status_white_balance_set": "White balance set for the rest of the session",
     "capture.status_white_balance_error": "Could not read that RAW to set white balance",
     "capture.camera_release_status": "Released camera from file manager, reconnecting…",
+    "capture.campaign_folder_lost": (
+        "Cannot write to {folder}. Reconnect the disk or restore write access; "
+        "capture resumes by itself."
+    ),
+    "capture.watched_folder_lost": (
+        "Watched folder unreachable: {folder}. Reconnect it; capture resumes by itself."
+    ),
+    "capture.folder_unwritable": (
+        "Cannot write to {folder}. Restore write access or free space; kept until then."
+    ),
+    "capture.stopped_unsaved": "{folder} not written: check the last photos when reopening.",
+    "capture.suspended_no_shot": "No photo: processing suspended. Fix the red banner, then {key}.",
+    "capture.processing_resumed": "Capture resumed.",
+    "project.open_unwritable": (
+        "Cannot write to {folder}. Reconnect the disk or restore write access, "
+        "then open again.\n{error}"
+    ),
     "capture.resume_processing": "Resume processing",
     "capture.photo_set_aside": "Earlier photo saved in UNNAMED, without a name: {names}.",
     "capture.photo_left_on_card": "Earlier photo left on the camera card: {names}.",
@@ -1243,6 +1285,32 @@ STRINGS: dict[str, str] = {
     "project.naming_group_book": "Names from the call number",
     "project.naming_fixed_book": "Photos taken: digits and replacements are locked.",
     "project.naming_invalid": "These naming settings were not applied: {problem}",
+    "project.book_none": "No photo yet.",
+    "project.book_cote_ok": "{cote}: {photos} photo(s), nothing missing",
+    "project.book_cote_check": "{cote}: {photos} photo(s), to check",
+    "project.book_last": "Last page: right {right}, left {left}",
+    "project.book_empty": "Pages without a photo: {pages}",
+    "project.book_later": "Later: {items}",
+    "project.book_page": "page {page}",
+    "project.book_piece": "insert {piece} of page {page}",
+    "project.book_redo": "To shoot again: {names}",
+    "project.book_waiting": "Asked for, never received: {names}",
+    "project.book_alerts": "Alerts: {items}",
+    "project.book_no_reason": "no reason given",
+    "project.book_more": "and {count} more",
+    "project.book_missing": "Photos listed but no longer in RAW/: {names}",
+    "project.book_ignored": "Files of RAW/ in no book: {names}",
+    "project.book_lost": "{count} note(s) could not be read.",
+    "project.book_rebuilt": "Book file missing or damaged: read from the photos, notes unknown.",
+    "project.book_backup": "Book file read from its backup copy.",
+    "project.book_newer": "Book file written by a newer version: update the software.",
+    "project.book_unreadable": "Summary unreadable, see LOGS/debug.log. Capture still works.",
+    "project.column_cote": "Call number",
+    "project.book_search_placeholder": "Find a call number or a name (Ctrl+F)",
+    "project.reset_campaign_confirm_book": (
+        "All photos are moved into a dated folder under BACKUP/, never deleted. The books "
+        "start again from nothing. Settings are kept. This cannot be undone in the app."
+    ),
     "project.idno_table_hint": (
         "One row per image taken. Names are built from the idno, there is no list to follow."
     ),
@@ -1486,6 +1554,17 @@ STRINGS: dict[str, str] = {
     "msg.value.simple_no_exports": "every export kind must be disabled when mode is 'simple'",
     "msg.book.idno_required": "a book campaign is named from the call number: {value!r}",
     "msg.book.no_exports": "every export kind must be disabled when mode is 'book'",
+    "msg.book.cote_resumed": "Call number already started as “{cote}”: same book.",
+    "msg.book.cote_close": "“{cote}” looks like “{other}”: safe, their photo names differ.",
+    "msg.book.cote_same_name": (
+        "Call number refused: same file name as “{other}”. Type a different one."
+    ),
+    "msg.book.cote_mixed": (
+        "Call number refused: its names would mix with “{other}”. Add “bis”, for example."
+    ),
+    "msg.book.cote_unusable": "Call number refused: add letters or digits.",
+    "msg.book.cote_too_long": "Call number refused: shorten it to {max} characters or fewer.",
+    "msg.book.cote_invisible": "Call number refused: invisible character. Type it again.",
     "msg.value.master_exports": (
         "the TIFF and JPEG master exports must be enabled when mode is 'master'"
     ),

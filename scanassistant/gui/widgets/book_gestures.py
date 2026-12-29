@@ -15,7 +15,9 @@ from scanassistant.gui.widgets.book_views import (
     find_item,
     item_label,
     key_name,
+    piece_code,
     pixel_font,
+    short_name,
 )
 from scanassistant.i18n import t
 
@@ -34,6 +36,14 @@ class BookKeys:
     previous: str
     next: str
     shoot: str
+    reject: str = "R"
+    side: str = "S"
+
+
+def skip_name(snapshot: BookSnapshot) -> str:
+    """La photo à refaire que « Retour arrière » passerait ; vide s'il fait autre chose."""
+    busy = snapshot.selected is not None or snapshot.gesture is not None
+    return "" if busy or snapshot.selected_view is not None else snapshot.redo_name
 
 
 def next_description(snapshot: BookSnapshot) -> str:
@@ -212,7 +222,7 @@ class NextName(QWidget):
         )
 
 
-_ACTIONS = ("piece", "same", "keep_open", "double", "later", "alert", "resume")
+_ACTIONS = ("piece", "same", "keep_open", "double", "later", "alert", "resume", "reject")
 _LABELS = {
     "piece": "book.insert",
     "same": "book.same_subject",
@@ -221,6 +231,7 @@ _LABELS = {
     "later": "book.piece_later",
     "alert": "book.alert",
     "resume": "book.resume",
+    "reject": "book.reject",
 }
 
 
@@ -246,15 +257,24 @@ class GesturePanel(QWidget):
             self.buttons[action] = button
             if action == "resume":
                 grid.addWidget(button, 2, 0, 1, 2, Qt.AlignmentFlag.AlignLeft)
+            elif action == "reject":
+                grid.addWidget(button, 2, 2)
             else:
                 grid.addWidget(button, index // 3, index % 3)
-        for button in list(self.buttons.values())[:-1]:
+        for action, button in self.buttons.items():
+            if action == "resume":
+                continue
             button.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         # Largeurs réservées : un libellé qui change ne déplace pas les autres boutons.
         self.buttons["keep_open"].reserve(t("book.keep_open"), t("book.back_to_pages"))
         self.buttons["later"].reserve(
-            t("book.piece_later"), t("book.page_later", page=999), t("book.cancel_later")
+            t("book.piece_later"),
+            t("book.page_later", page=999),
+            t("book.cancel_later"),
+            t("book.remove_piece", piece="999_9"),
         )
+        self.buttons["resume"].reserve(t("book.resume"), t("book.skip", name="999-999"))
+        self.buttons["reject"].reserve(t("book.reject"), t("book.reject_name", name="999_9-999"))
         self.buttons["alert"].reserve(t("book.alert"), t("book.remove_alert"))
 
         self.shoot_button = KeyButton(palette, t("book.shoot"), size=20, primary=True, stacked=True)
@@ -283,6 +303,7 @@ class GesturePanel(QWidget):
     def set_keys(self, keys: BookKeys) -> None:
         for action, button in self.buttons.items():
             button.set_key(key_name(getattr(keys, action)))
+        self._resume_key = keys.resume
         self.shoot_button.set_key(key_name(keys.shoot))
 
     def one_row_width(self) -> int:
@@ -335,7 +356,9 @@ class GesturePanel(QWidget):
         self.buttons["double"].set_state(
             enabled=snapshot.can_double, armed=snapshot.gesture is Gesture.DOUBLE
         )
-        if snapshot.later_cancels:
+        if snapshot.remove_piece is not None:
+            later = t("book.remove_piece", piece=piece_code(snapshot.remove_piece))
+        elif snapshot.later_cancels:
             later = t("book.cancel_later")
         elif snapshot.later_page is not None:
             later = t("book.page_later", page=snapshot.later_page)
@@ -346,4 +369,18 @@ class GesturePanel(QWidget):
             text=t("book.remove_alert" if snapshot.alert_on else "book.alert"),
             enabled=snapshot.can_alert,
         )
-        self.buttons["resume"].set_state(enabled=snapshot.can_resume)
+        skipped = skip_name(snapshot)
+        self.buttons["resume"].set_state(
+            text=t("book.skip", name=short_name(skipped, snapshot.idno))
+            if skipped
+            else t("book.resume"),
+            enabled=snapshot.can_resume,
+        )
+        target = snapshot.reject
+        named = target.ref is not None and not target.reason
+        self.buttons["reject"].set_state(
+            text=t("book.reject_name", name=short_name(target.name, snapshot.idno))
+            if named
+            else t("book.reject"),
+            enabled=named or target.reason == "choose",
+        )

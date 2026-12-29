@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -17,6 +17,7 @@ from typing import Any, NamedTuple
 from scanassistant.core.fs import FileSystem, RealFileSystem
 from scanassistant.core.naming import (
     CharTransform,
+    FileSafe,
     CounterConfig,
     NamingContext,
     NamingError,
@@ -135,6 +136,8 @@ class NamingConfig(Persisted):
     transforms: list[dict[str, Any]] = field(default_factory=_default_transforms)
     idno_pattern: str = ""
     chart_template: str = DEFAULT_CHART_TEMPLATE
+    # Posé par `Campaign` en mode Livre (jamais écrit) : la cote tapée devient un nom.
+    cote_names = False
 
     def build_template(self) -> NamingTemplate:
         """Name formula with its counter starting at `counter_start`."""
@@ -144,7 +147,16 @@ class NamingConfig(Persisted):
         return _build_chart_template(self.chart_template)
 
     def build_transforms(self) -> tuple[CharTransform, ...]:
-        return _build_transforms(self.transforms)
+        built = _build_transforms(self.transforms)
+        if not self.cote_names:
+            return built
+        # Livre : seule la cote devient un nom. Les remplacements de l'opérateur passent
+        # d'abord, dans l'ordre où ils s'appliquent à elle, puis ce qui reste refusé.
+        return (
+            *(t for t in built if t.scope == "field"),
+            *(replace(t, scope="field", fields=()) for t in built if t.scope == "name"),
+            FileSafe(),
+        )
 
 
 @dataclass
@@ -308,6 +320,17 @@ class Campaign(Persisted):
     # Written only when `mode` is "book" (`_to_dict`). "book": RAW only, like
     # "simple", named page by page from the call number of the register.
     book: BookConfig = field(default_factory=BookConfig)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        super().__setattr__(name, value)
+        if name not in ("mode", "naming"):
+            return
+        naming = self.__dict__.get("naming")
+        book = self.__dict__.get("mode") == MODE_BOOK
+        if isinstance(naming, NamingConfig) and naming.cote_names != book:
+            naming = replace(naming)  # l'objet peut être partagé avec une autre campagne
+            naming.cote_names = book
+            super().__setattr__("naming", naming)
 
     def validate(self) -> None:
         """Validates `campaign.json`. Raises `InvalidCampaignError` (E-10)."""

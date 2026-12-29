@@ -89,6 +89,8 @@ DEFAULT_SHORTCUTS: dict[str, dict[str, str]] = {
         "book_next_view": "Right",
         # Exchanges the live view and the photo shown large.
         "book_swap_view": "I",
+        # S: side (left or right pages), or side of a bound insert kept open.
+        "book_side": "S",
     },
     NAME_CONFLICT: {
         "option_1": "1",

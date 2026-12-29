@@ -142,6 +142,9 @@ class ProjectState(Persisted):
     # `book_left_on_card`: photos left on the card when capture stopped, to be told at
     # the next start.
     book_left_on_card: list[str] = field(default_factory=list)
+    # `book_reject`: the rejection of a stored photo under way, to finish after a
+    # power cut. Omitted while none.
+    book_reject: dict[str, str] | None = None
     # Images validated before their frame was found: their exports are not queued
     # yet. Omitted while empty.
     held_exports: list[CurrentImageState] = field(default_factory=list)
@@ -158,6 +161,7 @@ _OMITTED_AT_DEFAULT: dict[str, Any] = {
     "book_shots": [],
     "book_rename": None,
     "book_left_on_card": [],
+    "book_reject": None,
     "held_exports": [],
 }
 
@@ -199,7 +203,7 @@ _STATE_KEYS = frozenset(
         "ignored_files", "pause_queue", "error_images", "current_idno", "chart_armed",
         "file_marks", "last_frame", "unwritten_rows",
         "cursor_row", "book_shots", "book_rename", "held_exports",
-        "book_left_on_card",
+        "book_left_on_card", "book_reject",
     }
 )  # fmt: skip
 
@@ -235,6 +239,7 @@ def _from_dict(data: dict[str, Any], reader: Reader | None = None) -> ProjectSta
         book_shots=_book_shots(data.get("book_shots")),
         book_rename=_book_rename(data.get("book_rename")),
         book_left_on_card=_names(data.get("book_left_on_card")),
+        book_reject=_book_reject(data.get("book_reject")),
         held_exports=_held_exports(data.get("held_exports"), reader),
     )
     for key, value in data.items():
@@ -348,6 +353,13 @@ def _book_shots(value: Any) -> list[dict[str, Any]]:
 
 def _names(value: Any) -> list[str]:
     return [e for e in value if isinstance(e, str)] if isinstance(value, list) else []
+
+
+def _book_reject(value: Any) -> dict[str, str] | None:
+    if not isinstance(value, dict):
+        return None
+    entry = {k: v for k, v in value.items() if isinstance(v, str) and v}
+    return entry if {"idno", "name"} <= entry.keys() else None
 
 
 def _book_rename(value: Any) -> dict[str, str] | None:

@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import binascii
 import contextlib
+import os
 import sys
 from enum import Enum
 from pathlib import Path
@@ -67,6 +68,7 @@ from scanassistant.gui.screens.statistics import StatisticsScreen
 from scanassistant.gui.shortcuts import (
     CAPTURE,
     GLOBAL,
+    matches,
     merge_with_defaults,
 )
 from scanassistant.gui.shortcuts_window import ShortcutsWindow, shortcut_columns
@@ -315,7 +317,11 @@ class MainWindow(QMainWindow):
         self.history_dock.setWidget(self.history_panel)
         self.history_dock.setVisible(False)
         self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.history_dock)
-        for dock in (self.export_queue_dock, self.history_dock):
+        for panel, dock in (
+            (self.export_queue_panel, self.export_queue_dock),
+            (self.history_panel, self.history_dock),
+        ):
+            panel.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # a click must not take the shutter key
             dock.installEventFilter(self)
 
         self._build_menus()
@@ -887,7 +893,22 @@ class MainWindow(QMainWindow):
         screen = self._stack.currentWidget()
         self.context.camera_trace.action(f"screen opened {type(screen).__name__}")
 
+    def _is_open_campaign(self, root: Path) -> bool:
+        if self._lock is None:
+            return False
+        return os.path.realpath(self._lock.path.parent) == os.path.realpath(root)
+
     def _open_project(self, root: Path) -> None:
+        # The campaign already open: nothing to reload, and above all no capture to stop.
+        if self._is_open_campaign(root):
+            if self.capture_screen.session is not None:
+                return
+            if (
+                self._offline_session is not None
+                or self.positive_review_screen.has_pending_workers()
+            ):
+                self._show_project()
+                return
         # Opening another campaign releases the lock of this one.
         if reason := self._refusal(Request.OPEN_PROJECT):
             QMessageBox.warning(self, t("home.open_failed_title"), reason)
@@ -910,12 +931,15 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, t("home.open_failed_title"), format_business_error(exc))
             return
         except OSError as exc:
-            QMessageBox.critical(self, t("home.open_failed_title"), str(exc))
+            self._warn_open_failed(root, exc)
             return
         try:
             lock = acquire_lock(opened.paths.lock_file)
         except ScanAssistantError as exc:
             QMessageBox.critical(self, t("home.open_failed_title"), format_business_error(exc))
+            return
+        except OSError as exc:
+            self._warn_open_failed(root, exc)
             return
 
         self.statistics_screen.close()  # its session is the campaign left behind
@@ -945,6 +969,10 @@ class MainWindow(QMainWindow):
         )
         self._remember_recent(str(root))
         self._show_project()
+
+    def _warn_open_failed(self, root: Path, exc: OSError) -> None:
+        message = t("project.open_unwritable", folder=root, error=exc.strerror or exc)
+        QMessageBox.critical(self, t("home.open_failed_title"), message)
 
     def _remember_recent(self, path: str) -> None:
         self.context.config.general = self.context.config.general.with_recent_project(path)
@@ -1582,7 +1610,11 @@ class MainWindow(QMainWindow):
         self._unwire_capture_actions()
         self._refresh_history_panel()
         self.project_screen.refresh()
-        self.project_screen.show_capture_notice(self.capture_screen.take_stop_notice())
+        notices = (
+            self.capture_screen.take_stop_notice(),
+            self.capture_screen.take_storage_notice(),
+        )
+        self.project_screen.show_capture_notice("\n".join(n for n in notices if n))
         self._show_project()
 
     # --- full screen -------------------------------------------------------
@@ -1605,6 +1637,16 @@ class MainWindow(QMainWindow):
             and self.capture_screen.take_idno_key(event)
         ):
             self.activateWindow()
+            return True
+        # The shutter key typed in a floating panel still photographs.
+        if (
+            event.type() == QEvent.Type.KeyPress
+            and isinstance(event, QKeyEvent)
+            and watched in (self.export_queue_dock, self.history_dock)
+            and self._stack.currentWidget() is self.capture_screen
+            and matches(event, self.capture_screen.shutter_key)
+        ):
+            QApplication.sendEvent(self.capture_screen, event)
             return True
         return super().eventFilter(watched, event)
 

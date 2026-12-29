@@ -39,9 +39,11 @@ from scanassistant.gui.errors import format_business_error
 from scanassistant.gui.widgets.csv_table import CsvTableWidget
 from scanassistant.gui.widgets.decimal_input import DecimalSpinBox
 from scanassistant.gui.widgets.naming_settings import NamingSettingsWidget
+from scanassistant.gui.wizard.folder_defaults import recent_projects, safe_folders
 from scanassistant.i18n import localized, t
 from scanassistant.imaging import framing as framing_module
 from scanassistant.project.campaign import (
+    BOOK_DIGITS,
     DEFAULT_CHART_TEMPLATE,
     MODE_BOOK,
     MODE_MASTER,
@@ -97,6 +99,10 @@ class IdentityPage(QWizardPage):
         self.mode_hint = QLabel()
         self.mode_hint.setProperty("role", "secondary")
         self.mode_hint.setWordWrap(True)
+        # The only naming choice of a book: it replaces the whole naming page.
+        self.digits_combo = QComboBox()
+        for digits in BOOK_DIGITS:
+            self.digits_combo.addItem(str(digits), digits)
 
         # Clones every setting *except* identity (name/description must stay
         # unique per campaign) and folders/CSV (instance-specific): framing,
@@ -114,12 +120,21 @@ class IdentityPage(QWizardPage):
         form.addRow(t("wizard.step1.institution"), self.institution_edit)
         form.addRow(t("wizard.step1.mode"), self.mode_combo)
         form.addRow("", self.mode_hint)
+        form.addRow(t("naming.book_digits"), self.digits_combo)
+        self._form = form
         form.addRow("", clone_button)
         form.addRow("", self.clone_label)
         self._on_mode_changed()
 
+    def digits(self) -> int:
+        return int(self.digits_combo.currentData())
+
     def _on_mode_changed(self, _index: int = 0) -> None:
         self.mode_hint.setText(t(f"wizard.step1.hint_{self.mode_combo.currentData()}"))
+        if hasattr(self, "_form"):
+            self._form.setRowVisible(
+                self.digits_combo, self.mode_combo.currentData() == MODE_BOOK
+            )
         self.mode_changed.emit()
 
     def isComplete(self) -> bool:
@@ -185,9 +200,24 @@ class FoldersPage(QWizardPage):
         layout = QVBoxLayout(self)
         layout.addLayout(form)
         layout.addWidget(watched_help)
+        self._proposed: tuple[str, str] = ("", "")
 
     def initializePage(self) -> None:
+        self._propose_folders()
         self._on_changed()
+
+    def _propose_folders(self) -> None:
+        """Fills empty fields for a book; takes the proposal back for another mode."""
+        edits = (self.parent_dir_edit, self.watched_folder_edit)
+        if self._identity_page.mode_combo.currentData() != MODE_BOOK:
+            for edit, proposed in zip(edits, self._proposed, strict=True):
+                if proposed and edit.text() == proposed:
+                    edit.clear()
+            return
+        self._proposed = safe_folders(recent_projects())
+        for edit, proposed in zip(edits, self._proposed, strict=True):
+            if proposed and not edit.text().strip():
+                edit.setText(proposed)
 
     def _browse_parent(self) -> None:
         path = QFileDialog.getExistingDirectory(self, t("wizard.step2.location"))
@@ -424,8 +454,6 @@ class NamingPage(QWizardPage):
         self.name_column_edit.setText(template.naming.csv_column)
         # Idno settings are cloned too (a CSV file never is).
         self.settings.load(template.naming)
-        if template.mode == MODE_BOOK:
-            self.settings.set_digits(template.book.digits)
         self._select_source(template.naming.source)
 
 
@@ -713,7 +741,7 @@ class SummaryPage(QWizardPage):
             f"{t('wizard.step2.watched_folder')}: {w.folders_page.watched_folder_edit.text()}",
         ]
         if w.mode == MODE_BOOK:
-            lines.append(f"{t('naming.book_digits')}: {w.naming_page.settings.digits()}")
+            lines.append(f"{t('naming.book_digits')}: {w.identity_page.digits()}")
         elif w.naming_page.source == "idno":
             lines.append(
                 f"{t('naming.source')}: {t('naming.source_idno')}"
@@ -747,13 +775,13 @@ class NewCampaignWizard(QWizard):
         self.metadata_page = MetadataPage()
 
         self.addPage(self.identity_page)
-        self.addPage(self.folders_page)
+        self._folders_page_id = self.addPage(self.folders_page)
         self._naming_page_id = self.addPage(self.naming_page)
         self._framing_page_id = self.addPage(self.framing_page)
         self._master_page_id = self.addPage(self.master_page)
         self._exports_page_id = self.addPage(self.exports_page)
         self._metadata_page_id = self.addPage(self.metadata_page)
-        self.addPage(SummaryPage())
+        self._summary_page_id = self.addPage(SummaryPage())
 
         self.result_campaign: CreatedCampaign | None = None
         self._template: Campaign | None = None
@@ -789,8 +817,12 @@ class NewCampaignWizard(QWizard):
         # forced off, see `_build_campaign`): skipped outright rather than
         # shown disabled. Master mode swaps the framing page for the square-frame one.
         current = self.currentId()
+        # A book has nothing to name (call numbers, at capture) and no export to
+        # carry metadata: name and digits, folders, then the summary.
+        if self.mode == MODE_BOOK and current == self._folders_page_id:
+            return self._summary_page_id
         if current == self._naming_page_id:
-            if self.mode in (MODE_SIMPLE, MODE_BOOK):
+            if self.mode == MODE_SIMPLE:
                 return self._metadata_page_id
             if self.mode == MODE_MASTER:
                 return self._master_page_id
@@ -811,6 +843,10 @@ class NewCampaignWizard(QWizard):
             )
         )
         self.naming_page.apply_template(template)
+        if template.mode == MODE_BOOK:
+            self.identity_page.digits_combo.setCurrentIndex(
+                self.identity_page.digits_combo.findData(template.book.digits)
+            )
         # A book has no framing or exports to hand over: the pages keep theirs.
         if template.mode != MODE_BOOK:
             self.framing_page.apply_template(template)
@@ -899,7 +935,7 @@ class NewCampaignWizard(QWizard):
 
         campaign.mode = self.mode
         if campaign.mode == MODE_BOOK:
-            campaign.book.digits = self.naming_page.settings.digits()
+            campaign.book.digits = self.identity_page.digits()
         if campaign.mode == MODE_MASTER:
             # Same single-source-of-truth rule as "simple" below, whatever the pages hold.
             campaign.framing.enabled = True

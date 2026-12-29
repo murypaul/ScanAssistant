@@ -380,6 +380,7 @@ _STRINGS: dict[str, str] = {
     "preferences.shortcut_book_resume": "Reprendre la suite",
     "preferences.shortcut_book_previous_view": "Vue précédente",
     "preferences.shortcut_book_next_view": "Vue suivante",
+    "preferences.shortcut_book_side": "Changer de côté (pages gauches ou droites)",
     "preferences.shortcut_book_swap_view": "Échanger live view et photo",
     "preferences.shortcut_pick_white_balance": "Choisir la balance des blancs",
     "preferences.shortcut_stop_capture": "Arrêter la prise de vue",
@@ -517,8 +518,33 @@ _STRINGS: dict[str, str] = {
     "book.key.enter": "Entrée",
     "book.key.escape": "Échap",
     "book.shot_no_camera": (
-        "Boîtier non piloté (voir Préférences) : aucune photo demandée. Déclenchez au boîtier."
+        "Appareil non piloté : {stop}, puis Fichier > Préférences > Appareil. "
+        "Ou déclenchez au boîtier."
     ),
+    "book.shot_paused": "En pause : {pause} pour reprendre, puis {key}.",
+    "book.camera_off": (
+        "Appareil non piloté : {stop}, puis Fichier > Préférences > Appareil, cocher "
+        "« Activer l'appareil relié », puis relancer ScanAssistant."
+    ),
+    "book.reject": "Rejeter",
+    "book.reject_name": "Rejeter {name}",
+    "book.skip": "Passer {name}",
+    "book.skipped": "{name} passée : la place reste vide.",
+    "book.rejected_note": "{name} rejetée. {key} : la refaire. {back} : passer.",
+    "book.reject_again": "{name} déjà rejetée. {shoot} : la refaire. {back} : passer.",
+    "book.reject_receiving": "Photo en cours de réception : {key} quand elle est rangée.",
+    "book.reject_paused": "En pause, une photo en attente : {pause} pour reprendre, puis {key}.",
+    "book.reject_pending": "Photo en cours de réception : {key} quand elle est rangée.",
+    "book.reject_choose": (
+        "{subject} : {count} vues. Cliquez celle à rejeter, puis {key}. Rien de rejeté."
+    ),
+    "book.reject_empty": "{subject} : aucune photo à rejeter.",
+    "book.reject_none": "Aucune photo à rejeter : cliquez la page, puis {key}.",
+    "book.reject_failed": "{name} non rejetée, fichier intact : {error}",
+    "book.remove_piece": "Retirer la pièce {piece}",
+    "book.first_page": "Première page",
+    "book.alert_resume_hint": "{key} : reprendre la prise",
+    "book.inset_receiving": "Réception : {name}",
     "book.shot_not_connected": (
         "Boîtier non détecté : branchez-le, allumez-le, puis {key}. Aucune page prise."
     ),
@@ -620,6 +646,28 @@ _STRINGS: dict[str, str] = {
     "capture.status_white_balance_set": "Balance des blancs réglée pour le reste de la séance",
     "capture.status_white_balance_error": "RAW illisible : balance des blancs non réglée",
     "capture.camera_release_status": "Appareil libéré du gestionnaire de fichiers, reconnexion…",
+    "capture.campaign_folder_lost": (
+        "Écriture impossible dans {folder}. Rebrancher le disque ou rétablir l'écriture ; "
+        "la prise reprend seule."
+    ),
+    "capture.watched_folder_lost": (
+        "Dossier surveillé inaccessible : {folder}. Le rebrancher ; la prise reprend seule."
+    ),
+    "capture.folder_unwritable": (
+        "Écriture impossible dans {folder}. Rétablir l'écriture ou libérer de la place ; "
+        "gardé en attendant."
+    ),
+    "capture.stopped_unsaved": (
+        "{folder} non écrit : vérifier les dernières photos à la réouverture."
+    ),
+    "capture.suspended_no_shot": (
+        "Pas de PDV : traitement suspendu. Régler le bandeau rouge, puis {key}."
+    ),
+    "capture.processing_resumed": "Prise reprise.",
+    "project.open_unwritable": (
+        "Écriture impossible dans {folder}. Rebrancher le disque ou rétablir l'écriture, "
+        "puis rouvrir.\n{error}"
+    ),
     "capture.resume_processing": "Reprendre le traitement",
     "capture.photo_set_aside": "Photo antérieure rangée dans UNNAMED, sans nom : {names}.",
     "capture.photo_left_on_card": "Photo antérieure restée sur la carte : {names}.",
@@ -1034,6 +1082,32 @@ _STRINGS: dict[str, str] = {
     "project.naming_group_book": "Noms tirés de la cote",
     "project.naming_fixed_book": "Prise commencée : chiffres et remplacements verrouillés.",
     "project.naming_invalid": "Nommage non appliqué : {problem}",
+    "project.book_none": "Aucune photo pour l'instant.",
+    "project.book_cote_ok": "{cote} : {photos} photo(s), rien ne manque",
+    "project.book_cote_check": "{cote} : {photos} photo(s), à voir",
+    "project.book_last": "Dernière page : droite {right}, gauche {left}",
+    "project.book_empty": "Pages sans photo : {pages}",
+    "project.book_later": "Plus tard : {items}",
+    "project.book_page": "page {page}",
+    "project.book_piece": "pièce {piece} de la page {page}",
+    "project.book_redo": "À refaire : {names}",
+    "project.book_waiting": "Demandées, jamais reçues : {names}",
+    "project.book_alerts": "Alertes : {items}",
+    "project.book_no_reason": "sans motif",
+    "project.book_more": "et {count} autres",
+    "project.book_missing": "Photos notées mais absentes de RAW/ : {names}",
+    "project.book_ignored": "Fichiers de RAW/ hors de tout registre : {names}",
+    "project.book_lost": "{count} annotation(s) illisible(s).",
+    "project.book_rebuilt": "Fichier des registres absent ou abîmé : lu depuis les photos, sans notes.",
+    "project.book_backup": "Fichier des registres lu depuis sa copie de secours.",
+    "project.book_newer": "Registres écrits par une version plus récente : mettez à jour.",
+    "project.book_unreadable": "Résumé illisible, voir LOGS/debug.log. La prise reste possible.",
+    "project.column_cote": "Cote",
+    "project.book_search_placeholder": "Chercher une cote ou un nom (Ctrl+F)",
+    "project.reset_campaign_confirm_book": (
+        "Toutes les photos vont dans un dossier daté de BACKUP/, rien n'est supprimé. Les "
+        "registres repartent de zéro. Les réglages sont gardés. Annulation impossible."
+    ),
     "project.idno_table_hint": (
         "Une ligne par image prise. Les noms viennent de l'idno, sans liste à suivre."
     ),
@@ -1277,6 +1351,17 @@ _STRINGS: dict[str, str] = {
     "msg.value.simple_no_exports": "tous les exports doivent être désactivés en mode 'simple'",
     "msg.book.idno_required": "une campagne Livre est nommée par la cote : {value!r}",
     "msg.book.no_exports": "tous les exports doivent être désactivés en mode 'book'",
+    "msg.book.cote_resumed": "Cote déjà commencée sous « {cote} » : même registre.",
+    "msg.book.cote_close": "Cote « {cote} » proche de « {other} » : sans risque, noms distincts.",
+    "msg.book.cote_same_name": (
+        "Cote refusée : même nom de fichier que « {other} ». Tapez une cote différente."
+    ),
+    "msg.book.cote_mixed": (
+        "Cote refusée : ses noms se mêleraient à ceux de « {other} ». Ajoutez « bis », par exemple."
+    ),
+    "msg.book.cote_unusable": "Cote refusée : ajoutez des lettres ou des chiffres.",
+    "msg.book.cote_too_long": "Cote refusée : raccourcissez-la à {max} caractères au plus.",
+    "msg.book.cote_invisible": "Cote refusée : caractère invisible. Retapez-la.",
     "msg.value.master_exports": (
         "les exports TIFF et JPEG master doivent être activés en mode 'master'"
     ),

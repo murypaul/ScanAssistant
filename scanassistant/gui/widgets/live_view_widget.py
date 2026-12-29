@@ -19,7 +19,7 @@ from dataclasses import replace
 from functools import lru_cache
 
 import numpy as np
-from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
     QCursor,
@@ -34,11 +34,13 @@ from PySide6.QtGui import (
     QWheelEvent,
 )
 from PySide6.QtWidgets import (
+    QApplication,
     QComboBox,
     QGraphicsDropShadowEffect,
     QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -200,6 +202,9 @@ def image_from_live_view_frame(frame: LiveViewFrame) -> QImage:
         frame.rgb_bytes, frame.width, frame.height, frame.width * 3, QImage.Format.Format_RGB888
     )
     return image.copy()
+
+
+_CLICK_FOCUS = Qt.FocusPolicy.ClickFocus.value
 
 
 class _MeasuredFps:
@@ -636,6 +641,38 @@ class LiveViewWidget(QWidget):
         self.expanded = False
         self.setMouseTracking(True)
         self._apply_opacity()
+        self._keep_keys_on_screen()
+
+    def _keep_keys_on_screen(self) -> None:
+        """A click on a control of the panel leaves the keys to the screen; the opacity
+        value, the one place to type, gives them back once entered."""
+        for widget in self.findChildren(QWidget):
+            if isinstance(widget, QLineEdit):
+                widget.installEventFilter(self)
+            else:
+                widget.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if event.type() != QEvent.Type.KeyPress or not isinstance(watched, QLineEdit):
+            return super().eventFilter(watched, event)
+        key = event.key()
+        if key not in (
+            Qt.Key.Key_Space,
+            Qt.Key.Key_Return,
+            Qt.Key.Key_Enter,
+            Qt.Key.Key_Escape,
+        ):
+            return super().eventFilter(watched, event)
+        screen = self.parentWidget()
+        while screen is not None and not screen.focusPolicy().value & _CLICK_FOCUS:
+            screen = screen.parentWidget()
+        if screen is None:
+            watched.clearFocus()
+            return True
+        screen.setFocus()  # leaving the field enters what was typed
+        if key == Qt.Key.Key_Space:
+            QApplication.sendEvent(screen, event)
+        return True
 
     @staticmethod
     def _overlay_text_button(text: str, tooltip: str) -> QPushButton:

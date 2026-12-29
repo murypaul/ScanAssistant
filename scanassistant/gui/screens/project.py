@@ -40,7 +40,8 @@ from scanassistant.core.bulk_export import export_derivatives
 from scanassistant.core.campaign_reset import reset_campaign
 from scanassistant.core.fs import RealFileSystem
 from scanassistant.gui.errors import format_business_error
-from scanassistant.gui.widgets.csv_table import CsvTableWidget
+from scanassistant.gui.screens.project_book import format_book_summary
+from scanassistant.gui.widgets.csv_table import CsvTableWidget, ordered_columns
 from scanassistant.gui.widgets.decimal_input import DecimalSpinBox
 from scanassistant.gui.widgets.export_queue_panel import ExportQueuePanel
 from scanassistant.gui.widgets.log_table import LogTableWidget
@@ -49,6 +50,7 @@ from scanassistant.i18n import localized, t
 from scanassistant.imaging import framing
 from scanassistant.journal.journal import Journal
 from scanassistant.journal.techlog import get_logger
+from scanassistant.project.book_summary import page_order, read_book_summary
 from scanassistant.project.campaign import (
     MODE_BOOK,
     MODE_MASTER,
@@ -246,6 +248,13 @@ class ProjectScreen(QWidget):
     def _build_summary_tab(self) -> QWidget:
         self._summary_name_label = QLabel()
         self._summary_counts_label = QLabel()
+        # Book campaigns: what is missing, call number by call number.
+        self._book_summary_label = QLabel()
+        self._book_summary_label.setWordWrap(True)
+        self._book_summary_label.setTextFormat(Qt.TextFormat.PlainText)  # quotes alert texts
+        self._book_summary_label.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
         self._summary_paths_label = QLabel()
         self._summary_paths_label.setWordWrap(True)
         self._summary_paths_label.setProperty("role", "secondary")
@@ -274,18 +283,24 @@ class ProjectScreen(QWidget):
         identity_form.addRow(t("wizard.step1.institution"), self.institution_edit)
         identity_form.addRow(t("wizard.step1.negative_format"), self.negative_format_edit)
 
-        reset_button = QPushButton(t("project.reset_campaign_button"))
-        reset_button.setProperty("role", "destructive")
-        reset_button.clicked.connect(self._reset_campaign)
+        # Small and at the top: far from the button that starts capture.
+        self.reset_button = QPushButton(t("project.reset_campaign_button"))
+        self.reset_button.setFlat(True)
+        self.reset_button.setProperty("role", "secondary")
+        self.reset_button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.reset_button.clicked.connect(self._reset_campaign)
+
+        title_row = QHBoxLayout()
+        title_row.addWidget(self._summary_name_label, 1)
+        title_row.addWidget(self.reset_button)
 
         layout = QVBoxLayout()
-        layout.addWidget(self._summary_name_label)
+        layout.addLayout(title_row)
         layout.addWidget(self._summary_counts_label)
+        layout.addWidget(self._book_summary_label)
         layout.addWidget(self._summary_paths_label)
         layout.addSpacing(16)
         layout.addLayout(identity_form)
-        layout.addSpacing(16)
-        layout.addWidget(reset_button)
         layout.addStretch(1)
         widget = QWidget()
         widget.setLayout(layout)
@@ -296,11 +311,17 @@ class ProjectScreen(QWidget):
             return
         self._summary_name_label.setText(self.campaign.name)
         self._summary_name_label.setStyleSheet("font-size: 16pt; font-weight: bold;")
-        total = len(self.inventory.rows)
-        done = sum(1 for row in self.inventory.rows if row[STATUS_COLUMN] == "done")
-        self._summary_counts_label.setText(
-            t("project.summary_counts", done=done, total=total, remaining=total - done)
-        )
+        book = self.campaign.mode == MODE_BOOK
+        self._summary_counts_label.setVisible(not book)
+        self._book_summary_label.setVisible(book)
+        if book:
+            self._book_summary_label.setText(self._book_summary_text())
+        else:
+            total = len(self.inventory.rows)
+            done = sum(1 for row in self.inventory.rows if row[STATUS_COLUMN] == "done")
+            self._summary_counts_label.setText(
+                t("project.summary_counts", done=done, total=total, remaining=total - done)
+            )
         self._summary_paths_label.setText(t("project.summary_root", root=str(self.paths.root)))
 
         widgets = (
@@ -316,6 +337,26 @@ class ProjectScreen(QWidget):
             self.operator_edit.setText(self.campaign.operator)
             self.institution_edit.setText(self.campaign.institution)
             self.negative_format_edit.setText(self.campaign.negative_format)
+
+    def _book_summary_text(self) -> str:
+        campaign = self.campaign
+        assert campaign is not None and self.inventory is not None and self.paths is not None
+        try:
+            return format_book_summary(
+                read_book_summary(
+                    self.paths.root,
+                    self.paths.raw_dir,
+                    self.inventory.rows,
+                    self.inventory.name_column,
+                    extensions=campaign.capture.extensions,
+                    digits=campaign.book.digits,
+                    transforms=campaign.naming.build_transforms(),
+                ),
+                campaign.book.digits,
+            )
+        except Exception:  # raised in a Qt slot, it would be lost and the screen half filled
+            get_logger().exception("book summary not shown")
+            return t("project.book_unreadable")
 
     def show_settings_tab(self) -> None:
         """Project ▸ Campaign settings…"""
@@ -335,8 +376,11 @@ class ProjectScreen(QWidget):
             return
         if self.inventory is None or self.state is None:
             return
+        book = self.campaign is not None and self.campaign.mode == MODE_BOOK
         answer = QMessageBox.question(
-            self, t("project.reset_campaign_title"), t("project.reset_campaign_confirm")
+            self,
+            t("project.reset_campaign_title"),
+            t("project.reset_campaign_confirm_book" if book else "project.reset_campaign_confirm"),
         )
         if answer != QMessageBox.StandardButton.Yes:
             return
@@ -591,7 +635,7 @@ class ProjectScreen(QWidget):
             self._tabs.indexOf(self._csv_tab_widget),
             t("project.tab_images") if by_idno else t("project.tab_csv"),
         )
-        self.csv_table_hint.setVisible(by_idno)
+        self.csv_table_hint.setVisible(by_idno and not book)
 
     def _photos_taken(self) -> bool:
         """A photo is in the inventory or in RAW/ (which counts if the list was lost)."""
@@ -1160,11 +1204,15 @@ class ProjectScreen(QWidget):
         if self.inventory is None:
             return
         rows = self.inventory.rows
-        if filter_status:
+        book = self.campaign is not None and self.campaign.mode == MODE_BOOK
+        if filter_status and not book:  # the filter is hidden for a book
             rows = [r for r in rows if r[STATUS_COLUMN] == filter_status]
         if filter_text:
             needle = filter_text.lower()
-            rows = [r for r in rows if needle in r[self.inventory.name_column].lower()]
+            searched = [self.inventory.name_column, *(["idno"] if book else [])]
+            rows = [r for r in rows if any(needle in r.get(c, "").lower() for c in searched)]
+        if book:
+            rows = self._in_page_order(rows)
         # An idno campaign has no list to follow, hence no cursor to show.
         by_idno = self.campaign is not None and self.campaign.naming.source == "idno"
         cursor = (
@@ -1178,6 +1226,40 @@ class ProjectScreen(QWidget):
             rows=rows,
             cursor=cursor,
         )
+        self._show_columns(book, rows)
+
+    def _in_page_order(self, rows: list[dict[str, str]]) -> list[dict[str, str]]:
+        """Book images by call number then page; the list itself keeps its order."""
+        assert self.campaign is not None and self.inventory is not None
+        name_column = self.inventory.name_column
+        digits = self.campaign.book.digits
+        try:
+            transforms = self.campaign.naming.build_transforms()
+            return sorted(
+                rows,
+                key=lambda r: page_order(
+                    r.get(name_column, ""), r.get("idno", ""), digits, transforms
+                ),
+            )
+        except Exception:
+            get_logger().exception("book images not sorted")
+            return rows
+
+    def _show_columns(self, book: bool, rows: list[dict[str, str]]) -> None:
+        """A book shows the name and the call number (the status only if one is not done)."""
+        self.csv_status_filter.setVisible(not book)
+        self.csv_search_edit.setPlaceholderText(
+            t("project.book_search_placeholder" if book else "project.csv_search_placeholder")
+        )
+        assert self.inventory is not None
+        columns = ordered_columns(self.inventory.fieldnames, self.inventory.name_column)
+        useful = {self.inventory.name_column, "idno"}
+        if any(r.get(STATUS_COLUMN) != "done" for r in rows):
+            useful.add(STATUS_COLUMN)
+        for index, column in enumerate(["", *columns]):  # column 0: line number
+            self.csv_table.setColumnHidden(index, book and column not in useful)
+            if book and column == "idno":
+                self.csv_table.horizontalHeaderItem(index).setText(t("project.column_cote"))
 
     def refresh_csv_view(self) -> None:
         """Re-applies the current filter (e.g. after an external cursor change)."""

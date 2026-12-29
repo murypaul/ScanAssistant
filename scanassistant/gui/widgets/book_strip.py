@@ -6,7 +6,7 @@ millisecondes sur un registre de plusieurs centaines de pages."""
 from __future__ import annotations
 
 from PySide6.QtCore import QRect, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QShowEvent
+from PySide6.QtGui import QIntValidator, QShowEvent
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from scanassistant.core.book_types import (
@@ -26,6 +26,7 @@ from scanassistant.gui.widgets.book_views import (
     CardCanvas,
     KeyButton,
     Palette,
+    ShootingEdit,
     caption_metrics,
     piece_code,
     short_name,
@@ -103,11 +104,16 @@ class BookStrip(QWidget):
     filter_chosen = Signal(object)  # Filter
     item_chosen = Signal(object)  # Item cliqué
     view_chosen = Signal(object)  # ViewRef d'une double page
+    first_page_chosen = Signal(int)
+    first_page_closed = Signal()  # saisie finie : rendre le clavier à la prise
+    shoot_requested = Signal()
 
     def __init__(
         self,
         palette: Palette,
         images: BookImages,
+        key_side: str = "",
+        key_shoot: str = "Space",
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -116,6 +122,7 @@ class BookStrip(QWidget):
         self._ratio: float | None = None
         self._next_rect: QRect | None = None
         self._shown_once = False
+        self._side_key = key_side
 
         def label(style: str) -> QLabel:
             widget = QLabel()
@@ -136,6 +143,31 @@ class BookStrip(QWidget):
             button.clicked.connect(lambda _checked=False, s=side: self.side_chosen.emit(s))
             self.side_buttons[side] = button
             sides.addWidget(button, 1)
+
+        # Cote encore sans photo : un registre peut être repris à n'importe quelle page.
+        self.first_edit = ShootingEdit(key_shoot)
+        self.first_edit.setValidator(QIntValidator(1, 99999, self.first_edit))
+        self.first_edit.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        self.first_edit.setFixedWidth(96)
+        self.first_edit.setStyleSheet(
+            f"background: {palette.background}; color: {palette.text};"
+            f" border: 1px solid {palette.button_border}; border-radius: 5px; padding: 4px;"
+        )
+        self.first_edit.editingFinished.connect(self.commit_first_page)
+        self.first_edit.returnPressed.connect(self._close_first_page)
+        self.first_edit.dismissed.connect(self._dismiss_first_page)
+        self.first_edit.shoot_pressed.connect(self._shoot_from_first_page)
+        self.first_edit.always_shoots = True  # des chiffres seulement : rien à écrire
+        self.first_row = QWidget()
+        self.first_row.setStyleSheet("background: transparent;")
+        first = QHBoxLayout(self.first_row)
+        first.setContentsMargins(0, 0, 0, 0)
+        heading_first = label(f"color: {palette.text}; font-size: 14px;")
+        heading_first.setText(t("book.first_page"))
+        first.addWidget(heading_first)
+        first.addWidget(self.first_edit)
+        first.addStretch(1)
+        self.first_row.hide()
 
         self.filter_buttons: dict[Filter, KeyButton] = {}
         filters = QHBoxLayout()
@@ -166,6 +198,8 @@ class BookStrip(QWidget):
         for row in (heading, sides, filters):
             row.setContentsMargins(9, 0, 9, 0)
             layout.addLayout(row)
+        first.setContentsMargins(9, 0, 9, 0)
+        layout.insertWidget(2, self.first_row)
         layout.addLayout(columns)
         layout.addWidget(self.canvas, 1)
         self.setObjectName("bookStrip")
@@ -187,8 +221,10 @@ class BookStrip(QWidget):
             if snapshot.photo_count == 1
             else t("book.photos", count=snapshot.photo_count)
         )
-        for side, button in self.side_buttons.items():
-            button.set_state(armed=side == snapshot.side)
+        self._show_side_keys()
+        self.first_row.setVisible(snapshot.can_set_first and bool(snapshot.idno))
+        if not self.first_edit.hasFocus() or previous is None or previous.idno != snapshot.idno:
+            self.first_edit.setText(str(snapshot.next_item.page))
         texts = {
             Filter.ALL: t("book.filter_all"),
             Filter.LATER: t("book.filter_later", count=snapshot.later_count),
@@ -219,6 +255,46 @@ class BookStrip(QWidget):
         )
         if moved and following:
             self.reveal_next()
+
+    def set_keys(self, key_side: str, key_shoot: str) -> None:
+        self._side_key = key_side
+        self.first_edit.shoot_key = key_shoot
+        self._show_side_keys()
+
+    def _show_side_keys(self) -> None:
+        """La touche s'écrit sur le bouton qu'elle choisirait."""
+        current = self._snapshot.side if self._snapshot is not None else Side.RIGHT
+        for side, button in self.side_buttons.items():
+            button.set_key(self._side_key if side != current else "")
+            button.set_state(armed=side == current)
+
+    # --- page de départ ---------------------------------------------------------------------
+
+    def field_focused(self) -> bool:
+        return self.first_edit.hasFocus()
+
+    def commit_first_page(self) -> None:
+        snapshot = self._snapshot
+        text = self.first_edit.text()
+        if snapshot is None or not snapshot.can_set_first or not text.isdigit():
+            return
+        if self.first_edit.isModified() and int(text) >= 1:
+            self.first_edit.setModified(False)
+            self.first_page_chosen.emit(int(text))
+
+    def _close_first_page(self) -> None:
+        self.first_edit.clearFocus()
+        self.first_page_closed.emit()
+
+    def _dismiss_first_page(self) -> None:
+        if self._snapshot is not None:
+            self.first_edit.setText(str(self._snapshot.next_item.page))
+        self._close_first_page()
+
+    def _shoot_from_first_page(self) -> None:
+        self.commit_first_page()
+        self._close_first_page()
+        self.shoot_requested.emit()
 
     def reveal_next(self) -> None:
         """Ramène la prochaine photo à l'écran."""
