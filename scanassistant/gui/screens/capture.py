@@ -1349,7 +1349,7 @@ class CaptureScreen(QWidget):
         self._pump_crash_logged = False
         if self._pump_disk_crash and not self.session.disk_trouble:
             self._pump_disk_crash = False
-            self._clear_warning(_CODE_DISK)
+            self._clear_warning(_CODE_DISK, (None,))  # that banner names no action
         self._dispatch(events)
         try:
             self._follow_held_frames()
@@ -1371,7 +1371,12 @@ class CaptureScreen(QWidget):
             shown = self._last_warning is not None and self._last_warning[1] is warning
             if warning is not None and shown:
                 self._hide_warning_banner()
-        elif self._storage_warning is None:
+        elif self._storage_warning is None or (
+            # Another warning took its place and has gone since: the trouble lasts.
+            self.warning_banner_widget.isHidden()
+            and self._last_warning is not None
+            and self._last_warning[1] is not self._storage_warning
+        ):
             self._storage_warning = {"message": t("capture.folder_unwritable", folder=folder)}
             self._show_warning_banner(_CODE_UNWRITABLE, self._storage_warning)
 
@@ -1503,7 +1508,7 @@ class CaptureScreen(QWidget):
             if event.code != "E-13":
                 self._set_status(t("capture.processing_resumed"))
         elif isinstance(event, WarningCleared):
-            self._clear_warning(event.code)
+            self._clear_warning(event.code, event.actions)
         elif isinstance(event, WarningEvent):
             self._set_status(format_warning(event.code, event.details))
             self._show_warning_banner(event.code, event.details)
@@ -1561,9 +1566,12 @@ class CaptureScreen(QWidget):
     def _hide_warning_banner(self) -> None:
         self.warning_banner_widget.setVisible(False)
 
-    def _clear_warning(self, code: str) -> None:
-        """Takes down the banner of `code`, when it is still the one shown."""
-        if self._last_warning is not None and self._last_warning[0] == code:
+    def _clear_warning(self, code: str, actions: tuple[str | None, ...]) -> None:
+        """Takes down the banner of `code` for `actions`, when it is still the one shown."""
+        if self._last_warning is None:
+            return
+        shown, details = self._last_warning
+        if shown == code and details.get("action") in actions:
             self._hide_warning_banner()
 
     def _show_warning_detail(self) -> None:

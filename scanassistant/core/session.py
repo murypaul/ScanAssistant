@@ -3045,7 +3045,7 @@ class CaptureSession:
         }
         if self._disk_failures:
             return []
-        return [WarningCleared(code=_CODE_DISK)]
+        return [WarningCleared(code=_CODE_DISK, actions=_RETRIED_ACTIONS)]
 
     def _taken_names(self) -> set[str]:
         """Names used by a file in RAW/TIFF/JPEG_* or by an inventory row.

@@ -115,9 +115,11 @@ class CriticalResolved:
 
 @dataclass(frozen=True)
 class WarningCleared:
-    """What the warning `code` reported has since succeeded: its banner can go."""
+    """What the warning `code` reported for one of `actions` has since succeeded: its
+    banner can go. Other troubles share the code, and keep theirs."""
 
     code: str
+    actions: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

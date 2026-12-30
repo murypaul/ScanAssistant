@@ -92,6 +92,13 @@ def _leftovers(
     for raw in raws.values():
         sizes.setdefault(raw.stat().st_size, []).append(raw)
     found: list[IgnoredFile] = []
+    digests: dict[Path, str] = {}  # uncompressed photos all have the same size
+
+    def digest(raw: Path) -> str:
+        if raw not in digests:
+            digests[raw] = fs.sha256(raw)
+        return digests[raw]
+
     try:
         files = [p for p in fs.list_dir(folder) if p.is_file()]
         for path in files:
@@ -103,7 +110,7 @@ def _leftovers(
                 for d in stored
             )
             same = sizes.get(stat.size, [])
-            if logged or (same and fs.sha256(path) in {fs.sha256(raw) for raw in same}):
+            if logged or (same and digest(path) in {digest(raw) for raw in same}):
                 found.append(IgnoredFile(path.name, stat.size, stat.mtime, "leftover"))
     except OSError:
         return found  # out of reach: its files will be asked about at the start

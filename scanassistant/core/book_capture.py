@@ -112,6 +112,7 @@ class BookCapture:
         self._outbox: list[SessionEvent] = []
         self._activity: float | None = None  # dernière demande, réception ou réponse du boîtier
         self._recovered = False
+        self.rename_open = False  # last answer of `book_rename.pending`
         self._reported: set[str] = set()
         self.unsaved = False  # `book.json` could not be written: kept, tried again
         self._present: dict[tuple[str, ViewRef], set[str]] = {}  # fichiers là à la demande

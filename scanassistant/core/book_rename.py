@@ -86,11 +86,19 @@ def plan_path(capture: BookCapture) -> Path:
 
 
 def pending(capture: BookCapture) -> bool:
-    """Vrai tant qu'un renommage n'est pas fini : rien ne doit être photographié."""
+    """Vrai tant qu'un renommage n'est pas fini : rien ne doit être photographié.
+
+    Dossier de campagne absent : la dernière réponse vaut toujours.
+    """
+    fs = capture.session.fs
     try:
-        return capture.session.fs.exists(plan_path(capture))
+        if fs.exists(plan_path(capture)):
+            capture.rename_open = True
+        elif fs.exists(capture.session.paths.root):
+            capture.rename_open = False
     except OSError:
-        return False
+        get_logger().warning("book: renaming plan out of reach", exc_info=True)
+    return capture.rename_open
 
 
 # --- ce qui peut être proposé ---------------------------------------------------
@@ -543,6 +551,7 @@ def _planned_idno(capture: BookCapture) -> str:
 def _run(capture: BookCapture, plan: dict[str, Any]) -> list[SessionEvent]:
     summary = Summary(**plan["summary"])
     session = capture.session
+    capture.rename_open = True  # known even if the folder goes away right now
     with session._exports_lock:
         try:
             if plan["phase"] == "move":
@@ -750,6 +759,7 @@ def _write_plan(capture: BookCapture, plan: dict[str, Any]) -> None:
 
 def _forget_plan(capture: BookCapture) -> None:
     capture.session.fs.remove(plan_path(capture))
+    capture.rename_open = False
 
 
 def _discard(capture: BookCapture) -> None:

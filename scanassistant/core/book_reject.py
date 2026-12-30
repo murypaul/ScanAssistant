@@ -35,6 +35,8 @@ def reject(capture: BookCapture, idno: str, ref: ViewRef) -> list[SessionEvent]:
     """
     session = capture.session
     finish_interrupted(capture)  # un rejet resté en route passe d'abord
+    if session.state.book_reject is not None:  # sa note serait perdue
+        raise NotRejected("an earlier rejection is not finished")
     book = capture.actions
     view = None if book is None or book.idno != idno else book.view_at(ref)
     if view is None:
