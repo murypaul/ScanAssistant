@@ -42,6 +42,12 @@ def _cote_block(cote: CoteSummary, digits: int) -> str:
         right = page(cote.last_right) if cote.last_right else "-"
         left = page(cote.last_left) if cote.last_left else "-"
         lines.append(t("project.book_last", right=right, left=left))
+    for side, last in cote.stopped:
+        name = "right" if side else "left"
+        if last:
+            lines.append(t(f"project.book_{name}_after", page=page(last)))
+        else:
+            lines.append(t(f"project.book_{name}_none"))
     if cote.empty:
         lines.append(t("project.book_empty", pages=_listed([page(n) for n in cote.empty])))
     later = [t("project.book_page", page=page(n)) for n in cote.later_pages]

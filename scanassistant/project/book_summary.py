@@ -23,6 +23,8 @@ class CoteSummary:
     photos: int = 0
     last_left: int = 0  # dernière page photographiée de chaque côté, 0 : aucune
     last_right: int = 0
+    # Côtés arrêtés avant l'autre : (0 gauche ou 1 droite, dernière page, 0 : aucune photo).
+    stopped: list[tuple[int, int]] = field(default_factory=list)
     empty: list[int] = field(default_factory=list)  # entre la première et la dernière d'un côté
     later_pages: list[int] = field(default_factory=list)
     later_pieces: list[tuple[int, int]] = field(default_factory=list)  # (page, pièce)
@@ -34,6 +36,7 @@ class CoteSummary:
     def complete(self) -> bool:
         return not (
             self.empty
+            or self.stopped
             or self.later_pages
             or self.later_pieces
             or self.redo
@@ -93,7 +96,7 @@ def read_book_summary(
         get_logger().warning("book summary of %s unreadable", root, exc_info=True)
         return BookSummary(source="unreadable")
     return BookSummary(
-        cotes=[c for c in cotes if c.photos or not c.complete],
+        cotes=[c for c in cotes if c.photos or c.later_pages or c.later_pieces or c.waiting],
         source=report.source,
         missing=list(report.missing),
         ignored=list(report.ignored),
@@ -151,16 +154,20 @@ def _cote(
                 summary.later_pieces.append((page.page, index))
         if page.later and not page.views:
             summary.later_pages.append(page.page)
+    first, top = min(taken, default=0), max(taken, default=0)
     for side in (0, 1):  # gauche (paires), droite (impaires)
         numbers = sorted(n for n in taken if n % 2 == side)
-        if not numbers:
-            continue
-        setattr(summary, "last_right" if side else "last_left", numbers[-1])
-        summary.empty += [
-            n
-            for n in range(numbers[0], numbers[-1], 2)
-            if n not in taken and n not in summary.later_pages
-        ]
+        begin = first if first % 2 == side else first + 1  # première page attendue de ce côté
+        last = numbers[-1] if numbers else 0
+        if numbers:
+            setattr(summary, "last_right" if side else "last_left", last)
+            summary.empty += [
+                n for n in range(begin, last, 2) if n not in taken and n not in summary.later_pages
+            ]
+        # Les deux côtés finissent à une page l'un de l'autre : au-delà, il en manque.
+        behind = range(last + 2 if last else begin, top, 2)
+        if any(n not in summary.later_pages for n in behind):
+            summary.stopped.append((side, last))
     summary.empty.sort()
     summary.redo = [slot.name for slot in record.redo if fold_name(slot.name) not in present]
     summary.waiting = [p.name for p in record.pending if fold_name(p.name) not in present]

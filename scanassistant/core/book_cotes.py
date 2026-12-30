@@ -81,7 +81,7 @@ def check_cote(
         raise _refusal("msg.book.cote_too_long", max=min(room, MAX_IDNO_LENGTH))
     if check_name(longest, NameRules(max_name_length=max_name_length)):
         raise _refusal("msg.book.cote_unusable")  # remplacement de l'opérateur qui gêne
-    note = None
+    note = near = None
     for other in used:
         other_base = _base(other, transforms)
         if not other_base:
@@ -92,7 +92,9 @@ def check_cote(
             raise _refusal("msg.book.cote_mixed", other=other)
         if _looks_like(base, other_base):
             note = msg("msg.book.cote_close", cote=cote, other=other)
-    return CoteCheck(cote, note)
+        if _letters(cote) and _letters(cote) == _letters(other):
+            near = msg("msg.book.cote_near", other=other)  # dit, sans rien fusionner
+    return CoteCheck(cote, near or note)
 
 
 def _refusal(key: str, **params: object) -> NamingError:
@@ -102,6 +104,11 @@ def _refusal(key: str, **params: object) -> NamingError:
 def _spoken(cote: str) -> str:
     """La cote telle qu'on la dit : ni casse ni nombre d'espaces."""
     return " ".join(cote.split()).casefold()
+
+
+def _letters(cote: str) -> str:
+    """La cote sans espaces ni ponctuation."""
+    return "".join(char for char in cote.casefold() if char.isalnum())
 
 
 def _base(cote: str, transforms: Sequence[CharTransform]) -> str:

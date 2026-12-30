@@ -787,6 +787,8 @@ STRINGS: dict[str, str] = {
     "book.shot_not_connected": (
         "Camera not detected: plug it in, switch it on, then {key}. No page used up."
     ),
+    "book.shot_suspended": "Processing suspended: no photo until it resumes.",
+    "book.recovered": "Stopped unexpectedly: photo {name} is stored.",
     "book.shot_no_cote": "No call number: scan or type it ({cote}), then {key}.",
     "book.shot_typing_cote": "Call number not validated: Enter, then {key}.",
     "book.shot_bad_cote": "Call number refused: fix it ({cote}, then Enter), then {key}.",
@@ -1328,6 +1330,10 @@ STRINGS: dict[str, str] = {
     "project.book_cote_check": "{cote}: {photos} photo(s), to check",
     "project.book_last": "Last page: right {right}, left {left}",
     "project.book_empty": "Pages without a photo: {pages}",
+    "project.book_left_after": "Left pages: nothing after {page}",
+    "project.book_left_none": "Left pages: no photo",
+    "project.book_right_after": "Right pages: nothing after {page}",
+    "project.book_right_none": "Right pages: no photo",
     "project.book_later": "Later: {items}",
     "project.book_page": "page {page}",
     "project.book_piece": "insert {piece} of page {page}",
@@ -1594,6 +1600,7 @@ STRINGS: dict[str, str] = {
     "msg.book.no_exports": "every export kind must be disabled when mode is 'book'",
     "msg.campaign.exists": "A campaign already exists in {folder}. Choose another name.",
     "msg.book.cote_resumed": "Call number already started as “{cote}”: same book.",
+    "msg.book.cote_near": "Close to “{other}”, already started.",
     "msg.book.cote_close": "“{cote}” looks like “{other}”: safe, their photo names differ.",
     "msg.book.cote_same_name": (
         "Call number refused: same file name as “{other}”. Type a different one."

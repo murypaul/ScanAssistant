@@ -301,9 +301,9 @@ class Book:
 
     # --- suite et cible --------------------------------------------------------
 
-    def _suite(self) -> int:
-        """Prochaine page vide du côté en cours, après la dernière prise de ce côté."""
-        side = Side(self.record.side)
+    def _suite(self, side: Side | None = None) -> int:
+        """Prochaine page vide du côté, après la dernière prise de ce côté."""
+        side = side or Side(self.record.side)
         after = self._get_return(side)
         number = after + 2 if after else (2 if side is Side.LEFT else 1)
         while (page := self._pages.get(number)) is not None and (page.views or page.later):
@@ -870,6 +870,7 @@ class Book:
             return
         page = self._page(number)
         side = _side_of(number)
+        suite = self._suite(side)
         page.later = not page.later
         if not page.later:
             if self._get_return(side) == number:
@@ -877,7 +878,8 @@ class Book:
             self._touched()
             return
         page.saved_return = self._get_return(side)
-        self._set_return(side, number)
+        if number == suite:  # une page en avance ne déplace pas la suite
+            self._set_return(side, number)
         self._selected = None
         self._touched()
         self._jump = Jump(page=number, next_page=self._suite(), later=True)

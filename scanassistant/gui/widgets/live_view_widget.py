@@ -207,6 +207,13 @@ def image_from_live_view_frame(frame: LiveViewFrame) -> QImage:
 _CLICK_FOCUS = Qt.FocusPolicy.ClickFocus.value
 
 
+def _row_width(row: QHBoxLayout, widgets: list[QWidget]) -> int:
+    """Width these widgets need side by side in `row`, shown or not."""
+    margins = row.contentsMargins()
+    widths = (w.minimumSizeHint().expandedTo(w.minimumSize()).width() for w in widgets)
+    return sum(widths) + row.spacing() * (len(widgets) - 1) + margins.left() + margins.right()
+
+
 class _MeasuredFps:
     """Rolling average of real inter-frame arrival gaps — never the
     configured target, which the camera/USB link may not actually reach."""
@@ -624,6 +631,11 @@ class LiveViewWidget(QWidget):
         controls_row.addWidget(QLabel(t("live_view.opacity_label")))
         controls_row.addWidget(self.opacity_slider, 1)
         controls_row.addWidget(self.toggle_button)
+        self._controls_row = controls_row
+        self._top_row = top_row
+        # Set by a screen whose panel can be too small for its settings.
+        self.hides_cramped_controls = False
+        self._cramped = False
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(
@@ -683,6 +695,30 @@ class LiveViewWidget(QWidget):
         button.setMinimumHeight(22)
         button.setStyleSheet(_overlay_button_style("white"))
         return button
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        if self.hides_cramped_controls or self._cramped:
+            self._fit_controls()
+
+    def _fit_controls(self) -> None:
+        """Settings that would be cut are hidden: the image and the close button stay."""
+        room = self.width() - 2 * _RESIZE_MARGIN_PX
+        settings = [
+            self._controls_row.itemAt(i).widget() for i in range(self._controls_row.count())
+        ]
+        extras = [self.fps_measured_label, self.gain_button, self.guide_button]
+        cramped = self.hides_cramped_controls and room < max(
+            _row_width(self._controls_row, settings),
+            _row_width(self._top_row, [self.live_badge, *extras, self.close_button]),
+        )
+        self._cramped = cramped
+        for widget in (*settings, *extras):
+            widget.setVisible(not cramped)
+        if cramped:
+            self.focus_zoom_button.setVisible(False)
+        elif self.expanded:
+            self.focus_zoom_button.setVisible(True)
 
     def showEvent(self, event: QShowEvent) -> None:
         super().showEvent(event)
@@ -906,7 +942,7 @@ class LiveViewWidget(QWidget):
         self.expanded = True
         self.stage.expanded = True
         self.stage.reset_view()
-        self.focus_zoom_button.setVisible(True)
+        self.focus_zoom_button.setVisible(not self._cramped)
         self.shrink_button.setVisible(True)
         self._apply_opacity()
         self.expandedChanged.emit(True)

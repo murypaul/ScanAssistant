@@ -587,6 +587,8 @@ _STRINGS: dict[str, str] = {
     "book.shot_not_connected": (
         "Boîtier non détecté : branchez-le, allumez-le, puis {key}. Aucune page prise."
     ),
+    "book.shot_suspended": "Traitement suspendu : pas de photo avant la reprise.",
+    "book.recovered": "Après l'arrêt brutal : photo {name} reprise.",
     "book.shot_no_cote": "Aucune cote : scannez-la ou tapez-la ({cote}), puis {key}.",
     "book.shot_typing_cote": "Cote non validée : Entrée, puis {key}.",
     "book.shot_bad_cote": "Cote refusée : corrigez-la ({cote}, puis Entrée), puis {key}.",
@@ -1129,6 +1131,10 @@ _STRINGS: dict[str, str] = {
     "project.book_cote_check": "{cote} : {photos} photo(s), à voir",
     "project.book_last": "Dernière page : droite {right}, gauche {left}",
     "project.book_empty": "Pages sans photo : {pages}",
+    "project.book_left_after": "Gauches : rien après {page}",
+    "project.book_left_none": "Gauches : aucune photo",
+    "project.book_right_after": "Droites : rien après {page}",
+    "project.book_right_none": "Droites : aucune photo",
     "project.book_later": "Plus tard : {items}",
     "project.book_page": "page {page}",
     "project.book_piece": "pièce {piece} de la page {page}",
@@ -1397,6 +1403,7 @@ _STRINGS: dict[str, str] = {
     "msg.book.no_exports": "tous les exports doivent être désactivés en mode 'book'",
     "msg.campaign.exists": "Une campagne existe déjà dans {folder}. Choisissez un autre nom.",
     "msg.book.cote_resumed": "Cote déjà commencée sous « {cote} » : même registre.",
+    "msg.book.cote_near": "Proche de « {other} », déjà commencée.",
     "msg.book.cote_close": "Cote « {cote} » proche de « {other} » : sans risque, noms distincts.",
     "msg.book.cote_same_name": (
         "Cote refusée : même nom de fichier que « {other} ». Tapez une cote différente."

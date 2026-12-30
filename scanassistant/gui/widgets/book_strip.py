@@ -6,7 +6,7 @@ millisecondes sur un registre de plusieurs centaines de pages."""
 from __future__ import annotations
 
 from PySide6.QtCore import QRect, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QIntValidator, QShowEvent
+from PySide6.QtGui import QIntValidator, QResizeEvent, QShowEvent
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from scanassistant.core.book_types import (
@@ -36,6 +36,7 @@ from scanassistant.gui.widgets.book_views import (
 from scanassistant.i18n import t
 
 _MARGIN = 10
+_SIDES_SPACING = 6
 _GAP = 10
 _PIECE_INDENT = 4
 _PIECE_HEIGHT = 53
@@ -138,7 +139,7 @@ class BookStrip(QWidget):
 
         self.side_buttons: dict[Side, KeyButton] = {}
         sides = QHBoxLayout()
-        sides.setSpacing(6)
+        sides.setSpacing(_SIDES_SPACING)
         for side, key in ((Side.LEFT, "book.left_pages"), (Side.RIGHT, "book.right_pages")):
             button = KeyButton(palette, t(key))
             button.clicked.connect(lambda _checked=False, s=side: self.side_chosen.emit(s))
@@ -260,6 +261,27 @@ class BookStrip(QWidget):
         for side, button in self.side_buttons.items():
             button.set_key(self._side_key if side != current else "")
             button.set_state(armed=side == current)
+        self._fit_sides()
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        self._fit_sides()
+
+    def _fit_sides(self) -> None:
+        """Narrow column: the key goes under the label, so that neither label is cut."""
+        buttons = list(self.side_buttons.values())
+        keys = [button.key_text for button in buttons]
+        for button in buttons:
+            button.set_look(14, stacked=False)
+        need = []
+        for keyed in buttons:  # either side may be the one that shows the key
+            for button in buttons:
+                button.set_key(self._side_key if button is keyed else "")
+            need.append(sum(button.sizeHint().width() for button in buttons))
+        stacked = max(need) + _SIDES_SPACING > self.width() - 2 * 9 - 1
+        for button, key in zip(buttons, keys, strict=True):
+            button.set_key(key)
+            button.set_look(14, stacked=stacked)
 
     # --- page de départ ---------------------------------------------------------------------
 

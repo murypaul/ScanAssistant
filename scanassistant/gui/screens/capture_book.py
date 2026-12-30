@@ -45,6 +45,7 @@ from scanassistant.core.book_types import (
     Side,
     ViewRef,
 )
+from scanassistant.core.crash_recovery import RecoveryReport
 from scanassistant.core.events import (
     BookCheckNames,
     BookExtraFiles,
@@ -89,6 +90,7 @@ from scanassistant.watcher.monitor import is_candidate_file
 _CODE = "BOOK"
 _CODE_REFUSED = "BOOK-SHOT"
 _BANNER_LINES = 4
+_SMALL_SCREEN_PX = 1500
 # Long edge of a photo shown large from the disk (the last one comes from the preview).
 _LARGE_LONG_EDGE_PX = 1600
 _LARGE_CACHE_BYTES = 48 * 1024 * 1024
@@ -412,6 +414,7 @@ class BookCaptureScreen(CaptureScreen):
         call number."""
         self._asked: book_rename.Summary | None = None  # what the sentence on screen says
         self._asked_on: tuple[object, ...] = ()
+        self._asked_gap = 0  # page the sentence would leave empty
         self.fixes = FixBar(palette)
         self.panel.add_below_center(self.fixes)
         self.cote_fix_button = KeyButton(palette, t("book.fix_cote"))
@@ -447,12 +450,19 @@ class BookCaptureScreen(CaptureScreen):
         offer = book_rename.offers(book, page) if isinstance(book, Book) and page else None
         insert = page if offer is not None and offer.insert else 0
         close = page if offer is not None and offer.close else 0
+        # The gap just opened can be closed again without clicking it, until a photo.
+        if not close and self._gap is not None and isinstance(book, Book):
+            idno, gap, photos = self._gap
+            here = (snapshot.idno, snapshot.photo_count) == (idno, photos)
+            if here and book_rename.offers(book, gap).close:
+                close = gap
         self.fixes.set_offers(insert, close)
 
     def _ask(self, page: int, step: int) -> None:
         summary = self._preview(lambda capture: capture.preview_shift(page, step))
         if summary is None:
             return
+        self._asked_gap = page if step > 0 else 0
         self._asked, self._asked_on = summary, self._fix_context()
         self.fixes.ask(_fix_sentence(summary))
 
@@ -503,6 +513,9 @@ class BookCaptureScreen(CaptureScreen):
             self._refuse_fix(refused)
             return
         self._hide_refusal()
+        snapshot = self.panel.snapshot
+        if summary.kind == book_rename.INSERT and snapshot is not None:
+            self._gap = (snapshot.idno, self._asked_gap, snapshot.photo_count)
         self._dispatch(events)
         self.setFocus()
 
@@ -586,6 +599,16 @@ class BookCaptureScreen(CaptureScreen):
         finally:
             self._batch -= 1
         self._safely("start", self._after_start)
+
+    def _show_recovery_report(self, report: RecoveryReport) -> None:
+        """No window in a book: the banner names the photo, there is nothing to check."""
+        if report.is_empty:
+            return
+        lines = report.summary_lines()
+        if report.finalized_image:
+            lines = lines[1:]  # that line asks to finalize an image
+            self._notices.append(t("book.recovered", name=report.finalized_image))
+        self._notices += [localized(line) for line in lines]
 
     def _after_start(self) -> None:
         session = self.session
@@ -702,6 +725,8 @@ class BookCaptureScreen(CaptureScreen):
         self._other_warning = ""
         self._view_name = self._photo_name = self._last_saved = None
         self._shown_key = None
+        self._shots = 0
+        self._gap: tuple[str, int, int] | None = None  # call number, page, photo count
         self.preview_area.setVisible(True)
         self._images.clear()
         self._large.clear()
@@ -753,6 +778,8 @@ class BookCaptureScreen(CaptureScreen):
             return "no_camera"
         if not self._camera_controller.is_connected():
             return "not_connected"
+        if session.exports_suspended:
+            return "suspended"
         if session.paused:
             return "paused"
         idno = session.state.current_idno
@@ -779,10 +806,13 @@ class BookCaptureScreen(CaptureScreen):
             self._dispatch(self.session.book.events())
             raise
         self._hide_refusal()
+        self._shots += 1
+        self._gap = None
         if shot.over_limit:
             digits = self.session.campaign.book.digits
             self._tell([t("book.number_too_long", name=shot.name, digits=digits)])
         self._refresh_book()
+        self._retell()
 
     def _on_camera_trigger_done(self, token: object, files: list[Path] | None) -> None:
         # Camera thread: queued, then carried to the screen. The queue also serves the
@@ -1055,7 +1085,17 @@ class BookCaptureScreen(CaptureScreen):
             self.idno_edit.setFocus()
             self.idno_edit.selectAll()
         elif note is not None and self.session is not None and self.session.book is not None:
-            self._tell([localized(note)])
+            self._tell([self._passing_note(localized(note))])
+
+    def _passing_note(self, message: str) -> _Note:
+        """Said until the next photo, or another call number."""
+
+        def moment(snapshot: BookSnapshot | None) -> tuple[object, ...]:
+            where = (snapshot.idno, snapshot.photo_count) if snapshot is not None else ()
+            return (self._shots, *where)
+
+        said = moment(self.panel.snapshot)
+        return _Note(("cote",), lambda snapshot: message if moment(snapshot) == said else None)
 
     def _on_camera_connected(self) -> None:
         super()._on_camera_connected()
@@ -1308,6 +1348,8 @@ class BookCaptureScreen(CaptureScreen):
             # The live view takes what the photo leaves: neither covers the other.
             container.setWidth(max(0, area.width() - width - 2 * _INSET_MARGIN_PX))
         if widget is not None:
+            # On a full-size screen the panel keeps all its settings.
+            widget.hides_cramped_controls = self.width() < _SMALL_SCREEN_PX
             widget.setGeometry(widget.size_for(container).toRect())
             widget.raise_()
         if inset is not None:
@@ -1381,9 +1423,29 @@ class BookCaptureScreen(CaptureScreen):
         elif matches(event, book["book_swap_view"]):
             if not repeat:
                 self.swap_views()
+        elif event.key() == Qt.Key.Key_Escape:
+            if not repeat and not self._give_up_choice():
+                return False  # nothing open nor chosen: the capture stops
         elif event.key() not in _FRAME_KEYS:
             return False
         event.accept()
+        return True
+
+    def _give_up_choice(self) -> bool:
+        """Escape first closes what is open or chosen; false when there was nothing."""
+        snapshot = self.panel.snapshot
+        if self.fixes.asking:
+            self._safely("fix", self._cancel_fix)
+        elif self.panel.note.view is not None:
+            self.panel.note.dismiss()
+        elif (
+            snapshot is not None
+            and snapshot.can_resume
+            and (snapshot.selected, snapshot.selected_view, snapshot.gesture) != (None,) * 3
+        ):
+            self._safely("resume", self.panel.trigger, "resume")
+        else:
+            return False
         return True
 
     def reject_current_image(self) -> None:
