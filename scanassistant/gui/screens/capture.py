@@ -12,6 +12,7 @@ not scattered `QShortcut` instances — so the context-priority rule
 from __future__ import annotations
 
 import contextlib
+import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -67,6 +68,7 @@ from scanassistant.core.events import (
     SeriesResetRequested,
     SessionEvent,
     StabilizationTimedOut,
+    WarningCleared,
 )
 from scanassistant.core.events import Warning as WarningEvent
 from scanassistant.core.fs import FileSystem
@@ -127,6 +129,7 @@ _STATUS_MESSAGE_DURATION_MS = 5000
 _MIN_PUMP_INTERVAL_MS = 100
 # `session.pump()` raising unexpectedly — see `_handle_pump_crash`.
 _CODE_PUMP_FAILED = "E-09"
+_CODE_DISK = "E-32"
 _CODE_PHOTO_SET_ASIDE = "A-17"
 _CODE_UNWRITABLE = "E-02"
 _LIST_SHOWN = 3  # file names spelled out in the banner
@@ -471,6 +474,7 @@ class CaptureScreen(QWidget):
         self._frame_detecting = False
         self._validate_when_framed = False
         self._pump_crash_logged = False
+        self._pump_disk_crash = False
         self._stabilizing: set[Path] = set()
         self._loaded_preview_for: str | None = None
         self._current_frame_result: FrameResult | None = None
@@ -1343,6 +1347,9 @@ class CaptureScreen(QWidget):
             self._handle_pump_crash()
             return
         self._pump_crash_logged = False
+        if self._pump_disk_crash and not self.session.disk_trouble:
+            self._pump_disk_crash = False
+            self._clear_warning(_CODE_DISK)
         self._dispatch(events)
         try:
             self._follow_held_frames()
@@ -1416,6 +1423,7 @@ class CaptureScreen(QWidget):
         if self._pump_crash_logged:
             return
         self._pump_crash_logged = True
+        error = sys.exc_info()[1]
         get_logger().exception("pump() raised unexpectedly — automatic processing stalled")
         if self.session is not None:
             self.session.journal.log(
@@ -1425,8 +1433,14 @@ class CaptureScreen(QWidget):
                 details={"code": _CODE_PUMP_FAILED},
                 result="error",
             )
-        self._set_status(format_warning(_CODE_PUMP_FAILED, {}))
-        self._show_warning_banner(_CODE_PUMP_FAILED, {})
+        code, details = _CODE_PUMP_FAILED, {}
+        if isinstance(error, OSError) and self.session is not None:  # retried every tick
+            path = error.filename
+            folder = str(Path(path).parent if path else self.session.paths.root)
+            code, details = _CODE_DISK, {"folder": folder, "error": error.strerror or str(error)}
+            self._pump_disk_crash = True
+        self._set_status(format_warning(code, details))
+        self._show_warning_banner(code, details)
 
     def _check_capture_trigger_timeout(self) -> None:
         """E-22: a remote trigger confirmed camera-side, but its file never
@@ -1488,6 +1502,8 @@ class CaptureScreen(QWidget):
             self._hide_critical_banner()
             if event.code != "E-13":
                 self._set_status(t("capture.processing_resumed"))
+        elif isinstance(event, WarningCleared):
+            self._clear_warning(event.code)
         elif isinstance(event, WarningEvent):
             self._set_status(format_warning(event.code, event.details))
             self._show_warning_banner(event.code, event.details)
@@ -1544,6 +1560,11 @@ class CaptureScreen(QWidget):
 
     def _hide_warning_banner(self) -> None:
         self.warning_banner_widget.setVisible(False)
+
+    def _clear_warning(self, code: str) -> None:
+        """Takes down the banner of `code`, when it is still the one shown."""
+        if self._last_warning is not None and self._last_warning[0] == code:
+            self._hide_warning_banner()
 
     def _show_warning_detail(self) -> None:
         if self._last_warning is None:

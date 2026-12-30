@@ -56,6 +56,10 @@ _WARNING_KEYS = {
     # Master mode, obverse + reverse view: the faces are never affected.
     "A-15": "error.A-15",
     "E-31": "error.E-31",
+    # A disk trouble, a book.json of a newer version, an unfinished copy kept.
+    "E-32": "error.E-32",
+    "E-33": "error.E-33",
+    "E-34": "error.E-34",
 }
 
 _CRITICAL_KEYS = {

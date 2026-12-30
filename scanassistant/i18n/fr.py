@@ -537,6 +537,11 @@ _STRINGS: dict[str, str] = {
     "book.fix_done": "Renommé : {photos}.",
     "book.fix_done_missing": "Renommé, mais introuvable dans RAW : {names}.",
     "book.fix_undone": "Rien n'a changé, les noms sont remis ({error}).",
+    "book.fix_blocked": (
+        "Renommage de {idno} à moitié fait, book_renaming.json illisible : pas de photo. "
+        "Accordez les noms de RAW/ avec inventory.csv, ou supprimez ce fichier."
+    ),
+    "book.fix_plan_dropped": ("Plan de renommage illisible mis de côté : les noms sont entiers."),
     "book.fix_stuck": (
         "Renommage inachevé ({error}). Pas de photo avant la fin ; nouvel essai tout seul."
     ),
@@ -705,6 +710,12 @@ _STRINGS: dict[str, str] = {
         "Pas de photo : traitement suspendu. Réglez le bandeau rouge, puis {key}."
     ),
     "capture.processing_resumed": "Prise reprise.",
+    "project.state_rebuilt": (
+        "state.json était abîmé : refait, ancien gardé sous {name}. Vérifiez la dernière photo."
+    ),
+    "project.open_failed": (
+        "Impossible d'ouvrir {folder} : un fichier de la campagne est abîmé.\n{error}"
+    ),
     "project.open_unwritable": (
         "Écriture impossible dans {folder}. Rebranchez le disque ou rétablissez l'écriture, "
         "puis rouvrez.\n{error}"
@@ -1048,6 +1059,17 @@ _STRINGS: dict[str, str] = {
     "error.A-12": "L'idno {idno} ne suit pas le motif attendu {pattern}.",
     "error.A-15": (
         "Pas de vue avers + revers pour {idno} : les deux faces n'ont pas la même taille de cadre."
+    ),
+    "error.E-32": (
+        "Problème de disque dans {folder} ({error}). Nouvel essai tout seul, sinon refaites le "
+        "geste."
+    ),
+    "error.E-33": (
+        "book.json vient d'un ScanAssistant plus récent : mettez à jour pour photographier "
+        "cette campagne. Rien n'a été changé."
+    ),
+    "error.E-34": (
+        "Copie inachevée gardée : RAW/{name}. Son original a disparu : vérifiez cette photo."
     ),
     "error.E-31": (
         "Vue avers + revers de {idno} non écrite : {reason}. Les deux faces sont intactes."

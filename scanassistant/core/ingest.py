@@ -8,6 +8,8 @@ before verification succeeds.
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterable
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -16,6 +18,7 @@ from scanassistant.core.fs import FileSystem
 from scanassistant.project.layout import CampaignPaths
 
 INGEST_TEMP_PREFIX = ".ingest_"
+KEPT_TEMP_SUFFIX = ".partial"
 
 _DERIVATIVE_DIRS = ("tiff_dir", "jpeg_master_dir", "jpeg_positive_dir")
 
@@ -92,11 +95,13 @@ def ingest_file(
     fs: FileSystem,
     verify_checksum: bool,
     same_volume: bool | None = None,
+    on_kept: Callable[[Path], None] | None = None,
 ) -> IngestResult:
     """Moves `source_path` to `RAW/<name><ext>` (single copy).
 
     Doesn't log anything: the caller (`core.session`) has the current
-    image's context. Raises `IntegrityCheckFailedError` (E-04) if a
+    image's context. `on_kept` is told of an earlier unfinished copy that had
+    to be kept, its original being gone. Raises `IntegrityCheckFailedError` (E-04) if a
     mismatch persists after a single retry; in that case the source in
     the watched folder stays intact.
     """
@@ -110,15 +115,54 @@ def ingest_file(
         fs.rename(source_path, destination)
         return IngestResult(name=name, extension=extension, via="rename")
 
-    return _ingest_cross_volume(
-        source_path,
-        destination,
-        paths=paths,
-        fs=fs,
-        verify_checksum=verify_checksum,
-        name=name,
-        extension=extension,
-    )
+    temp_path = paths.raw_dir / f"{INGEST_TEMP_PREFIX}{name}{extension}"
+    if fs.exists(temp_path):
+        kept = clear_temp_copy(temp_path, [source_path], fs)
+        if kept is not None and on_kept is not None:
+            on_kept(kept)
+    try:
+        return _ingest_cross_volume(
+            source_path,
+            destination,
+            paths=paths,
+            fs=fs,
+            verify_checksum=verify_checksum,
+            name=name,
+            extension=extension,
+        )
+    except Exception:
+        # The unfinished copy is ours and would refuse the next try; it only goes
+        # while its original can still be read.
+        with suppress(OSError):
+            if fs.exists(source_path) and fs.exists(temp_path):
+                fs.remove(temp_path)
+        raise
+
+
+def clear_temp_copy(temp: Path, originals: Iterable[Path], fs: FileSystem) -> Path | None:
+    """Removes the unfinished copy `temp` when one of `originals` still holds all of it.
+
+    Otherwise it may be all that is left of a photo: it is renamed out of the way and
+    its new path returned.
+    """
+    content = fs.read_bytes(temp)
+    for original in originals:
+        try:
+            if fs.stat(original).size < len(content):
+                continue
+            if fs.read_bytes(original)[: len(content)] == content:
+                fs.remove(temp)
+                return None
+        except FileNotFoundError:
+            continue
+    base = temp.name[len(INGEST_TEMP_PREFIX) :]
+    kept = temp.with_name(base + KEPT_TEMP_SUFFIX)
+    number = 1
+    while fs.exists(kept):
+        number += 1
+        kept = temp.with_name(f"{base}.{number}{KEPT_TEMP_SUFFIX}")
+    fs.rename(temp, kept)
+    return kept
 
 
 def _ingest_cross_volume(

@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from typing import TypeVar
 
 from scanassistant.core.completeness import missing_export_kinds
-from scanassistant.core.ingest import INGEST_TEMP_PREFIX
+from scanassistant.core.ingest import INGEST_TEMP_PREFIX, KEPT_TEMP_SUFFIX
 from scanassistant.core.recovery import read_journal_entries, rebuild_export_context
 from scanassistant.core.session import CaptureSession
 from scanassistant.i18n import msg
@@ -77,6 +77,7 @@ def perform_crash_recovery(session: CaptureSession) -> RecoveryReport:
     orphaned = _attempt(
         session, failed, "temp_files", lambda: _clean_orphaned_temp_files(session), []
     )
+    _attempt(session, failed, "interrupted_ingest", session.finish_interrupted_ingest, None)
     duplicates = _attempt(
         session, failed, "duplicates", lambda: _detect_duplicate_leftovers(session), []
     )
@@ -168,13 +169,28 @@ def _attempt(
 
 
 def _clean_orphaned_temp_files(session: CaptureSession) -> list[str]:
-    """Removes orphaned `RAW/.ingest_*` files (unverified cross-volume copy)."""
-    removed: list[str] = []
-    for path in session.fs.list_dir(session.paths.raw_dir):
-        if path.name.startswith(INGEST_TEMP_PREFIX):
-            session.fs.remove(path)
-            removed.append(path.name)
-    return removed
+    """Deals with the orphaned `RAW/.ingest_*` files (unverified cross-volume copy).
+
+    Removed only while their original is there, else kept aside; the names cleared.
+    """
+
+    def temps() -> list[str]:
+        return [
+            p.name
+            for p in session.fs.list_dir(session.paths.raw_dir)
+            if p.name.startswith(INGEST_TEMP_PREFIX)
+        ]
+
+    before = temps()
+    session.clear_unfinished_copies()
+    kept = {
+        name
+        for name in before
+        if session.fs.exists(
+            session.paths.raw_dir / f"{name[len(INGEST_TEMP_PREFIX) :]}{KEPT_TEMP_SUFFIX}"
+        )
+    }
+    return [name for name in before if name not in temps() and name not in kept]
 
 
 def _detect_duplicate_leftovers(session: CaptureSession) -> list[str]:

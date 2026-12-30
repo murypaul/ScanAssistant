@@ -34,6 +34,7 @@ from scanassistant.core.events import (
 )
 from scanassistant.core.naming.errors import NamingError
 from scanassistant.core.naming.series import name_base, normalize_idno
+from scanassistant.core.recovery import read_journal_entries
 from scanassistant.i18n import msg
 from scanassistant.journal.techlog import get_logger
 from scanassistant.project.book_store import BookReport, BookStore
@@ -112,6 +113,7 @@ class BookCapture:
         self._activity: float | None = None  # dernière demande, réception ou réponse du boîtier
         self._recovered = False
         self._reported: set[str] = set()
+        self.unsaved = False  # `book.json` could not be written: kept, tried again
         self._present: dict[tuple[str, ViewRef], set[str]] = {}  # fichiers là à la demande
         self._renames: list[tuple[str, str]] = []  # renommés avant le chargement des cotes
         self._firing: set[tuple[str, ViewRef]] = set()  # boîtier pas encore répondu
@@ -169,6 +171,7 @@ class BookCapture:
     def forget_loaded(self) -> None:
         """Les noms ont changé sous les cotes : elles seront relues."""
         self._books, self.report = None, None
+        self.unsaved = False  # the file has just been written by the renaming
         self._renames = []
         self._present.clear()
         self._missing.clear()
@@ -312,6 +315,8 @@ class BookCapture:
             self._finish_rename()
             self._drop_vanished(now)
             self._expire_held(now)
+            self._reported.discard("book_tick:tick")
+            self._outbox.extend(self.session._disk_failure_over("book_tick"))
             if not self.session.state.book_shots:
                 self._activity = None
             elif self._activity is None:
@@ -596,6 +601,7 @@ class BookCapture:
         column = session.inventory.name_column
         books, report = self.store.load(
             self._raw_names(),
+            last_names=self._last_names(),
             digits=session.campaign.book.digits,
             transforms=session.campaign.naming.build_transforms(),
             taken=session._taken_names(),
@@ -633,9 +639,21 @@ class BookCapture:
             return
         try:
             self.store.save(self._books)
-            self._reported.discard("book_save:")
+        except OSError:
+            if not self.unsaved:
+                get_logger().exception("book.json not written, kept in memory")
+                self.session._last_autosurveillance_check = None  # find out why at once
+            self.unsaved = True
         except Exception as exc:
             self._report("book_save", exc, key="")
+        else:
+            self.unsaved = False
+            self._reported.discard("book_save:")
+
+    def write_waiting(self) -> None:
+        """Writes `book.json` again while its last write failed."""
+        if self.unsaved:
+            self._save_books()
 
     def _call(self, action: Any) -> None:
         """Prévient les cotes ; leur panne ne gêne ni le fichier ni l'inventaire."""
@@ -869,6 +887,7 @@ class BookCapture:
         try:
             self._rename(intent)
             self._reported.discard(f"book_rename:{old}")
+            self._outbox.extend(session._disk_failure_over("book_rename"))
         except Exception as exc:
             if session.state.book_rename is None:
                 return self._report("book_rename", exc, key=old)
@@ -990,6 +1009,20 @@ class BookCapture:
         self._outbox.append(BookRenameFailed(old, new))
 
     # --- divers ----------------------------------------------------------------
+
+    def _last_names(self) -> list[str]:
+        """Names asked of the camera, oldest first: they tell the side in progress."""
+        if self.store.readable():
+            return []
+        try:
+            entries = read_journal_entries(self.session.paths, self.session.fs)
+        except OSError:
+            return []
+        return [
+            str(e.get("image"))
+            for e in entries
+            if e.get("action") in ("book_shot_requested", "ingested") and e.get("image")
+        ]
 
     def _raw_names(self) -> list[str]:
         session = self.session

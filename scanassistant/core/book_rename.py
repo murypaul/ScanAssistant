@@ -28,11 +28,12 @@ from scanassistant.core.events import BookRenumbered, SessionEvent
 from scanassistant.core.naming.errors import NamingError
 from scanassistant.core.naming.series import name_base, normalize_idno
 from scanassistant.core.naming.validation import fold_name
+from scanassistant.core.recovery import read_journal_entries
 from scanassistant.journal.techlog import get_logger
 from scanassistant.metadata.xmp_sidecar import rename_in_raw_sidecar
 from scanassistant.project.book_store import SCHEMA_VERSION
 from scanassistant.project.campaign import IDNO_COLUMN
-from scanassistant.project.inventory import SOURCE_FILE_COLUMN
+from scanassistant.project.inventory import SOURCE_FILE_COLUMN, STATUS_COLUMN
 from scanassistant.utils.atomic import atomic_write_text
 from scanassistant.utils.persistence import to_plain
 
@@ -467,24 +468,76 @@ def resume(capture: BookCapture) -> list[SessionEvent]:
         return []
     path = plan_path(capture)
     try:
-        text = capture.session.fs.read_text(path)
+        data = capture.session.fs.read_bytes(path)
     except OSError as exc:
         capture._report("book_renumber_read", exc, key="plan")
         return []
+    events = capture.session._disk_failure_over("book_renumber_read")
     try:
-        plan = json.loads(text)
+        plan = json.loads(data.decode("utf-8"))
         if plan["version"] != 1 or plan["phase"] not in ("move", "undo", "record"):
             raise ValueError("unknown renaming plan")
         Summary(**plan["summary"])
     except (ValueError, KeyError, TypeError) as exc:
-        # Les noms de RAW/ ont le dernier mot : le plan illisible est mis de côté.
-        capture._report("book_renumber_plan", exc, key="plan")
-        try:
+        return events + _set_aside_plan(capture, path, exc)
+    return events + _run(capture, plan)
+
+
+def _set_aside_plan(capture: BookCapture, path: Path, error: Exception) -> list[SessionEvent]:
+    """Plan illisible : mis de côté seulement si aucun nom n'est resté à moitié changé.
+
+    Sinon il reste, et la prise avec lui, jusqu'à ce que les noms concordent ou que
+    l'opérateur le supprime.
+    """
+    try:
+        whole = _names_whole(capture)
+        if whole:
             capture.session.fs.rename(path, path.with_name(f"{PLAN_NAME}.invalid"))
-        except OSError:
-            get_logger().warning("book: damaged renaming plan kept", exc_info=True)
+    except OSError as exc:
+        capture._report("book_renumber_read", exc, key="plan")
         return []
-    return _run(capture, plan)
+    first = "book_renumber_plan:plan" not in capture._reported
+    capture._reported.add("book_renumber_plan:plan")
+    if not first and not whole:
+        return []
+    idno = _planned_idno(capture)
+    get_logger().warning("book: unreadable renaming plan (%s), names whole: %s", error, whole)
+    _log(
+        capture,
+        "book_renumber_plan_unreadable",
+        {"idno": idno, "names_whole": whole, "error": str(error)},
+        level="warn" if whole else "error",
+    )
+    if whole:
+        capture._reported.discard("book_renumber_plan:plan")
+    status = "plan_dropped" if whole else "blocked"
+    return [BookRenumbered(status, "insert", 0, idno, "", 0)]
+
+
+def _names_whole(capture: BookCapture) -> bool:
+    """Vrai si chaque RAW a sa ligne et chaque ligne validée son RAW : un renommage
+    resté à moitié laisse toujours un nom d'un côté sans l'autre."""
+    session = capture.session
+    if not session.fs.exists(session.paths.raw_dir):
+        raise OSError("folder out of reach: RAW")
+    inventory = session.inventory
+    column = inventory.name_column
+    rows = {r[column] for r in inventory.rows}
+    done = {r[column] for r in inventory.rows if r[STATUS_COLUMN] == "done"}
+    raw = set(capture._raw_names())
+    return raw <= rows and done <= raw
+
+
+def _planned_idno(capture: BookCapture) -> str:
+    """Cote du dernier renommage annoncé au journal, à défaut la cote en cours."""
+    try:
+        entries = read_journal_entries(capture.session.paths, capture.session.fs)
+    except OSError:
+        entries = []
+    for entry in reversed(entries):
+        if entry.get("action") == "book_renumber_planned":
+            return str(entry.get("details", {}).get("idno", ""))
+    return capture.session.state.current_idno
 
 
 def _run(capture: BookCapture, plan: dict[str, Any]) -> list[SessionEvent]:
@@ -507,8 +560,10 @@ def _run(capture: BookCapture, plan: dict[str, Any]) -> list[SessionEvent]:
                 _forget_plan(capture)
                 _log(capture, "book_renumber_undone", _about(plan), level="warn")
                 capture._reported.discard("book_renumber:stuck")
-                return [_event("undone", summary, plan.get("error", ""))]
+                cleared = session._disk_failure_over("book_renumber")
+                return [*cleared, _event("undone", summary, plan.get("error", ""))]
             events = _record(capture, plan)
+            events += session._disk_failure_over("book_renumber")
         except Exception as exc:
             # Le plan reste : reprise au prochain passage, la prise attend.
             first = "book_renumber:stuck" not in capture._reported

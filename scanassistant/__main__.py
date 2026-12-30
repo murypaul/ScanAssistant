@@ -334,6 +334,8 @@ def _run_capture(args: argparse.Namespace) -> int:
     except (ScanAssistantError, OSError) as exc:
         print(t("cli.capture_open_failed", error=str(exc)))
         return 1
+    if opened.state_rebuilt:
+        print(t("project.state_rebuilt", name=opened.state_rebuilt))
 
     try:
         lock = acquire_lock(opened.paths.lock_file)

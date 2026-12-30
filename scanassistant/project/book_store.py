@@ -113,11 +113,14 @@ class BookStore:
         transforms: Sequence[CharTransform] = (),
         taken: Iterable[str] = (),
         idno_of: Mapping[str, str] | None = None,
+        last_names: Sequence[str] = (),
         on_change: Callable[[], None] | None = None,
     ) -> tuple[Books, BookReport]:
         """Cotes de la campagne, accordées avec les noms de RAW/ (sans extension).
 
         `taken` : autres noms existants ; `idno_of` : nom -> cote, d'après l'inventaire.
+        `last_names` : noms demandés, du plus ancien au plus récent, pour retrouver le
+        côté en cours quand le fichier est à reconstruire.
         """
         raw = list(dict.fromkeys(raw_names))
         source, content = self._read_any()
@@ -128,6 +131,8 @@ class BookStore:
         report = _reconcile(content, raw, digits, tuple(transforms), dict(idno_of or {}))
         if content.skipped:
             report["lost"].append(LostNote("entry", number=content.skipped))
+        if source == "rebuilt":
+            _restore_sides(content.records, last_names, digits, tuple(transforms))
         books = Books(
             transforms=transforms,
             digits=digits,
@@ -138,6 +143,19 @@ class BookStore:
             unknown_fields=content.unknown,
         )
         return books, BookReport(source, **{k: tuple(v) for k, v in report.items()})
+
+    def readable(self) -> bool:
+        """Vrai si le fichier ou sa copie peut être repris (une version plus récente
+        compte : elle sera refusée, pas reconstruite)."""
+        for path in (self.path, self.backup_path):
+            try:
+                _read(path)
+            except SchemaTooNewError:
+                return True
+            except (OSError, ValueError, TypeError, AttributeError, KeyError):
+                continue
+            return True
+        return False
 
     def _read_any(self) -> tuple[str, _File | None]:
         """(origine, contenu) : le fichier, à défaut sa copie ; contenu None sinon."""
@@ -259,6 +277,24 @@ def _sorted(record: BookRecord) -> BookRecord:
 
 
 # --- accord avec RAW/ ----------------------------------------------------------
+
+
+def _restore_sides(
+    records: list[BookRecord],
+    last_names: Sequence[str],
+    digits: int,
+    transforms: tuple[CharTransform, ...],
+) -> None:
+    """Côté de chaque cote : celui de sa dernière page demandée."""
+    for record in records:
+        base = _base_of(record.idno, transforms)
+        if base is None:
+            continue
+        for name in reversed(last_names):
+            parsed = parse_name(name, base, digits)
+            if parsed is not None and not parsed.piece:
+                record.side = (Side.RIGHT if parsed.page % 2 else Side.LEFT).value
+                break
 
 
 def _base_of(idno: str, transforms: tuple[CharTransform, ...]) -> str | None:

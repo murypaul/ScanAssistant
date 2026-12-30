@@ -114,6 +114,13 @@ class CriticalResolved:
 
 
 @dataclass(frozen=True)
+class WarningCleared:
+    """What the warning `code` reported has since succeeded: its banner can go."""
+
+    code: str
+
+
+@dataclass(frozen=True)
 class ImageErrored:
     """Error tied to a single image (E-04 after retry, E-05, E-06)."""
 
@@ -262,6 +269,7 @@ SessionEvent = (
     | Warning
     | CriticalError
     | CriticalResolved
+    | WarningCleared
     | ImageErrored
     | IdnoChanged
     | IdnoConfirmed

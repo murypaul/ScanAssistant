@@ -7,6 +7,7 @@ This module also handles campaign creation/opening
 
 from __future__ import annotations
 
+import csv
 import json
 import re
 from dataclasses import dataclass, field, replace
@@ -31,7 +32,11 @@ from scanassistant.i18n import msg
 from scanassistant.imaging import framing
 from scanassistant.journal.journal import Journal
 from scanassistant.journal.techlog import get_logger
-from scanassistant.project.errors import InvalidCampaignError, MissingInventoryError
+from scanassistant.project.errors import (
+    InvalidCampaignError,
+    InvalidCsvError,
+    MissingInventoryError,
+)
 from scanassistant.project.inventory import (
     MAX_NAME_LENGTH,
     NAME_ALIASES,
@@ -712,10 +717,12 @@ def load_campaign(path: Path) -> Campaign:
     path = Path(path)
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
-        raise InvalidCampaignError("(file)", msg("msg.value.invalid_json", error=str(exc))) from exc
+    except ValueError as exc:  # not JSON, or not even text
+        raise InvalidCampaignError(
+            path.name, msg("msg.value.invalid_json", error=str(exc))
+        ) from exc
     if not isinstance(data, dict):
-        raise InvalidCampaignError("(file)", msg("msg.value.top_level"))
+        raise InvalidCampaignError(path.name, msg("msg.value.top_level"))
     try:
         data = MIGRATIONS.upgrade(data)
     except SchemaTooNewError as exc:
@@ -725,8 +732,11 @@ def load_campaign(path: Path) -> Campaign:
         ) from exc
     except SchemaError as exc:
         raise InvalidCampaignError("schema_version", str(exc)) from exc
-    campaign = _from_dict(data, Reader(path))
-    campaign.validate()
+    try:
+        campaign = _from_dict(data, Reader(path))
+        campaign.validate()
+    except (ValueError, TypeError, KeyError, AttributeError) as exc:
+        raise InvalidCampaignError(path.name, f"{type(exc).__name__}: {exc}") from exc
     return campaign
 
 
@@ -833,6 +843,8 @@ class OpenedCampaign:
     paths: CampaignPaths
     name_column_fallback: str | None = None
     """Column the names were read from, when the campaign named one the inventory lacks."""
+    state_rebuilt: str = ""
+    """Name the damaged `state.json` was kept under, when the state had to be rebuilt."""
 
 
 def open_campaign(root: Path) -> OpenedCampaign:
@@ -844,6 +856,7 @@ def open_campaign(root: Path) -> OpenedCampaign:
     """
     paths = CampaignPaths(Path(root))
     campaign = load_campaign(paths.campaign_json)
+    damaged: Exception | None = None
     try:
         state = load_state(paths.state_json)
     except SchemaTooNewError as exc:
@@ -851,18 +864,52 @@ def open_campaign(root: Path) -> OpenedCampaign:
             "state.json schema_version",
             msg("msg.value.newer_version", found=exc.found, supported=exc.supported),
         ) from exc
+    except (ValueError, TypeError, KeyError, AttributeError, InvalidCampaignError) as exc:
+        state, damaged = ProjectState(), exc
     if not paths.inventory_csv.exists():
         raise MissingInventoryError(has_backup=paths.inventory_csv_bak.exists())
-    inventory = load_inventory(paths.inventory_csv, campaign.naming.csv_column)
-    inventory.cursor = state.csv_cursor
+    try:
+        inventory = load_inventory(paths.inventory_csv, campaign.naming.csv_column)
+    except InvalidCsvError as exc:  # said of this file, not of an import
+        name = paths.inventory_csv.name
+        raise InvalidCsvError([f"{name}: {p}" for p in exc.details["problems"]]) from exc
+    except (ValueError, TypeError, KeyError, csv.Error) as exc:
+        raise InvalidCampaignError(paths.inventory_csv.name, f"{exc}") from exc
     fallback = adopt_name_column(campaign, inventory, paths)
+    kept = ""
+    if damaged is not None:
+        state, kept = _repair_state(campaign, inventory, paths, damaged)
+    inventory.cursor = state.csv_cursor
     return OpenedCampaign(
         campaign=campaign,
         state=state,
         inventory=inventory,
         paths=paths,
         name_column_fallback=fallback,
+        state_rebuilt=kept,
     )
+
+
+def _repair_state(
+    campaign: Campaign, inventory: Inventory, paths: CampaignPaths, error: Exception
+) -> tuple[ProjectState, str]:
+    """Keeps the damaged `state.json` aside and writes the one the folders describe."""
+    from scanassistant.core import state_rebuild  # it reads the campaign model
+
+    kept = state_rebuild.keep_damaged(paths.state_json)
+    state = state_rebuild.rebuild_state(campaign, inventory, paths)
+    save_state(state, paths.state_json)
+    get_logger().warning("state.json damaged (%s), rebuilt; kept as %s", error, kept.name)
+    try:
+        Journal(paths.logs_dir).log(
+            "PROJECT",
+            "state_rebuilt",
+            level="warn",
+            details={"error": f"{type(error).__name__}: {error}", "kept": kept.name},
+        )
+    except OSError:
+        get_logger().warning("state rebuild not written to the journal", exc_info=True)
+    return state, kept.name
 
 
 def adopt_name_column(campaign: Campaign, inventory: Inventory, paths: CampaignPaths) -> str | None:

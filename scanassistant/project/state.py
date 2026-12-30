@@ -148,6 +148,9 @@ class ProjectState(Persisted):
     # Images validated before their frame was found: their exports are not queued
     # yet. Omitted while empty.
     held_exports: list[CurrentImageState] = field(default_factory=list)
+    # The file about to be moved into `RAW/`, to record it after a power cut between
+    # the move and its record. Omitted while none.
+    ingest_intent: dict[str, Any] | None = None
 
 
 # Keys omitted from the file while at their default value, with that default.
@@ -163,6 +166,7 @@ _OMITTED_AT_DEFAULT: dict[str, Any] = {
     "book_left_on_card": [],
     "book_reject": None,
     "held_exports": [],
+    "ingest_intent": None,
 }
 
 
@@ -203,7 +207,7 @@ _STATE_KEYS = frozenset(
         "ignored_files", "pause_queue", "error_images", "current_idno", "chart_armed",
         "file_marks", "last_frame", "unwritten_rows",
         "cursor_row", "book_shots", "book_rename", "held_exports",
-        "book_left_on_card", "book_reject",
+        "book_left_on_card", "book_reject", "ingest_intent",
     }
 )  # fmt: skip
 
@@ -241,6 +245,7 @@ def _from_dict(data: dict[str, Any], reader: Reader | None = None) -> ProjectSta
         book_left_on_card=_names(data.get("book_left_on_card")),
         book_reject=_book_reject(data.get("book_reject")),
         held_exports=_held_exports(data.get("held_exports"), reader),
+        ingest_intent=_ingest_intent(data.get("ingest_intent")),
     )
     for key, value in data.items():
         if key not in _STATE_KEYS:
@@ -360,6 +365,13 @@ def _book_reject(value: Any) -> dict[str, str] | None:
         return None
     entry = {k: v for k, v in value.items() if isinstance(v, str) and v}
     return entry if {"idno", "name"} <= entry.keys() else None
+
+
+def _ingest_intent(value: Any) -> dict[str, Any] | None:
+    kinds = {"name": str, "file": str, "size": int}
+    if isinstance(value, dict) and all(isinstance(value.get(k), t) for k, t in kinds.items()):
+        return value
+    return None
 
 
 def _book_rename(value: Any) -> dict[str, str] | None:

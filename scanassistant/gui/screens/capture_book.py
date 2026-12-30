@@ -62,6 +62,7 @@ from scanassistant.core.events import (
     ImageStateChanged,
     SessionEvent,
     Warning,
+    WarningCleared,
 )
 from scanassistant.gui.errors import format_warning
 from scanassistant.gui.screens.capture import CaptureScreen
@@ -308,6 +309,7 @@ class BookCaptureScreen(CaptureScreen):
         self._notices: list[str | _Note] = []
         self._drops: list[tuple[str, str]] = []
         self._other_warning = ""
+        self._other_code = ""
         self._told: list[_Note] = []  # lines of the banner of this screen, while shown
         self._told_text = ""
         self._carried: dict[Path, list[str]] = {}  # given up by a stop, told at the next start
@@ -546,11 +548,34 @@ class BookCaptureScreen(CaptureScreen):
         if event.status == "undone":
             self._notices.append(t("book.fix_undone", error=event.error))
         elif event.status == "stuck":
-            self._notices.append(t("book.fix_stuck", error=event.error))
+            self._notices.append(self._renaming_note(t("book.fix_stuck", error=event.error)))
+        elif event.status == "blocked":
+            text = t("book.fix_blocked", idno=event.idno)
+            self._notices.append(self._renaming_note(text))
+        elif event.status == "plan_dropped":
+            self._notices.append(t("book.fix_plan_dropped"))
         elif event.error:
             self._notices.append(t("book.fix_done_missing", names=event.error))
         else:
             self._set_status(t("book.fix_done", photos=_photos(event.photos)))
+
+    def _renaming_note(self, text: str) -> _Note:
+        """Said as long as the renaming is unfinished."""
+
+        def said(_snapshot: BookSnapshot | None) -> str | None:
+            session = self.session
+            unfinished = session is not None and session.book is not None and session.book.renaming
+            return text if unfinished else None
+
+        return _Note(("renaming",), said)
+
+    def _disk_note(self, text: str) -> _Note:
+        """Said as long as the disk trouble holds something up."""
+
+        def said(_snapshot: BookSnapshot | None) -> str | None:
+            return text if self.session is not None and self.session.disk_trouble else None
+
+        return _Note(("disk",), said)
 
     # --- keys and texts ----------------------------------------------------------
 
@@ -949,7 +974,7 @@ class BookCaptureScreen(CaptureScreen):
             self._last_saved = None
             self._shown_key = None
             self._hide_refusal()
-        elif not isinstance(event, ImageStateChanged):
+        elif not isinstance(event, ImageStateChanged | WarningCleared):
             return
         self._dirty = True
 
@@ -965,6 +990,8 @@ class BookCaptureScreen(CaptureScreen):
         ]
         lines += self._notices
         other, self._other_warning = self._other_warning, ""
+        if other and self._other_code == "E-32":
+            other = self._disk_note(other)
         self._drops.clear()
         self._notices.clear()
         if lines:
@@ -1017,6 +1044,7 @@ class BookCaptureScreen(CaptureScreen):
             details = {**details, "message": wrapped}
         if code not in (_CODE, _CODE_REFUSED) and self._batch:
             self._other_warning = format_warning(code, details)
+            self._other_code = code
         super()._show_warning_banner(code, details)
 
     def _cote_refusal(self, details: dict[str, object]) -> str:

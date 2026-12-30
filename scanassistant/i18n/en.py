@@ -739,6 +739,11 @@ STRINGS: dict[str, str] = {
     "book.fix_done": "Renamed: {photos}.",
     "book.fix_done_missing": "Renamed, but not found in RAW: {names}.",
     "book.fix_undone": "Nothing changed, names put back ({error}).",
+    "book.fix_blocked": (
+        "Renaming of {idno} half done, book_renaming.json unreadable: no photo. Match the names"
+        " in RAW/ to inventory.csv, or delete that file."
+    ),
+    "book.fix_plan_dropped": ("Unreadable renaming plan set aside: the names are whole."),
     "book.fix_stuck": (
         "Renaming unfinished ({error}). No photo until it is done; it is retried by itself."
     ),
@@ -891,6 +896,10 @@ STRINGS: dict[str, str] = {
     "capture.stopped_unsaved": "{folder} not written: check the last photos when reopening.",
     "capture.suspended_no_shot": "No photo: processing suspended. Fix the red banner, then {key}.",
     "capture.processing_resumed": "Capture resumed.",
+    "project.state_rebuilt": (
+        "state.json was damaged: rebuilt, old file kept as {name}. Check the last photo."
+    ),
+    "project.open_failed": ("Cannot open {folder}: a campaign file is damaged.\n{error}"),
     "project.open_unwritable": (
         "Cannot write to {folder}. Reconnect the disk or restore write access, "
         "then open again.\n{error}"
@@ -1249,6 +1258,12 @@ STRINGS: dict[str, str] = {
     "error.A-15": (
         "No obverse + reverse view for {idno}: the two faces have different frame sizes."
     ),
+    "error.E-32": ("Disk trouble in {folder} ({error}). Retried by itself, or do it again."),
+    "error.E-33": (
+        "book.json comes from a newer ScanAssistant: update to photograph this campaign. "
+        "Nothing was changed."
+    ),
+    "error.E-34": ("Unfinished copy kept: RAW/{name}. Its original is gone: check that photo."),
     "error.E-31": (
         "The obverse + reverse view of {idno} could not be written: {reason}. "
         "The two faces are safe."

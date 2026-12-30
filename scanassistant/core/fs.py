@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import os
 import shutil
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -67,13 +68,20 @@ class RealFileSystem:
         os.rename(src, dst)
 
     def copy_verified(self, src: Path, dst: Path) -> None:
-        """Copies `src` to `dst` (new file) with `fsync`."""
+        """Copies `src` to `dst` (new file) with `fsync`; a failed copy leaves nothing."""
         if dst.exists():
             raise FileExistsError(f"Destination already exists: {dst}")
-        with open(src, "rb") as fsrc, open(dst, "wb") as fdst:
-            shutil.copyfileobj(fsrc, fdst)
-            fdst.flush()
-            os.fsync(fdst.fileno())
+        with open(src, "rb") as fsrc:
+            try:
+                with open(dst, "wb") as fdst:
+                    shutil.copyfileobj(fsrc, fdst)
+                    fdst.flush()
+                    os.fsync(fdst.fileno())
+            except OSError:
+                with suppress(OSError):
+                    if src.exists():
+                        dst.unlink(missing_ok=True)
+                raise
 
     def replace(self, src: Path, dst: Path) -> None:
         os.replace(src, dst)

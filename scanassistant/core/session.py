@@ -23,7 +23,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
-from typing import Concatenate, ParamSpec, TypeVar
+from typing import Any, Concatenate, ParamSpec, TypeVar
 
 from scanassistant.core.assembly import AssemblyCoordinator, AssemblyTask
 from scanassistant.core.book_capture import BookCapture
@@ -68,6 +68,7 @@ from scanassistant.core.events import (
     SeriesResetRequested,
     SessionEvent,
     StabilizationTimedOut,
+    WarningCleared,
 )
 from scanassistant.core.events import (
     Warning as WarningEvent,
@@ -75,7 +76,14 @@ from scanassistant.core.events import (
 from scanassistant.core.export_tracker import ExportTracker, Stale
 from scanassistant.core.frame_marks import CORRECTED, FrameMarks, coin_of, marks_of
 from scanassistant.core.fs import FileSystem
-from scanassistant.core.ingest import ImageFile, find_conflicting_path, image_files, ingest_file
+from scanassistant.core.ingest import (
+    INGEST_TEMP_PREFIX,
+    ImageFile,
+    clear_temp_copy,
+    find_conflicting_path,
+    image_files,
+    ingest_file,
+)
 from scanassistant.core.naming import (
     NameRules,
     NameValidationError,
@@ -151,11 +159,15 @@ from scanassistant.project.state import (
     ProjectState,
     save_state,
 )
+from scanassistant.utils.persistence import SchemaTooNewError
 from scanassistant.watcher.monitor import Detected, FolderMonitor, Stabilized, is_candidate_file
 from scanassistant.watcher.monitor import StabilizationTimedOut as MonitorStabilizationTimedOut
 
 _AUTOSURVEILLANCE_INTERVAL_S = 10.0  # folder accessibility + free disk space check interval
 _SUSPENDED_CHECK_INTERVAL_S = 2.0
+# Waits before a photo that could not be stored is tried again, by failures in a row;
+# the last one repeats. Each try may copy tens of megabytes on the interface thread.
+_INGEST_RETRY_WAITS_S = (0.0, 0.0, 0.0, 1.0, 2.0, 5.0)
 # Suspensions for a folder out of reach: nothing is read from or written to it.
 _FOLDER_CODES = ("E-02", "E-07")
 _EXPORT_QUEUE_WARN_THRESHOLD = 20  # queue size that triggers "the processing queue is growing"
@@ -163,6 +175,10 @@ _PUMP_TIME_BUDGET_S = 0.08  # never block the UI thread for more than ~100 ms
 SERIES_RESET_CONFIRM_TIMEOUT_S = 30.0  # a restart request not confirmed by then expires
 _CHART_KIND = "chart"
 _CODE_INTERNAL = "E-09"  # unexpected exception, processing goes on
+_CODE_DISK = "E-32"  # a file or folder could not be read or written
+_CODE_NEWER_BOOK = "E-33"
+# Actions tried again by themselves: the banner of their disk trouble goes when they succeed.
+_RETRIED_ACTIONS = ("ingest", "book_tick", "book_rename", "book_renumber", "book_renumber_read")
 
 
 _P = ParamSpec("_P")
@@ -391,6 +407,11 @@ class CaptureSession:
         self._waiting_notified: set[str] = set()  # files already flagged E-27 or E-28
         self._reset_request: _SeriesResetRequest | None = None
         self._pump_failures_notified: set[str] = set()
+        self._disk_failures: set[str] = set()  # actions a disk trouble holds up
+        self._kept_copies: list[str] = []  # unfinished copies kept, still to be told
+        self._ingesting = False
+        self._ingest_failures = 0  # in a row
+        self._ingest_retry_at = 0.0
         # Obverse + reverse view (`master` mode, enabled): no-op otherwise.
         self._assembly = AssemblyCoordinator(
             campaign=campaign,
@@ -510,6 +531,8 @@ class CaptureSession:
             self._persist_state()
         if self.journal.pending:
             self.journal.flush()
+        if self.book is not None:
+            self.book.write_waiting()
         return events
 
     @property
@@ -522,7 +545,8 @@ class CaptureSession:
     @property
     def unsaved_folder(self) -> str | None:
         """Folder whose files could not be written and are kept in memory, if any."""
-        if self._inventory_unsaved or self._state_unsaved:
+        book_unsaved = self.book is not None and self.book.unsaved
+        if self._inventory_unsaved or self._state_unsaved or book_unsaved:
             return str(self.paths.root)
         return str(self.paths.logs_dir) if self.journal.pending else None
 
@@ -617,13 +641,14 @@ class CaptureSession:
         *,
         before_finalize_current: Callable[[], None] | None = None,
     ) -> list[SessionEvent]:
-        events: list[SessionEvent] = []
+        events: list[SessionEvent] = self._finish_interrupted_ingest(before_finalize_current)
         processed = 0
         while (
             self._pending_ingest
             and self._conflict is None
             and not self.paused
             and self._suspended_code is None
+            and time.monotonic() >= self._ingest_retry_at
         ):
             if deadline is not None and processed and time.monotonic() >= deadline:
                 break  # remaining items wait for the next pump() call rather than blocking here.
@@ -633,6 +658,7 @@ class CaptureSession:
                 events.extend(step_events)
                 if blocked:
                     break
+                self._ingest_failures = 0
                 processed += 1
                 continue
 
@@ -683,8 +709,11 @@ class CaptureSession:
                 events.extend(self._ingest_failed(source_path, exc))
                 break
             self._pending_ingest.popleft()
+            events.extend(self._disk_failure_over("ingest"))
+            self._ingest_failures = 0
             processed += 1
 
+        events.extend(self._tell_kept_copies())
         return events
 
     def _ingest_failed(self, source_path: Path, exc: OSError) -> list[SessionEvent]:
@@ -693,10 +722,128 @@ class CaptureSession:
         if problem is not None:
             return self._enter_critical(problem[0], details=problem[1])
         file = source_path.name
+        self._delay_next_try()
         failure = self._internal_failure("ingest", exc, key=file, file=file)
         if not self.fs.exists(source_path):  # moved before the failure: nothing left to retry
             self._pending_ingest.popleft()
+            failure += self.sweep_unfinished_copies()
         return failure
+
+    def _delay_next_try(self) -> None:
+        """A passing trouble is tried again at once; a lasting one, less and less often."""
+        waits = _INGEST_RETRY_WAITS_S
+        self._ingest_failures += 1
+        wait = waits[min(self._ingest_failures, len(waits)) - 1]
+        self._ingest_retry_at = time.monotonic() + wait
+
+    # --- what a failure or a power cut left half done --------------------------
+
+    def sweep_unfinished_copies(self) -> list[SessionEvent]:
+        """Clears the unfinished copies left in `RAW/`, and tells those kept aside."""
+        self.clear_unfinished_copies()
+        return self._tell_kept_copies()
+
+    def clear_unfinished_copies(self) -> None:
+        """A copy goes while its original is still there; else it is kept under another
+        name, to be told by the next `sweep_unfinished_copies`."""
+        try:
+            if not (self.fs.exists(self.paths.raw_dir) and self.fs.exists(self.monitor.folder)):
+                return  # out of reach: nothing can be concluded
+            temps = [
+                p
+                for p in self.fs.list_dir(self.paths.raw_dir)
+                if p.name.startswith(INGEST_TEMP_PREFIX)
+            ]
+            originals = self.fs.list_dir(self.monitor.folder) if temps else []
+            for temp in temps:
+                suffix = temp.suffix.lower()
+                kept = clear_temp_copy(
+                    temp, [p for p in originals if p.suffix.lower() == suffix], self.fs
+                )
+                if kept is not None:
+                    self._keep_copy(kept)
+        except OSError:
+            get_logger().warning("unfinished copies not cleared", exc_info=True)
+
+    def _keep_copy(self, kept: Path) -> None:
+        self._kept_copies.append(kept.name)
+        get_logger().warning("unfinished copy without its original kept as %s", kept)
+        try:
+            self.journal.log(
+                "FILE",
+                "unfinished_copy_kept",
+                level="warn",
+                details={"path": str(kept)},
+            )
+        except OSError:
+            get_logger().warning("kept copy not journaled", exc_info=True)
+
+    def _tell_kept_copies(self) -> list[SessionEvent]:
+        names, self._kept_copies = self._kept_copies, []
+        return [WarningEvent(code="E-34", details={"name": name}) for name in names]
+
+    def finish_interrupted_ingest(self) -> None:
+        """Public form used by `core.crash_recovery`, before the image in review is
+        finalized."""
+        self._finish_interrupted_ingest()
+
+    def _finish_interrupted_ingest(
+        self, before_finalize_current: Callable[[], None] | None = None
+    ) -> list[SessionEvent]:
+        """Records the file a power cut or a failure left in `RAW/` without its record.
+
+        Only when certain: the intent written before the move names it and its size,
+        and no different original still waits. Otherwise the usual name conflict asks.
+        """
+        intent = self.state.ingest_intent
+        if intent is None or self._ingesting or self._suspended_code is not None:
+            return []
+        try:
+            return self._record_intent(intent, before_finalize_current)
+        except Exception as exc:  # the capture starts all the same
+            if not isinstance(exc, OSError):  # it would fail the same way every time
+                self.state.ingest_intent = None
+            return self._internal_failure("ingest", exc, key=intent["file"], file=intent["file"])
+
+    def _record_intent(
+        self, intent: dict[str, Any], before_finalize_current: Callable[[], None] | None
+    ) -> list[SessionEvent]:
+        name, file = intent["name"], intent["file"]
+        source = self.monitor.folder / file
+        target = self.paths.raw_dir / f"{name}{Path(file).suffix}"
+        if not self.fs.exists(self.paths.raw_dir):
+            return []
+        moved = self.fs.exists(target) and self.fs.stat(target).size == intent["size"]
+        left = moved and self.fs.exists(source)
+        if left and self.fs.sha256(source) != self.fs.sha256(target):
+            moved = False
+        row = self.inventory.row(name)
+        csv_row = name if intent.get("csv") else None
+        if not moved or (csv_row is not None and row is None):
+            self.state.ingest_intent = None
+            self._persist_state()
+            return []
+        if left:
+            stat = self.fs.stat(source)
+            self.state.ignored_files.append(IgnoredFile(file, stat.size, stat.mtime, "leftover"))
+        if source in self._pending_ingest:
+            self._pending_ingest.remove(source)
+        idno = intent.get("idno")
+        assignment = None
+        if isinstance(idno, str) and idno:
+            assignment = IdnoAssignment(idno, bool(intent.get("chart")))
+        get_logger().warning("recording %s, moved to RAW/ before an interruption", name)
+        return self._record_ingest(
+            source,
+            name,
+            csv_row=csv_row,
+            assignment=assignment,
+            size=intent["size"],
+            mtime=intent.get("mtime"),
+            via="recovered",
+            sha256=None,
+            before_finalize_current=before_finalize_current,
+        )
 
     def _ingest_one(
         self,
@@ -720,7 +867,19 @@ class CaptureSession:
         """
         events: list[SessionEvent] = []
         source_stat = self.fs.stat(source_path)
+        if self.book is None:  # a book keeps what is asked of each file itself
+            self.state.ingest_intent = {
+                "name": name,
+                "file": source_path.name,
+                "size": source_stat.size,
+                "mtime": source_stat.mtime,
+                "csv": csv_row is not None,
+                "idno": assignment.idno if assignment else "",
+                "chart": bool(assignment and assignment.chart),
+            }
+            self._persist_state()
 
+        self._ingesting = True
         try:
             result = ingest_file(
                 source_path,
@@ -728,8 +887,11 @@ class CaptureSession:
                 paths=self.paths,
                 fs=self.fs,
                 verify_checksum=self.campaign.capture.verify_checksum,
+                on_kept=self._keep_copy,
             )
         except IntegrityCheckFailedError:
+            self.state.ingest_intent = None
+            self._persist_state()
             self.journal.log(
                 "FILE",
                 "checksum_mismatch",
@@ -741,48 +903,22 @@ class CaptureSession:
             events.append(WarningEvent(code="E-04", details={"name": name}))
             self.state.file_marks.pop(source_path.name, None)
             return events
+        finally:
+            self._ingesting = False
 
-        events.extend(self._finalize_previous(before_finalize_current))
-        self._expected_frames.discard(name)
-        self._frameless.discard(name)
-
-        if assignment is not None:
-            self.inventory.add_row(
+        events.extend(
+            self._record_ingest(
+                source_path,
                 name,
-                source_path.name,
-                {
-                    IDNO_COLUMN: assignment.idno,
-                    KIND_COLUMN: _CHART_KIND if assignment.chart else "",
-                },
-                max_name_length=self._max_name_length,
+                csv_row=csv_row,
+                assignment=assignment,
+                size=source_stat.size,
+                mtime=source_stat.mtime,
+                via=result.via,
+                sha256=result.sha256,
+                before_finalize_current=before_finalize_current,
             )
-            self.state.file_marks.pop(source_path.name, None)
-        if csv_row is not None:
-            self.inventory.set_source_file(csv_row, source_path.name)
-        self.journal.log(
-            "FILE",
-            "ingested",
-            image=name,
-            details={
-                "from": source_path.name,
-                "size": source_stat.size,
-                "mtime": source_stat.mtime,
-                "via": result.via,
-                **({"sha256": result.sha256} if result.sha256 else {}),
-            },
         )
-        assigned: dict[str, object] = {"source_file": source_path.name}
-        if assignment is not None:
-            assigned["idno"] = assignment.idno
-            if assignment.chart:
-                assigned["kind"] = _CHART_KIND
-            assigned["via"] = "idno"
-        self.journal.log("NAMING", "assigned", image=name, details=assigned)
-        events.append(ImageIngested(name=name, source_file=source_path.name, via=result.via))
-
-        if self.campaign.options.raw_xmp_sidecar:
-            self._write_raw_sidecar(name, source_path, assignment)
-
         if not result.source_removed:
             self.state.ignored_files.append(
                 IgnoredFile(
@@ -799,10 +935,77 @@ class CaptureSession:
                 details={"reason": "leftover", "path": str(source_path)},
             )
             events.append(WarningEvent(code="E-08", details={"name": source_path.name}))
+            self._persist_state()
+        return events
+
+    def _record_ingest(
+        self,
+        source_path: Path,
+        name: str,
+        *,
+        csv_row: str | None,
+        assignment: IdnoAssignment | None,
+        size: int,
+        mtime: float | None,
+        via: str,
+        sha256: str | None,
+        before_finalize_current: Callable[[], None] | None,
+    ) -> list[SessionEvent]:
+        """Records a file now in `RAW/<name>` and installs it as the current image."""
+        events: list[SessionEvent] = []
+        extension = source_path.suffix
+        self._ingesting = True
+        try:
+            events.extend(self._finalize_previous(before_finalize_current))
+        finally:
+            self._ingesting = False
+        self._expected_frames.discard(name)
+        self._frameless.discard(name)
+
+        if assignment is not None:
+            if self.inventory.row(name) is None:
+                self.inventory.add_row(
+                    name,
+                    source_path.name,
+                    {
+                        IDNO_COLUMN: assignment.idno,
+                        KIND_COLUMN: _CHART_KIND if assignment.chart else "",
+                    },
+                    max_name_length=self._max_name_length,
+                )
+            self.state.file_marks.pop(source_path.name, None)
+        if csv_row is not None:
+            self.inventory.set_source_file(csv_row, source_path.name)
+        self.journal.log(
+            "FILE",
+            "ingested",
+            image=name,
+            details={
+                "from": source_path.name,
+                "size": size,
+                "mtime": mtime,
+                "via": via,
+                **({"sha256": sha256} if sha256 else {}),
+            },
+        )
+        assigned: dict[str, object] = {"source_file": source_path.name}
+        if assignment is not None:
+            assigned["idno"] = assignment.idno
+            if assignment.chart:
+                assigned["kind"] = _CHART_KIND
+            assigned["via"] = "idno"
+        self.journal.log("NAMING", "assigned", image=name, details=assigned)
+        events.append(ImageIngested(name=name, source_file=source_path.name, via=via))
+
+        if self.campaign.options.raw_xmp_sidecar:
+            self._write_raw_sidecar(name, source_path, assignment)
 
         if csv_row is not None:
             before_cursor = self.inventory.cursor
-            self.inventory.advance_to_next_todo()
+            # A recovered file only moves the cursor that still waits on its name.
+            waiting = not self.inventory.is_exhausted() and self.inventory.current_name() == name
+            if via != "recovered" or waiting:
+                self.inventory.advance_to_next_todo()
             self.state.csv_cursor = self.inventory.cursor
             self.journal.log(
                 "CSV",
@@ -817,7 +1020,7 @@ class CaptureSession:
         self.state.current_image = CurrentImageState(
             assigned_name=name,
             source_file=source_path.name,
-            extension=result.extension,
+            extension=extension,
             state="IN_REVIEW",
             # Campaign default is only a starting point; V then cycles the
             # image's own rotation freely (0/90/180/270), independently.
@@ -834,6 +1037,7 @@ class CaptureSession:
         # and the next capture retries the same name (a blocking false conflict).
         if csv_row is not None or assignment is not None:
             events.extend(self._save_inventory())
+        self.state.ingest_intent = None
         self._persist_state()
 
         # No export queued here: the archival tiff/jpeg_master/jpeg_positive
@@ -2791,7 +2995,19 @@ class CaptureSession:
         """An unexpected exception, survived: logged once per `key`, shown in the banner.
 
         Always called from an `except` block (the technical log keeps the traceback).
+        A disk trouble and a file of a newer version are named as such.
         """
+        code, shown = _CODE_INTERNAL, {"action": action, **details}
+        if isinstance(exc, SchemaTooNewError):
+            code, key = _CODE_NEWER_BOOK, ""
+            action = "book_newer"
+        elif isinstance(exc, OSError) and not isinstance(exc, FileExistsError):
+            code = _CODE_DISK
+            path = exc.filename
+            shown["folder"] = str(Path(path).parent if path else self.paths.root)
+            shown["error"] = exc.strerror or str(exc)
+            if action in _RETRIED_ACTIONS:  # the others keep their banner until dismissed
+                self._disk_failures.add(action)
         marker = f"{action}:{key if key is not None else ''}"
         if key is None or marker not in self._pump_failures_notified:
             self._pump_failures_notified.add(marker)
@@ -2802,7 +3018,7 @@ class CaptureSession:
                     "error",
                     level="error",
                     details={
-                        "code": _CODE_INTERNAL,
+                        "code": code,
                         "action": action,
                         "error": f"{type(exc).__name__}: {exc}",
                         **details,
@@ -2811,7 +3027,25 @@ class CaptureSession:
                 )
             except OSError:  # the journal may be what failed: the banner still tells
                 get_logger().exception("session: %s not journaled", action)
-        return [WarningEvent(code=_CODE_INTERNAL, details={"action": action, **details})]
+        return [WarningEvent(code=code, details=shown)]
+
+    @property
+    def disk_trouble(self) -> bool:
+        """True while an action a disk trouble holds up has not succeeded."""
+        return bool(self._disk_failures)
+
+    def _disk_failure_over(self, action: str) -> list[SessionEvent]:
+        """`action` succeeded: a later failure is told again, and the banner of a
+        disk trouble goes with the last of them."""
+        if action not in self._disk_failures:
+            return []
+        self._disk_failures.discard(action)
+        self._pump_failures_notified = {
+            m for m in self._pump_failures_notified if not m.startswith(f"{action}:")
+        }
+        if self._disk_failures:
+            return []
+        return [WarningCleared(code=_CODE_DISK)]
 
     def _taken_names(self) -> set[str]:
         """Names used by a file in RAW/TIFF/JPEG_* or by an inventory row.
@@ -2949,6 +3183,7 @@ class CaptureSession:
                 )
                 if not blocked:
                     self._waiting_notified = {m for m in self._waiting_notified if m[0] != file}
+                    stored += self._disk_failure_over("ingest")
                 return events + stored, blocked
             try:
                 name = self._name_for(idno, chart=chart, taken=self._taken_names())
@@ -2969,14 +3204,15 @@ class CaptureSession:
             )
             self._pending_ingest.popleft()
             self._waiting_notified = {m for m in self._waiting_notified if m[0] != file}
-            return events, False
+            return events + self._disk_failure_over("ingest"), False
         except Exception as exc:
             if isinstance(exc, OSError) and (problem := self._storage_problem()) is not None:
                 return self._enter_critical(problem[0], details=problem[1]), True
+            self._delay_next_try()
             failure = self._internal_failure("ingest", exc, key=file, file=file)
             if not self.fs.exists(source_path):  # moved before the failure: nothing left to retry
                 self._pending_ingest.popleft()
-                return failure, False
+                return failure + self.sweep_unfinished_copies(), False
             return failure, True
 
     @_idno_guarded("set_idno")
@@ -3372,6 +3608,7 @@ class CaptureSession:
         for raw_path in self.state.pause_queue:
             self._pending_ingest.append(Path(raw_path))
         self.state.pause_queue = []
+        self._ingest_retry_at = 0.0
         events = self._drain_pending_ingest(self._new_deadline())
         self._persist_state()
         return events
@@ -3488,6 +3725,7 @@ class CaptureSession:
         self._disk_warned = False
         self._last_autosurveillance_check = None  # re-check immediately on the next pump()
         self.journal.log("SYSTEM", "resumed", details={"code": code})
+        self._ingest_retry_at = 0.0
         events: list[SessionEvent] = [CriticalResolved(code=code)]
         deadline = self._new_deadline()
         if not self.paused:
@@ -3691,7 +3929,8 @@ class CaptureSession:
         normally; every other candidate is ignored by default.
         """
         process = process or set()
-        events: list[SessionEvent] = []
+        events: list[SessionEvent] = self.sweep_unfinished_copies()
+        events.extend(self._finish_interrupted_ingest())
         if self.book is not None:
             events.extend(self.book.recover())
         if self._csv_write_suspended:  # raised before anyone listened (crash recovery)
@@ -3754,6 +3993,8 @@ class CaptureSession:
         if self.book is not None:
             self.book.drop_pending("stopped")
             events.extend(self.book.events())
+        if self.book is not None:
+            self.book.write_waiting()
         if before_drain is not None:
             before_drain()  # exports still held can be released, and waited for too
         # With a folder out of reach the tasks stay queued, rather than failing one by one.

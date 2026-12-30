@@ -929,6 +929,11 @@ class MainWindow(QMainWindow):
         except OSError as exc:
             self._warn_open_failed(root, exc)
             return
+        except Exception as exc:  # never a silent click: Qt would swallow it
+            get_logger().exception("opening the campaign %s failed", root)
+            message = t("project.open_failed", folder=root, error=f"{type(exc).__name__}: {exc}")
+            QMessageBox.critical(self, t("home.open_failed_title"), message)
+            return
         try:
             lock = acquire_lock(opened.paths.lock_file)
         except ScanAssistantError as exc:
@@ -949,6 +954,8 @@ class MainWindow(QMainWindow):
 
         restored = resume_inventory(opened.campaign, opened.inventory, opened.state, opened.paths)
         notices = []
+        if opened.state_rebuilt:
+            notices.append(t("project.state_rebuilt", name=opened.state_rebuilt))
         if lock.foreign_lock is not None:
             notices.append(t("project.foreign_lock", host=lock.foreign_lock.host))
         if opened.name_column_fallback is not None:
