@@ -39,6 +39,9 @@ flat objects) run by a single operator over long, interruptible sessions.
   TIFF and full-size JPEG master with no inversion, a square frame centred
   on the coin, a Check frames screen, and an optional obverse + reverse view
   per idno.
+- **Book mode** (new): for registers photographed one side then the other:
+  RAW files named from the call number and the page, with inserts, double
+  pages, alerts and corrections of names.
 - **Verified copy** — copy a campaign to a disk, with every file read back
   and compared.
 - **Metadata** — EXIF preserved, IPTC/XMP written from campaign settings,
@@ -209,6 +212,9 @@ et interruptibles.
   plat : TIFF 16 bits et JPEG maître pleine taille sans inversion, cadre
   carré centré sur la monnaie, écran Vérifier les cadres, et vue avers +
   revers facultative par idno.
+- **Mode Livre** (nouveau) : pour les registres photographiés un côté puis
+  l'autre : RAW nommés par la cote et la page, avec pièces jointes, doubles
+  pages, alertes et correction des noms.
 - **Copie vérifiée** — copie d'une campagne vers un disque, chaque fichier
   étant relu et comparé.
 - **Métadonnées** — EXIF conservé, IPTC/XMP écrits à partir des réglages

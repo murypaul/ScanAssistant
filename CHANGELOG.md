@@ -1,5 +1,61 @@
 # Changelog
 
+## 1.28.0 — 2026-12-31
+
+### New / Changed
+**Capture & Naming**
+- Added a **Book** capture mode for registers: one side of the sheets then the
+  other, RAW files named from the call number and the page, with inserts,
+  same subject, double pages, pages to take later, alerts, retaking any page,
+  and correction of names without retaking. RAW only, no export. The mode is
+  new: check your first files against their pages.
+- A photo waiting on the camera from before a shot no longer takes the next
+  name. It is saved in the campaign's `UNNAMED` folder, or left on the card
+  (always in Book mode), and the banner names it. A photo still on the card
+  when capture stops is named too.
+
+**Framing**
+- In negative campaigns the photo is shown as soon as it arrives, under a
+  veil until its frame is found. **Enter** waits for the frame. An image left
+  before its frame was shown is marked **Frame not seen** in the history. The
+  veil can be turned off in **Preferences > General**.
+
+**Project & Campaign**
+- The project screen scrolls on small screens.
+- The `create-campaign` command accepts `--no-header` for a CSV whose first
+  line is a name.
+
+### Bug Fixes
+**Capture**
+- **Space** takes a photo even after a click in the live view panel.
+- A missing disk or folder is named on screen, and capture resumes by itself
+  when it is back.
+- A failed copy between two disks no longer blocks the storing of every later
+  photo.
+- A master campaign opened before a negative one no longer prevents the
+  negative capture from starting.
+
+**Project & Campaign**
+- A damaged `state.json` is rebuilt instead of keeping the campaign from
+  opening.
+- A photo stored just before a sudden stop gets its inventory line back.
+- The wizard never creates a campaign over an existing one.
+- An inventory edited by hand before the first photo is no longer overwritten.
+  CSV reload and export failures are shown, and statuses that could not be
+  written are added back to your file.
+- A campaign whose CSV column had another title than the expected one can be
+  opened again.
+
+### Performance
+- Positive exports are about 2.5 times faster in our measurements, with the
+  same pixels and much less memory (0.5 GB instead of 3.4 GB).
+- With a driven camera, the fixed wait after a shot is gone: in a test with a
+  D750, a burst went from about 6 s to about 3 s per photo.
+- Frame detection, thumbnails and Check frames grids are faster.
+
+### Documentation
+- Both guides describe Book mode, the veil and the new messages.
+
 ## 1.27.1 — 2026-12-24
 
 ### Bug Fixes

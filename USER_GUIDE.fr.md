@@ -30,6 +30,9 @@ Rien n'est jamais supprimé : un RAW rejeté part dans `REJECTED/`, un
 fichier remplacé part dans `BACKUP/`, et le dossier surveillé n'est vidé
 que des fichiers déjà ingérés en toute sécurité.
 
+Une campagne **Livre**, pour les registres, n'a pas de liste : les noms
+viennent de la cote et de la page. Voir [Mode Livre](#mode-livre-registres).
+
 ## Créer une campagne
 
 Depuis l'écran d'accueil, **Nouvelle campagne** ouvre un assistant en
@@ -39,7 +42,9 @@ plusieurs étapes :
    **Mode de prise de vue** : **Négatif (positif inversé)** (le déroulé que
    décrit surtout ce guide), **Master (TIFF + JPEG, sans inversion)** pour
    des objets comme les monnaies (voir [Mode
-   master](#mode-master-objets-monnaies)), ou **Simple (RAW seul)**.
+   master](#mode-master-objets-monnaies)), **Simple (RAW seul)**, ou **Livre**
+   pour les registres, dont l'assistant n'a que trois pages (voir [Mode
+   Livre](#mode-livre-registres)).
 2. **Dossiers** — emplacement de la campagne, et quel dossier surveiller
    pour les fichiers entrants (les fichiers qui y sont déposés sont
    déplacés dans la campagne une fois vérifiés).
@@ -64,6 +69,9 @@ plusieurs étapes :
    institution, copyright, collection, mots-clés).
 7. **Récapitulatif** — vérification, puis création. Tout reste modifiable
    ensuite depuis l'écran projet.
+
+Une campagne existante n'est jamais écrasée : l'assistant demande un autre
+nom.
 
 ## L'écran projet
 
@@ -95,7 +103,11 @@ produits sont supprimés (toujours régénérables depuis les RAW). Les négatif
 capturés ne sont jamais supprimés — ils sont déplacés dans un dossier
 horodaté sous `BACKUP/`, de sorte que le dossier RAW redevienne vide et prêt
 pour de nouvelles prises sous les mêmes noms, sans jamais rien perdre. Les
-paramètres de la campagne eux-mêmes ne sont pas touchés.
+paramètres de la campagne eux-mêmes ne sont pas touchés. Le dossier
+`UNNAMED/`, s'il existe, y est déplacé aussi.
+
+Pour une campagne Livre, l'écran diffère : voir
+[Après la séance](#après-la-séance).
 
 Pour une campagne idno, les réglages de nommage se trouvent dans l'onglet
 **Prise de vue**, sous **Noms tirés des étiquettes idno** ; ils sont en
@@ -133,6 +145,16 @@ entière) ; il porte un liseré sombre des deux côtés de sa couleur pour
 rester visible quelle que soit la teinte propre du négatif. `T` bascule
 vers l'aperçu du cadre réellement appliqué (plutôt que le cadre brut
 avec surimpression).
+
+Dans une campagne négatif, la photo s'affiche dès son arrivée, sous un voile
+gris tant que son cadre n'est pas trouvé. `R` la rejette aussitôt. `Entrée`
+la valide dès que le cadre est trouvé. Si la photo suivante arrive avant, la
+précédente est gardée et ses exports attendent le cadre. Sans cadre au bout
+de 30 secondes, le voile se lève et un bandeau le dit : appuyez sur `C`, ou
+rouvrez l'image puis `C`. L'historique marque **Cadre non vu** une image
+quittée avant que son cadre ait été montré : cliquez-la pour vérifier. Pour
+retirer le voile, décochez **Fichier > Préférences… > Général > Photo voilée
+tant que le cadre n'est pas détecté**.
 
 Un petit histogramme de luminance, translucide, se trouve dans un coin de
 l'aperçu — un repère rapide sur l'exposition. Il ne suit que la vue négatif,
@@ -309,6 +331,155 @@ cadres corrigés à la main).
 Sur l'écran projet, le cadrage et les exports sont verrouillés dans ce mode.
 Une version antérieure à 1.23.0 refuse d'ouvrir une campagne master.
 
+## Mode Livre (registres)
+
+Pour les livres et registres photographiés un côté des feuillets à la fois :
+toutes les pages droites, puis toutes les pages gauches. Les RAW sont nommés
+d'après la cote et la page. Une campagne Livre ne garde que les RAW : ni
+cadre, ni TIFF ou JPEG, ni export, ni liste CSV.
+
+Ce mode est nouveau : vérifiez les premiers fichiers de `RAW/` contre leurs
+pages.
+
+### Avant le premier registre
+
+1. Activer l'appareil : **Fichier > Préférences… > Appareil**, cocher
+   **Activer l'appareil relié (déclenchement et live view)**, puis relancer
+   l'application. Voir [Capture
+   tethered](#capture-tethered-live-view-et-déclenchement-à-distance).
+2. Sur l'appareil, régler la qualité d'image sur RAW. Le brancher et
+   l'allumer.
+3. Prévoir un dossier vide comme dossier surveillé.
+
+### Créer la campagne
+
+**Nouvelle campagne**, trois pages :
+
+1. **Identité** : nom, **Mode de prise de vue** sur **Livre**, et **Chiffres
+   du numéro de page** (3 ou 4).
+2. **Dossiers** : emplacement de la campagne et dossier surveillé.
+   L'application propose ceux de la dernière campagne, le dossier surveillé
+   seulement s'il est vide.
+3. **Récapitulatif** : vérifier, puis **Créer la campagne**.
+
+Puis **Démarrer la prise de vue** (`F5`).
+
+### Photographier un registre
+
+1. Appuyer sur `F2`, taper la cote puis `Entrée`, ou scanner son code-barres.
+   La taper telle qu'elle est écrite, par exemple `5 MI 12` : les noms de
+   fichiers utilisent `5_MI_12`. `Échap` remet la cote précédente.
+2. Appuyer sur `L` pour le live view.
+3. Pour commencer un registre plus loin que la page 1, taper la page dans
+   **Première page** (affiché tant que la cote n'a pas de photo) puis
+   `Entrée`.
+4. Vérifier le prochain nom, affiché en grand sous l'image, puis appuyer sur
+   `Espace` (ou cliquer **Photographier**). Photographier avec `Espace`, pas
+   avec le bouton de l'appareil.
+5. Tourner le feuillet et appuyer de nouveau sur `Espace` : la photo suivante
+   est la prochaine page vide du même côté (1, 3, 5...).
+6. Appuyer sur `S` pour changer de côté, ou cliquer **Pages gauches** /
+   **Pages droites**. Les droites sont impaires, les gauches paires.
+
+Les couvertures sont dans la suite : la page 1 est le plat, la page 2 le
+contreplat. La dernière photo s'affiche dans un coin du live view ; `I` ou un
+clic les échange. La colonne de gauche montre les pages du registre.
+
+Pour changer de registre, scanner ou taper une autre cote. Chaque registre
+garde ses pages. Une cote qui ne diffère que par la casse ou les espaces est
+le même registre. Une cote dont les noms de fichiers se mêleraient à ceux
+d'une autre est refusée.
+
+### Noms
+
+| Cas | Nom |
+| --- | --- |
+| Page | `5_MI_12-045` |
+| Page à plusieurs vues | `5_MI_12-045-001`, `-002` |
+| Première pièce jointe de la page 45 | `5_MI_12-045_1`, vues `-001`, `-002` |
+| Double page | une vue de plus de la page en cours, ou le numéro de la page si elle n'a pas de photo |
+
+Quand une page reçoit une seconde vue, la première est renommée de `-045` en
+`-045-001`.
+
+### Gestes
+
+Appuyer sur la touche, ou cliquer le bouton, avant la photo concernée.
+
+| Touche | Bouton | Effet |
+| --- | --- | --- |
+| J | **Pièce jointe** | La photo suivante est un document volant rattaché à la page en cours |
+| M | **Même sujet** | La photo suivante est une vue de plus de la dernière page ou pièce, ou de celle choisie |
+| O | **Garder la pièce ouverte** | Chaque photo s'ajoute à la pièce jusqu'à **Retour aux pages** (`O` de nouveau). `S` change de côté dans une pièce reliée |
+| D | **Double page** | La photo suivante couvre les deux pages de l'ouverture ; la page d'en face reste à prendre |
+| P | **Pièce plus tard** / **Page N plus tard** | Case vide choisie : la sauter pour l'instant (la cliquer pour la prendre ensuite). Sinon : réserver un numéro de pièce sur la page en cours. `P` de nouveau annule |
+| A | **Alerte** | Signale la photo, motif facultatif. `Entrée` referme le motif. Motif vide, `Espace` garde l'alerte et prend la photo suivante |
+| Retour arrière | **Reprendre la suite** | Abandonne le geste ou le choix en cours |
+
+Les alertes et les « plus tard » sont gardés dans la campagne ; ils ne sont
+pas écrits dans les fichiers image.
+
+Cliquer une case vide pour la remplir avec la prochaine photo. Cliquer une
+page ou une pièce pour voir ses vues ; `Gauche` et `Droite` passent de l'une à
+l'autre, **Fermer** revient. Les filtres **Tout**, **Plus tard** et
+**Alertes** limitent la colonne.
+
+### Refaire une photo
+
+1. Cliquer la page, la pièce ou la vue. Sans choix, `R` vise la dernière
+   photo.
+2. Appuyer sur `R`. Le fichier va dans `REJECTED/` et l'alerte est retirée.
+3. Appuyer sur `Espace` pour la refaire sous le même nom, ou sur `Retour
+   arrière` pour laisser la place vide.
+
+`R` est refusé tant qu'une photo est en réception : appuyez de nouveau quand
+elle est rangée.
+
+### Corriger des noms
+
+Aucune photo n'est refaite. Chaque action affiche une phrase qui dit ce qui
+change ; cliquer **Renommer** pour le faire, ou **Annuler**.
+
+- Un feuillet a été sauté : cliquer la première page mal numérotée, puis
+  **Page oubliée avant N**. Ce côté avance d'un feuillet à partir de là, et N
+  devient la prochaine à prendre.
+- Une page en trop a été prise puis rejetée : cliquer la case vide, puis
+  **Refermer le vide N**.
+- Cote mal saisie : **Corriger la cote**, à côté de la cote, taper la bonne
+  puis `Entrée`.
+
+### Arrêter et reprendre
+
+`Échap` ferme ce qui est ouvert ou choisi ; sinon il arrête la prise, après
+l'arrivée de la dernière photo. Rouvrir la campagne et **Démarrer la prise de
+vue** : les pages sont telles que vous les avez laissées. Vérifiez le
+prochain nom avant la première photo. Un bandeau nomme toute photo non
+enregistrée ou restée sur la carte.
+
+### Messages
+
+| Bandeau | Que faire |
+| --- | --- |
+| **Appareil non piloté** | Arrêter, activer l'appareil dans les préférences, relancer |
+| **Boîtier non détecté** | Le brancher, l'allumer, `Espace`. Aucune page n'est prise |
+| **Non enregistrée** | Cliquer la case vide, puis `Espace` |
+| **Resté sur la carte de l'appareil** | Vérifier la dernière page |
+| **Aucune cote** | La scanner ou la taper, puis `Espace` |
+| **Renommage inachevé** | Attendre : nouvel essai tout seul |
+
+Si l'application ne pilote pas l'appareil, chaque fichier qui arrive dans le
+dossier surveillé prend la page suivante, dans l'ordre d'arrivée.
+
+### Après la séance
+
+Sur l'écran projet, **Résumé** montre un bloc par cote : photos, dernières
+pages droite et gauche, pages sans photo, côté en retard, « plus tard », pages
+à refaire et alertes. L'onglet **Images** liste une ligne par photo ;
+recherche par cote ou par nom (`Ctrl+F`). Les réglages de cadrage et d'exports
+ne sont pas affichés. Une fois des photos prises, les chiffres et les
+remplacements sont verrouillés. Pour copier la campagne, voir [Exporter les
+résultats](#exporter-les-résultats).
+
 ## Raccourcis clavier
 
 Tout ce qui suit se fait sans toucher la souris, qui reste disponible à tout
@@ -346,6 +517,27 @@ contextes est actif à la fois.
 | Échap | Arrêter la capture (retour à la préparation ; les exports continuent) |
 | F2 | Mettre le focus sur le champ idno et sélectionner son texte (campagnes idno seulement ; Entrée valide, Échap remet l'idno précédent) |
 | (aucune) | Marquer la prochaine photo comme charte de couleurs (campagnes idno seulement ; non attribuée par défaut, à choisir dans les préférences) |
+
+### Mode Livre
+
+`Espace`, `R`, `F2`, `L`, `H`, `X`, `B`, `Z`, `Tab` et `Échap` agissent comme
+ci-dessus (`F2` va à la cote). Les touches de cadre, de balance des blancs et
+de renommage n'agissent pas. Si une touche choisie auparavant pour la prise
+est l'une de celles-ci, l'action Livre garde sa touche par défaut ou n'en a
+pas : voir les préférences.
+
+| Touche | Action |
+| ------ | ------ |
+| J | Pièce jointe |
+| M | Même sujet |
+| O | Garder la pièce ouverte / retour aux pages |
+| P | Plus tard |
+| A | Alerte |
+| D | Double page |
+| S | Changer de côté (pages gauches ou droites) |
+| Retour arrière | Reprendre la suite, ou passer une photo rejetée |
+| Gauche / Droite | Vue précédente / suivante |
+| I | Échanger live view et photo |
 
 ### Ajuster le cadre
 
@@ -467,6 +659,13 @@ de connecter l'appareil :
 
 Une fois activé et l'appareil connecté :
 
+- **`Espace`** photographie toujours, même après un clic dans le panneau du
+  live view.
+- Une photo prise avec le bouton de l'appareil n'est pas rangée aussitôt. Au
+  `Espace` suivant, elle va dans le dossier `UNNAMED/` de la campagne sous
+  son nom d'appareil, ou reste sur la carte, et le bandeau la nomme. Dans une
+  campagne Livre, elle reste sur la carte. Une photo encore sur la carte à
+  l'arrêt de la prise est nommée aussi : copiez-la depuis la carte.
 - Un téléchargement n'écrase jamais une photo encore en attente dans le
   dossier surveillé.
 - **`L`** active/désactive la vignette de live view, dans un coin de la
@@ -669,7 +868,9 @@ cliquer sur **Exporter et vérifier**. Les fichiers manquants, différents ou
 vides sont listés dans un rapport laissé à côté de la copie. Si le disque
 est débranché, le rebrancher et cliquer de nouveau sur **Exporter et
 vérifier** : la copie reprend et vérifie ce qui est déjà là. La campagne
-n'est jamais modifiée. Arrêter la capture avant. En ligne de commande :
+n'est jamais modifiée. **RAW** comprend le dossier `UNNAMED/`. Une campagne
+Livre n'a ni JPEG ni TIFF : cocher **RAW** et **Journaux et fichiers de
+campagne**. Arrêter la capture avant. En ligne de commande :
 `python -m scanassistant copy --project <campagne> --dest <dossier>` (tout
 sauf **Rejetées** et **Sauvegardes**, RAW compris ; `--only` pour choisir).
 
@@ -712,6 +913,13 @@ Trois niveaux, jamais bloquants :
   le CSV d'inventaire, **Écraser le CSV avec l'état actuel** copie d'abord
   ce fichier dans `BACKUP/`, puis le remplace par l'état de l'application ;
   rien n'est écrasé si la copie échoue.
+- Disque ou dossier absent, ou plus de place pour écrire : le bandeau nomme le
+  dossier. Rebranchez-le ou libérez de la place ; la prise reprend seule. Ce
+  qui n'a pas pu être écrit est gardé en mémoire en attendant : laissez
+  l'application ouverte.
+- Pour garder vos propres modifications de l'inventaire, utilisez **Campagne >
+  CSV > Recharger** : les statuts pas encore écrits sont ajoutés à votre
+  fichier, après une copie dans `BACKUP/`.
 
 Une campagne ouverte sur un autre ordinateur affiche sur l'écran projet
 **Campagne restée ouverte sur <poste>. Vérifiez qu'elle y est fermée avant la
@@ -724,6 +932,11 @@ inachevé est remis en file — automatiquement, rien à refaire à la main. Une
 ligne de journal tronquée par la coupure est ignorée. Si le bandeau indique
 **Reprise incomplète**, vérifiez la dernière image, puis **Campagne >
 Statistiques > Vérifier les fichiers**.
+
+Un `state.json` abîmé est mis de côté et refait : vérifiez la dernière
+photo. Une campagne dont les fichiers ne peuvent être lus ou écrits n'est pas
+ouverte, et le message dit pourquoi. Un bandeau **Copie inachevée gardée**
+nomme un fichier de `RAW/` dont l'original a disparu : vérifiez cette photo.
 
 Si l'application se ferme brutalement, un rapport de plantage,
 `faulthandler.log`, est écrit dans le dossier des journaux de l'application,

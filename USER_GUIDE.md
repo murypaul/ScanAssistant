@@ -31,6 +31,9 @@ Nothing is ever deleted: a rejected RAW is moved to `REJECTED/`, a replaced
 file goes to `BACKUP/`, and the watched folder is only ever cleared of
 files that have been safely ingested.
 
+A **Book** campaign, for registers, has no list: names come from the call
+number and the page. See [Book mode](#book-mode-registers).
+
 ## Creating a campaign
 
 From the home screen, **New campaign** opens a short wizard:
@@ -39,7 +42,8 @@ From the home screen, **New campaign** opens a short wizard:
    the **Capture mode**: **Negative (inverted positive)** (the workflow
    most of this guide describes), **Master (TIFF + JPEG, no inversion)**
    for objects such as coins (see [Master mode](#master-mode-objects-coins)),
-   or **Simple (RAW only)**.
+   **Simple (RAW only)**, or **Book** for registers, whose wizard has only
+   three pages (see [Book mode](#book-mode-registers)).
 2. **Folders** — where the campaign lives, and which folder to watch for
    incoming files (files dropped there get moved into the campaign once
    verified).
@@ -63,6 +67,9 @@ From the home screen, **New campaign** opens a short wizard:
    copyright, collection, keywords).
 7. **Summary** — review, then create. Everything here stays editable later
    from the project screen.
+
+A campaign that already exists is never overwritten: the wizard asks for
+another name.
 
 ## The project screen
 
@@ -96,7 +103,11 @@ cursor returns to the start, and the TIFF/JPEG exports produced so far are
 deleted (they're always regenerable from the RAW). Captured negatives are
 never deleted — they're moved into a dated folder under `BACKUP/` instead,
 so the RAW folder becomes empty and ready for new captures under the same
-names without losing anything. Campaign settings themselves aren't touched.
+names without losing anything. The `UNNAMED/` folder, if any, is moved
+there too. Campaign settings themselves aren't touched.
+
+For a Book campaign, the screen differs: see
+[After the session](#after-the-session).
 
 ## Capture mode
 
@@ -129,6 +140,16 @@ red (couldn't be determined — falls back to the full frame); it carries
 a dark keyline on both sides of its color so it stays visible whatever
 the negative's own cast happens to be. Press `T` to preview the crop
 actually applied instead of the raw frame with an overlay.
+
+In a negative campaign, the photo appears as soon as it arrives, under a
+grey veil until its frame is found. `R` rejects it at once. `Enter` accepts
+it as soon as the frame is found. If the next photo arrives first, the
+previous one is kept and its exports wait for the frame. If no frame is
+found within 30 seconds, the veil lifts and a banner says so: press `C`, or
+reopen the image and press `C`. The history marks an image left before its
+frame was shown as **Frame not seen**: click it to check. To turn the veil
+off, untick **File > Preferences > General > Veil the photo until its frame
+is found**.
 
 A small, translucent luminance histogram sits in a corner of the preview
 — a quick read on exposure at a glance. It follows the plain negative
@@ -293,6 +314,148 @@ corrected by hand).
 On the project screen, framing and exports are locked in this mode. A
 version older than 1.23.0 refuses to open a master campaign.
 
+## Book mode (registers)
+
+For books and registers photographed one side of the sheets at a time: all
+the right pages, then all the left pages. The RAW files are named from the
+call number and the page. A Book campaign keeps RAW files only: no crop, no
+TIFF or JPEG, no export, no CSV list.
+
+This mode is new: check the first files in `RAW/` against their pages.
+
+### Before the first register
+
+1. Enable the camera: **File > Preferences > Camera**, tick **Enable
+   tethered camera (remote trigger + live view)**, then restart the app. See
+   [Tethered capture](#tethered-capture-live-view--remote-trigger).
+2. On the camera, set image quality to RAW. Plug it in and switch it on.
+3. Have an empty folder ready as the watched folder.
+
+### Creating the campaign
+
+**New campaign**, three pages:
+
+1. **Identity**: name, **Capture mode** set to **Book**, and **Page number
+   digits** (3 or 4).
+2. **Folders**: campaign location and watched folder. The app proposes those
+   of the last campaign, the watched folder only if it is empty.
+3. **Summary**: check, then **Create campaign**.
+
+Then press **Start capture** (`F5`).
+
+### Photographing a register
+
+1. Press `F2`, type the call number and press `Enter`, or scan its barcode.
+   Type it as it is written, for example `5 MI 12`: the file names use
+   `5_MI_12`. `Esc` puts back the previous call number.
+2. Press `L` for the live view.
+3. To start a new register further than page 1, type the page in **First
+   page** (shown while the call number has no photo) and press `Enter`.
+4. Check the next name, shown large under the image, then press `Space` (or
+   click **Capture**). Photograph with `Space`, not with the camera's button.
+5. Turn the sheet and press `Space` again: the next photo is the next empty
+   page of the same side (1, 3, 5...).
+6. Press `S` to change side, or click **Left pages** / **Right pages**. Right
+   pages are odd, left pages even.
+
+The covers are part of the sequence: page 1 is the front cover, page 2 the
+inside cover. The last photo is shown in a corner of the live view; `I` or a
+click exchanges them. The left column shows the pages of the register.
+
+To change register, scan or type another call number. Each register keeps
+its own pages. A call number that differs only by case or spaces is the same
+register. A call number whose file names would collide with another's is
+refused.
+
+### Names
+
+| Case | Name |
+| --- | --- |
+| Page | `5_MI_12-045` |
+| Page with several views | `5_MI_12-045-001`, `-002` |
+| First insert of page 45 | `5_MI_12-045_1`, views `-001`, `-002` |
+| Double page | a further view of the current page, or the page number if it has no photo |
+
+When a second view is added to a page, the first one is renamed from `-045`
+to `-045-001`.
+
+### Gestures
+
+Press the key, or click the button, before the photo it applies to.
+
+| Key | Button | Effect |
+| --- | --- | --- |
+| J | **Insert** | The next photo is a loose document attached to the current page |
+| M | **Same subject** | The next photo is one more view of the last page or insert, or of the chosen one |
+| O | **Keep insert open** | Each photo is added to the insert until **Back to pages** (`O` again). `S` changes side inside a bound insert |
+| D | **Double page** | The next photo covers both pages of the opening; the facing page is still to take |
+| P | **Insert later** / **Page N later** | With an empty page chosen: skip it for now (click it later to take it). Otherwise: reserve an insert number on the current page. `P` again cancels |
+| A | **Alert** | Flags the photo, with an optional reason. `Enter` closes the reason. With an empty reason, `Space` keeps the alert and takes the next photo |
+| Backspace | **Resume sequence** | Drops the pending gesture or choice |
+
+Alerts and "later" marks are kept in the campaign; they are not written into
+the image files.
+
+Click an empty page to fill it with the next photo. Click a page or an insert
+to see its views; `Left` and `Right` move between them, **Close** returns.
+The filters **All**, **Later** and **Alerts** limit the column.
+
+### Taking a photo again
+
+1. Click the page, insert or view. With nothing chosen, `R` applies to the
+   last photo.
+2. Press `R`. The file goes to `REJECTED/`, and the alert is removed.
+3. Press `Space` to take it again under the same name, or `Backspace` to
+   leave the place empty.
+
+`R` is refused while a photo is still being received: press it again once the
+photo is stored.
+
+### Correcting names
+
+No photo is taken again. Each action shows a sentence saying what changes;
+click **Rename** to do it, or **Cancel**.
+
+- A sheet was skipped: click the first wrongly numbered page, then **Missed
+  page before N**. That side moves on by one sheet from there, and N is the
+  next to take.
+- A page was taken in excess and rejected: click the empty place, then
+  **Close the gap at N**.
+- Wrong call number: **Correct call number**, next to the call number, type
+  the right one and press `Enter`.
+
+### Stopping and resuming
+
+`Esc` closes what is open or chosen; with nothing open, it stops the capture,
+after the last photo has arrived. Reopen the campaign and press **Start
+capture**: the pages are as you left them. Check the next name before the
+first photo. A banner names any photo that was not stored or is left on the
+camera card.
+
+### Messages
+
+| Banner | What to do |
+| --- | --- |
+| **Camera not driven** | Stop, enable the camera in the preferences, restart the app |
+| **Camera not detected** | Plug it in, switch it on, press `Space`. No page was used up |
+| **Not saved** | Click the empty page, then `Space` |
+| **Left on the camera card** | Check the last page |
+| **No call number** | Scan or type it, then `Space` |
+| **Renaming unfinished** | Wait: it is retried by itself |
+
+If the camera is not driven by the app, each file that arrives in the watched
+folder takes the next page, in order of arrival.
+
+### After the session
+
+On the project screen, **Summary** shows one block per call number: photos,
+last right and left pages, pages without a photo, a side left behind, "later"
+items, pages to shoot again and alerts. The **Images** tab lists one row per
+photo; search by call number or name (`Ctrl+F`). The framing and exports
+settings are not shown. Once photos are taken, the digits and replacements
+are locked. To copy the campaign, see
+[Exporting the results](#exporting-the-results).
+
 ## Keyboard shortcuts
 
 Everything below works without touching the mouse; the mouse remains
@@ -329,6 +492,26 @@ a time.
 | (none) | Mark the next photo as a colour chart (idno campaigns only; unassigned by default, set it in Preferences) |
 | F11 | Full screen |
 | Esc | Stop capture (returns to preparation; exports keep processing) |
+
+### Book mode
+
+`Space`, `R`, `F2`, `L`, `H`, `X`, `B`, `Z`, `Tab` and `Esc` work as above
+(`F2` goes to the call number). The crop, white balance and rename keys do
+nothing. If a key chosen earlier for capture is one of these, the Book action
+keeps its default or has no key: see Preferences.
+
+| Key | Action |
+| --- | --- |
+| J | Insert |
+| M | Same subject |
+| O | Keep insert open / back to pages |
+| P | Later |
+| A | Alert |
+| D | Double page |
+| S | Change side (left or right pages) |
+| Backspace | Resume sequence, or skip a rejected photo |
+| Left / Right | Previous / next view |
+| I | Swap live view and photo |
 
 ### Adjusting the crop
 
@@ -444,6 +627,13 @@ connecting:
 
 Once enabled and the camera is connected:
 
+- **`Space`** always takes the photo, also after a click in the live view
+  panel.
+- A photo taken with the camera's own button is not stored at once. At the
+  next `Space`, it is saved in the campaign's `UNNAMED/` folder under its
+  camera name, or left on the card, and the banner names it. In a Book
+  campaign it stays on the card. A photo still on the card when the capture
+  stops is named too: copy it from the card.
 - A photo already waiting in the watched folder is never overwritten by a
   download.
 - **`L`** toggles the live view vignette on/off, in the corner of the
@@ -628,7 +818,9 @@ Tick what you want: **Results** (JPEG, TIFF, assemblies; ticked at first) or
 different or empty files are listed in a report left next to the copy. If
 the disk is unplugged, plug it back in and click **Export and verify** again:
 the copy resumes and checks what is already there. The campaign is never
-modified. Stop the capture first. From a terminal:
+modified. **RAW** includes the `UNNAMED/` folder. A Book campaign has no
+JPEG or TIFF: tick **RAW** and **Logs and campaign files**. Stop the capture
+first. From a terminal:
 `python -m scanassistant copy --project <campaign> --dest <folder>`
 (everything but **Rejected** and **Backups**, RAW included; `--only` to choose).
 
@@ -668,6 +860,11 @@ Three levels, always non-blocking:
   `BACKUP/` first, then replaces it with the app's state; nothing is
   overwritten if the copy fails. Detections keep queuing; nothing is
   lost. Resolve the cause, then click **Resume processing**.
+- A missing disk or folder, or no room to write: the banner names the folder.
+  Reconnect it or free space; capture resumes by itself. What could not be
+  written is held in memory until then, so keep the app open.
+- To keep your own edits of the inventory, use **Project > CSV > Reload**:
+  statuses not yet written are added to your file, after a copy to `BACKUP/`.
 
 A campaign that was open on another computer shows **This campaign was
 open on {host}. Check that it is closed there before capturing.** on the
@@ -680,6 +877,11 @@ that didn't finish is queued again — automatically, nothing to redo by
 hand. A log line cut short by the power failure is skipped. If the banner
 says **Recovery incomplete**, check the last image, then run **Project ▸
 Statistics ▸ Completeness check**.
+
+A damaged `state.json` is set aside and rebuilt: check the last photo. A
+campaign whose files cannot be read or written is not opened, and the message
+says why. A banner **Unfinished copy kept** names a file of `RAW/` whose
+original is gone: check that photo.
 
 If the app closes abruptly, a crash report, `faulthandler.log`, is written
 in the application's log folder, next to `debug.log`.
